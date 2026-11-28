@@ -102,6 +102,7 @@ export interface AnimalConfig {
   stationary?: boolean;
   isModSpawn?: boolean;
   modId?: string;
+  modContentId?: string;
   modSpawnId?: string;
   seed: number;
   variant?: number;

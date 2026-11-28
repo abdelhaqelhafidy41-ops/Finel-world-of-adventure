@@ -57,6 +57,7 @@ import {
   type MapWorldData,
 } from '../game/world/MapManager';
 import { MiniMapWidget } from './MiniMapWidget';
+import { ModAwareItemIcon } from './ModAwareItemIcon';
 import { useOrientation } from '../hooks/useOrientation';
 import {
   BIOME_LABELS,
@@ -1929,7 +1930,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                       {idx + 1}
                     </span>
                   )}
-                  <WeaponMiniGlyph kind={weapon.kind} />
+                  <ModAwareItemIcon
+                    itemId={weapon.itemId}
+                    className="w-4 h-4 shrink-0"
+                    fallback={<WeaponMiniGlyph kind={weapon.kind} />}
+                  />
                 </button>
               );
             })}

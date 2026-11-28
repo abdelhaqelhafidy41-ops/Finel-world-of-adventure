@@ -438,9 +438,18 @@ function sanitizeItemLikeDefinition(
 
   if (isRecord(raw.consumeEffect)) {
     def.consumeEffect = raw.consumeEffect as ItemDefinition['consumeEffect'];
-  } else if (mode === 'consumables') {
-    const health = Number(raw.health ?? raw.healHealth ?? 0);
-    const stamina = Number(raw.stamina ?? raw.restoreStamina ?? 0);
+  } else if (
+    mode === 'consumables' ||
+    raw.healAmount !== undefined ||
+    raw.staminaRestore !== undefined ||
+    raw.healthRestore !== undefined
+  ) {
+    const health = Number(
+      raw.health ?? raw.healHealth ?? raw.healAmount ?? raw.healthRestore ?? 0,
+    );
+    const stamina = Number(
+      raw.stamina ?? raw.restoreStamina ?? raw.staminaRestore ?? 0,
+    );
     if (health > 0 || stamina > 0) {
       def.consumeEffect = {
         ...(health > 0 ? { health } : {}),
@@ -453,18 +462,30 @@ function sanitizeItemLikeDefinition(
   const rawWStats = isRecord(raw.weaponStats) ? raw.weaponStats : undefined;
   const dmg = Number(rawWStats?.damage ?? raw.damage ?? (mode === 'weapons' ? 25 : 0));
   if (mode === 'weapons' || (rawWStats && Number.isFinite(dmg) && dmg > 0)) {
+    const isRanged = Boolean(rawWStats?.isRanged ?? raw.isRanged ?? false);
     const cd = Number(rawWStats?.cooldown ?? raw.cooldown ?? 0.45);
-    const rng = Number(rawWStats?.range ?? raw.range ?? 2.8);
+    const rawRange = rawWStats?.range ?? raw.range;
+    const rng = Number(rawRange ?? (isRanged ? 42 : 2.8));
     const staminaCost = Number(rawWStats?.staminaCost ?? raw.staminaCost ?? 5);
     const critChance = Number(rawWStats?.critChance ?? raw.critChance ?? 0.16);
-    const critMultiplier = Number(rawWStats?.critMultiplier ?? 1.5);
-    const isRanged = Boolean(rawWStats?.isRanged ?? raw.isRanged ?? false);
+    const critMultiplier = Number(rawWStats?.critMultiplier ?? raw.critMultiplier ?? 1.5);
+    const projSpeed = Number(rawWStats?.projectileSpeed ?? raw.projectileSpeed ?? (isRanged ? 38 : 0));
+    const chargeDur = Number(rawWStats?.chargeDuration ?? raw.chargeDuration ?? (isRanged ? 0.55 : 0));
+    const minChargeDur = Number(rawWStats?.minChargeDuration ?? raw.minChargeDuration ?? 0.15);
+    const gravity = Number(rawWStats?.gravity ?? raw.gravity ?? 8.5);
+    const knockback = Number(rawWStats?.knockback ?? raw.knockback ?? (isRanged ? 3.5 : 5.0));
+    const requiresAmmo =
+      typeof rawWStats?.requiresAmmo === 'boolean'
+        ? rawWStats.requiresAmmo
+        : typeof raw.requiresAmmo === 'boolean'
+          ? raw.requiresAmmo
+          : undefined;
     const kind = inferWeaponKind(raw, icon);
 
     def.weaponStats = {
       damage: Number.isFinite(dmg) && dmg > 0 ? dmg : 25,
       cooldown: Number.isFinite(cd) && cd > 0 ? cd : 0.45,
-      range: Number.isFinite(rng) && rng > 0 ? rng : 2.8,
+      range: Number.isFinite(rng) && rng > 0 ? rng : (isRanged ? 42 : 2.8),
       isRanged,
       staminaCost: Number.isFinite(staminaCost) && staminaCost >= 0 ? staminaCost : 5,
       critChance:
@@ -493,13 +514,18 @@ function sanitizeItemLikeDefinition(
       swingDuration: 0.28,
       range: def.weaponStats.range,
       arcAngleRad: kind === 'spear' ? Math.PI * 0.42 : Math.PI * 0.76,
-      knockback: isRanged ? 3.5 : 5.0,
+      knockback: Number.isFinite(knockback) && knockback >= 0 ? knockback : (isRanged ? 3.5 : 5.0),
       staminaCost: def.weaponStats.staminaCost,
       attackAnim: defaultAnimForKind(kind),
       damageType: defaultDamageTypeForKind(kind),
       isRanged,
-      projectileSpeed: isRanged ? 34 : undefined,
-      chargeDuration: isRanged ? 0.55 : undefined,
+      projectileSpeed: isRanged ? (Number.isFinite(projSpeed) && projSpeed > 0 ? projSpeed : 38) : undefined,
+      chargeDuration: isRanged ? (Number.isFinite(chargeDur) && chargeDur > 0 ? chargeDur : 0.55) : undefined,
+      ...(isRanged && Number.isFinite(minChargeDur) && minChargeDur >= 0
+        ? { minChargeDuration: minChargeDur }
+        : {}),
+      ...(isRanged && Number.isFinite(gravity) && gravity >= 0 ? { gravity } : {}),
+      ...(requiresAmmo !== undefined ? { requiresAmmo } : {}),
       ...(modelCheck.value ? { modelPath: modelCheck.value } : {}),
     };
   }
@@ -831,7 +857,9 @@ function sanitizeLootTable(
     ? raw.entries
     : Array.isArray(raw.drops)
       ? raw.drops
-      : [];
+      : Array.isArray(raw.items)
+        ? raw.items
+        : [];
 
   const entries: ModLootDropEntry[] = rawEntries
     .filter(isRecord)
@@ -1114,8 +1142,16 @@ function sanitizeEntityDescriptor(
     ...(modelCheck.value ? { modelPath: modelCheck.value } : {}),
   };
 
-  if (typeof raw.lootTableId === 'string' && raw.lootTableId.trim()) {
-    sanitizedRaw.lootTableId = resolveModCrossReference(modId, raw.lootTableId);
+  const rawLootTableRef =
+    typeof raw.lootTableId === 'string' && raw.lootTableId.trim()
+      ? raw.lootTableId
+      : typeof raw.lootTable === 'string' && raw.lootTable.trim()
+        ? raw.lootTable
+        : typeof raw.loot_table === 'string' && raw.loot_table.trim()
+          ? raw.loot_table
+          : undefined;
+  if (rawLootTableRef) {
+    sanitizedRaw.lootTableId = resolveModCrossReference(modId, rawLootTableRef);
   }
 
   return {
@@ -1168,6 +1204,7 @@ export interface ModContentRegistryMap {
   textures: NamespacedContentRegistry<ModTextureDescriptor>;
   models: NamespacedContentRegistry<Woa3dModelDescriptor>;
   localization: NamespacedContentRegistry<ModLocalizationEntry>;
+  dialogues: NamespacedContentRegistry<Record<string, unknown>>;
   spawns: NamespacedContentRegistry<ModSpawnDefinition>;
   events: NamespacedContentRegistry<ModEventDefinition>;
 }
@@ -1194,6 +1231,7 @@ export class DefaultModContentStore {
     textures: new NamespacedContentRegistry<ModTextureDescriptor>('textures'),
     models: new NamespacedContentRegistry<Woa3dModelDescriptor>('models'),
     localization: new NamespacedContentRegistry<ModLocalizationEntry>('localization'),
+    dialogues: new NamespacedContentRegistry<Record<string, unknown>>('dialogues'),
     spawns: new NamespacedContentRegistry<ModSpawnDefinition>('spawns'),
     events: new NamespacedContentRegistry<ModEventDefinition>('events'),
   };
@@ -1269,9 +1307,45 @@ export class DefaultModContentStore {
   public getModModel(idOrCanonicalRef: string): Woa3dModelDescriptor | undefined {
     const direct = this.modelsRegistry.get(idOrCanonicalRef);
     if (direct) return direct;
-    const normalizedInput = idOrCanonicalRef.trim().toLowerCase();
+    const normalizedInput = idOrCanonicalRef.trim().replace(/\\/g, '/').toLowerCase();
+    const candidates = new Set<string>([normalizedInput]);
+    const schemeSep = normalizedInput.indexOf('://');
+    if (schemeSep > 0) {
+      const modPrefix = normalizedInput.slice(0, schemeSep);
+      const rel = normalizedInput.slice(schemeSep + 3).replace(/^\/+/, '');
+      candidates.add(`${modPrefix}://${rel}`);
+      if (rel.startsWith('assets/')) {
+        candidates.add(`${modPrefix}://${rel.slice('assets/'.length)}`);
+      } else if (rel) {
+        candidates.add(`${modPrefix}://assets/${rel}`);
+      }
+    } else {
+      const colonIdx = normalizedInput.indexOf(':');
+      if (colonIdx > 0) {
+        const modPrefix = normalizedInput.slice(0, colonIdx);
+        const rel = normalizedInput.slice(colonIdx + 1).replace(/^\/+/, '');
+        candidates.add(`${modPrefix}://${rel}`);
+        if (rel.startsWith('assets/')) {
+          candidates.add(`${modPrefix}://${rel.slice('assets/'.length)}`);
+        } else if (rel) {
+          candidates.add(`${modPrefix}://assets/${rel}`);
+        }
+      }
+    }
     for (const model of this.modelsRegistry.getAll()) {
-      if (model.canonicalRef.toLowerCase() === normalizedInput) {
+      const refLower = model.canonicalRef.toLowerCase();
+      if (candidates.has(refLower)) {
+        return model;
+      }
+      const modLower = model.modId.toLowerCase();
+      const relLower = model.relativePath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+      if (candidates.has(`${modLower}://${relLower}`)) {
+        return model;
+      }
+      const altRel = relLower.startsWith('assets/')
+        ? relLower.slice('assets/'.length)
+        : `assets/${relLower}`;
+      if (candidates.has(`${modLower}://${altRel}`)) {
         return model;
       }
     }
@@ -1341,6 +1415,27 @@ export class DefaultModContentStore {
     id: string,
   ): ModGenericEntityDescriptor | undefined {
     return this.registries[category].get(id);
+  }
+
+  public getGenericEntityDescriptor(id: string): ModGenericEntityDescriptor | undefined {
+    return (
+      this.registries.monsters.get(id) ??
+      this.registries.animals.get(id) ??
+      this.registries.npcs.get(id) ??
+      this.registries.characters.get(id)
+    );
+  }
+
+  public getModDialogue(idOrNpcId: string): Record<string, unknown> | undefined {
+    const direct = this.registries.dialogues.get(idOrNpcId);
+    if (direct) return direct;
+    for (const d of this.registries.dialogues.getAll()) {
+      const npcRef = typeof d.npcId === 'string' ? d.npcId.trim() : '';
+      if (npcRef && npcRef === idOrNpcId) {
+        return d;
+      }
+    }
+    return undefined;
   }
 
   public resolveContentForSpawn(spawn: ModSpawnDefinition): {
@@ -1462,9 +1557,16 @@ export class DefaultModContentStore {
     assets: ModAssetIndexEntry[],
   ): ModDiagnostic[] {
     const diagnostics: ModDiagnostic[] = [];
-    const assetPaths = new Set<string>(
-      assets.map((a) => normalizeModRelativeAssetPathForLookup(a.relativePath, modId) ?? a.relativePath.toLowerCase()),
-    );
+    const assetPaths = new Set<string>();
+    for (const a of assets) {
+      const norm = normalizeModRelativeAssetPathForLookup(a.relativePath, modId) ?? a.relativePath.toLowerCase();
+      assetPaths.add(norm);
+      if (norm.startsWith('assets/')) {
+        assetPaths.add(norm.slice('assets/'.length));
+      } else if (norm) {
+        assetPaths.add(`assets/${norm}`);
+      }
+    }
     for (const entry of this.registries.spawns.getAllEntries()) {
       if (entry.modId !== modId) continue;
       const spawn = entry.data;
@@ -1789,6 +1891,8 @@ export class DefaultModContentStore {
       this.createMusicHandler(),
       this.createTexturesHandler(),
       this.createLocalizationHandler(),
+      this.createDialoguesHandler('dialogues'),
+      this.createDialoguesHandler('dialogue'),
       this.createEntityHandler('characters', ['characters'], this.registries.characters),
       this.createEntityHandler('animals', ['animals', 'creatures', 'wildlife'], this.registries.animals),
       this.createEntityHandler('creatures', ['creatures', 'animals', 'wildlife'], this.registries.animals),
@@ -1799,6 +1903,31 @@ export class DefaultModContentStore {
       this.createSpawnsHandler(),
       this.createEventsHandler(),
     ];
+  }
+
+  private warnUnsupportedRuntimeFields(
+    raw: unknown,
+    objectId: string,
+    file: string,
+    diagnostics: ModDiagnostic[],
+  ): void {
+    if (!isRecord(raw)) return;
+    const unsupportedKeys = ['abilities', 'particles', 'aiScript', 'customShader'];
+    for (const key of unsupportedKeys) {
+      const val = raw[key];
+      const hasContent =
+        val !== undefined &&
+        val !== null &&
+        (!Array.isArray(val) || val.length > 0) &&
+        (!isRecord(val) || Object.keys(val).length > 0);
+      if (hasContent) {
+        diagnostics.push({
+          code: 'UNSUPPORTED_MOD_FIELD',
+          severity: 'warning',
+          message: `[ModLoader] Unsupported field "${key}" on "${objectId}" (${file}) — current runtime does not execute "${key}".`,
+        });
+      }
+    }
   }
 
   private createItemLikeHandler(
@@ -1867,6 +1996,7 @@ export class DefaultModContentStore {
               });
               continue;
             }
+            this.warnUnsupportedRuntimeFields(rawEntry, parsed.item.id, file.relativePath, diagnostics);
 
             if (parsed.weaponStats) {
               const wRes = this.weaponStatsRegistry.register(
@@ -2413,6 +2543,7 @@ export class DefaultModContentStore {
               });
               continue;
             }
+            this.warnUnsupportedRuntimeFields(rawEntry, entity.id, file.relativePath, diagnostics);
 
             const inlineSpawns = extractInlineSpawnDefinitions(
               ctx.modId,
@@ -2477,11 +2608,26 @@ export class DefaultModContentStore {
           existingDict[rawKey] = val;
           langMap.set(cleanLang, existingDict);
 
-          const rawObjId = `${cleanLang}.${rawKey}`;
-          const sanitizedSeg = rawObjId.replace(/[^a-z0-9._:-]/gi, '_');
+          const colonIdx = rawKey.indexOf(':');
+          if (colonIdx > 0) {
+            const beforeColon = rawKey.slice(0, colonIdx);
+            const matchesOwnMod =
+              beforeColon === ctx.modId || beforeColon.endsWith(`.${ctx.modId}`);
+            if (!matchesOwnMod) {
+              diagnostics.push({
+                code: 'CROSS_MOD_NAMESPACE_FORBIDDEN',
+                severity: 'error',
+                message: `${sourceFile}: Mod "${ctx.modId}" cannot register localization key "${rawKey}" under another mod's namespace.`,
+              });
+              return;
+            }
+          }
+
+          const rawObjId = `${cleanLang}.${rawKey.replace(/:/g, '.')}`;
+          const sanitizedSeg = rawObjId.replace(/[^a-z0-9._-]/gi, '_');
           const idRes = resolveModObjectIdentifier(
             ctx.modId,
-            sanitizedSeg.includes(':') ? sanitizedSeg : `${ctx.modId}:${sanitizedSeg}`,
+            `${ctx.modId}:${sanitizedSeg}`,
             CORE_PROTECTED_IDS,
           );
           if (!idRes.ok) {
@@ -2545,6 +2691,52 @@ export class DefaultModContentStore {
       clearAll: () => {
         this.registries.localization.clear();
         this.localizationByMod.clear();
+      },
+    };
+  }
+
+  private createDialoguesHandler(contentType: string): ModContentHandler {
+    return {
+      contentType,
+      validateAndLoad: (ctx: ModLoadContext): ModContentHandlerResult => {
+        const diagnostics: ModDiagnostic[] = [];
+        let loadedCount = 0;
+        for (const file of ctx.files) {
+          const entries = extractEntriesList(file.data, ['dialogues', 'dialogueTrees', 'trees']);
+          const list = entries.length > 0 ? entries : isRecord(file.data) ? [file.data] : [];
+          for (let i = 0; i < list.length; i++) {
+            const raw = list[i];
+            if (!isRecord(raw)) continue;
+            const rawId =
+              typeof raw.id === 'string' && raw.id.trim()
+                ? raw.id.trim()
+                : typeof raw.npcId === 'string' && raw.npcId.trim()
+                  ? `dlg_${raw.npcId.trim()}`
+                  : `${file.relativePath.replace(/[^a-z0-9._-]+/gi, '_')}_${i}`;
+            const normalizedNpcId =
+              typeof raw.npcId === 'string' && raw.npcId.trim()
+                ? resolveModCrossReference(ctx.modId, raw.npcId.trim())
+                : undefined;
+            const payload = normalizedNpcId ? { ...raw, npcId: normalizedNpcId } : raw;
+            const regRes = this.registries.dialogues.register(ctx.modId, rawId, payload);
+            if (!regRes.ok) {
+              diagnostics.push({
+                code: regRes.code,
+                severity: 'warning',
+                message: `${file.relativePath}: ${regRes.message}`,
+              });
+              continue;
+            }
+            loadedCount += 1;
+          }
+        }
+        return { loadedCount, diagnostics };
+      },
+      unloadMod: (modId: string) => {
+        this.registries.dialogues.unloadMod(modId);
+      },
+      clearAll: () => {
+        this.registries.dialogues.clear();
       },
     };
   }

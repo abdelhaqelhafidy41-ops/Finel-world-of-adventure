@@ -130,6 +130,8 @@ public final class AndroidExternalStorageManager {
         "buildings",
         "decorations",
         "quests",
+        "dialogues",
+        "dialogue",
         "loot_tables",
         "localization",
         "spawns",
@@ -1608,18 +1610,26 @@ public final class AndroidExternalStorageManager {
                     continue;
                 }
 
-                if ("mod.json".equalsIgnoreCase(rel)) {
-                    byte[] mBytes = jsonFiles.get(rawName);
-                    if (mBytes != null) {
-                        manifestRaw = new String(mBytes, StandardCharsets.UTF_8);
-                        manifestError = null;
+                if ("mod.json".equalsIgnoreCase(rel) || FILE_WOAMOD_META.equalsIgnoreCase(rel)) {
+                    if ("mod.json".equalsIgnoreCase(rel)) {
+                        byte[] mBytes = jsonFiles.get(rawName);
+                        if (mBytes != null) {
+                            manifestRaw = new String(mBytes, StandardCharsets.UTF_8);
+                            manifestError = null;
+                        }
                     }
                     continue;
                 }
 
                 String contentCat = MOD_CONTENT_FOLDERS.contains(topFolder)
                     ? topFolder
-                    : (secondFolder != null && MOD_CONTENT_FOLDERS.contains(secondFolder) ? secondFolder : null);
+                    : (secondFolder != null && MOD_CONTENT_FOLDERS.contains(secondFolder)
+                        ? secondFolder
+                        : (".json".equals(ext) && secondFolder != null && !"models".equals(secondFolder)
+                            ? secondFolder
+                            : (".json".equals(ext) && parts.length > 1 && !"assets".equals(rawTop.toLowerCase(Locale.ROOT)) && !"models".equals(topFolder)
+                                ? topFolder
+                                : null)));
                 if (contentCat != null && ".json".equals(ext)) {
                     byte[] cBytes = jsonFiles.get(rawName);
                     JSONObject item = new JSONObject();
@@ -1724,7 +1734,13 @@ public final class AndroidExternalStorageManager {
             String secondFolder = rawSecond != null ? normalizeModFolderCategory(rawSecond) : null;
             String contentCat = MOD_CONTENT_FOLDERS.contains(topFolder)
                 ? topFolder
-                : (secondFolder != null && MOD_CONTENT_FOLDERS.contains(secondFolder) ? secondFolder : null);
+                : (secondFolder != null && MOD_CONTENT_FOLDERS.contains(secondFolder)
+                    ? secondFolder
+                    : (".json".equals(ext) && secondFolder != null && !"models".equals(secondFolder)
+                        ? secondFolder
+                        : (".json".equals(ext) && parts.length > 1 && !"assets".equals(rawTop.toLowerCase(Locale.ROOT)) && !"models".equals(topFolder)
+                            ? topFolder
+                            : null)));
             try {
                 if (contentCat != null && ".json".equals(ext)) {
                     JSONObject item = new JSONObject();
@@ -1917,7 +1933,13 @@ public final class AndroidExternalStorageManager {
                 String secondFolder = rawSecond != null ? normalizeModFolderCategory(rawSecond) : null;
                 String contentCat = MOD_CONTENT_FOLDERS.contains(topFolder)
                     ? topFolder
-                    : (secondFolder != null && MOD_CONTENT_FOLDERS.contains(secondFolder) ? secondFolder : null);
+                    : (secondFolder != null && MOD_CONTENT_FOLDERS.contains(secondFolder)
+                        ? secondFolder
+                        : (".json".equals(ext) && secondFolder != null && !"models".equals(secondFolder)
+                            ? secondFolder
+                            : (".json".equals(ext) && parts.length > 1 && !"assets".equals(rawTop.toLowerCase(Locale.ROOT)) && !"models".equals(topFolder)
+                                ? topFolder
+                                : null)));
                 try {
                     if (contentCat != null && ".json".equals(ext)) {
                         JSONObject item = new JSONObject();

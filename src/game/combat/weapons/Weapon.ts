@@ -44,6 +44,9 @@ export interface WeaponStats {
   isRanged: boolean;
   projectileSpeed?: number;
   chargeDuration?: number;
+  minChargeDuration?: number;
+  gravity?: number;
+  requiresAmmo?: boolean;
   modelPath?: string;
 }
 

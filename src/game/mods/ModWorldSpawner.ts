@@ -1598,6 +1598,7 @@ export class ModWorldSpawner {
         runSpeedOverride: typeof raw.runSpeed === 'number' && raw.runSpeed > 0 ? raw.runSpeed : undefined,
         stationary: rule.behavior === 'stationary' || raw.stationary === true,
         modId: rule.modId,
+        modContentId: rule.contentId,
         modSpawnId: rule.spawnId,
         seed: hashSeed(inst.instanceId, this.worldSeed),
         variant: inst.index % 3,
@@ -1883,11 +1884,20 @@ export class ModWorldSpawner {
     raw: Record<string, unknown>,
     speakerName: string,
   ): DialogueTree | undefined {
+    const store = this.deps.modManager.getContentStore();
+    const standaloneDialogue =
+      (typeof raw.dialogueId === 'string' && raw.dialogueId.trim()
+        ? store.getModDialogue(resolveModCrossReference(inst.rule.modId, raw.dialogueId.trim()))
+        : undefined) ?? store.getModDialogue(inst.rule.contentId);
     const rawTree = isRecord(raw.dialogueTree)
       ? raw.dialogueTree
       : isRecord(raw.dialogue)
         ? raw.dialogue
-        : undefined;
+        : standaloneDialogue && isRecord(standaloneDialogue.nodes)
+          ? standaloneDialogue
+          : standaloneDialogue && isRecord(standaloneDialogue.dialogueTree)
+            ? standaloneDialogue.dialogueTree
+            : undefined;
     if (!rawTree && !raw.rewardItemId && !raw.giveItemId) return undefined;
 
     const convertEffects = (list: unknown): DialogueEffect[] => {

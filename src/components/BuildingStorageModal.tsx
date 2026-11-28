@@ -7,6 +7,7 @@ import type {
   InventorySlotView,
   InventorySnapshot,
 } from '../game/inventory/inventoryTypes';
+import { ModAwareItemIcon } from './ModAwareItemIcon';
 
 interface BuildingStorageModalProps {
   snapshot: StorageModalSnapshot;
@@ -114,12 +115,21 @@ export const BuildingStorageModal: React.FC<BuildingStorageModalProps> = ({
                     key={`${slot.slotIndex}_${slot.itemId}`}
                     className="px-2.5 py-2 rounded-lg bg-[#0d1712] border border-white/10 flex items-center justify-between gap-2"
                   >
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[#f1f5ee] truncate">
-                        {isRtl ? slot.definition.nameAr : slot.definition.name}
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-[#16271e] border border-white/10 flex items-center justify-center shrink-0">
+                        <ModAwareItemIcon
+                          icon={slot.definition.icon}
+                          iconTexture={slot.definition.iconTexture}
+                          className="w-4 h-4"
+                        />
                       </div>
-                      <div className="font-mono-num text-[11px] text-[#9cb0a0]">
-                        ×{slot.count}
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#f1f5ee] truncate">
+                          {isRtl ? slot.definition.nameAr : slot.definition.name}
+                        </div>
+                        <div className="font-mono-num text-[11px] text-[#9cb0a0]">
+                          ×{slot.count}
+                        </div>
                       </div>
                     </div>
 
@@ -175,12 +185,20 @@ export const BuildingStorageModal: React.FC<BuildingStorageModalProps> = ({
                     key={item.itemId}
                     className="px-2.5 py-2 rounded-lg bg-[#0d1712] border border-white/10 flex items-center justify-between gap-2"
                   >
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[#f1f5ee] truncate">
-                        {itemManager.getName(item.itemId, lang)}
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-[#16271e] border border-white/10 flex items-center justify-center shrink-0">
+                        <ModAwareItemIcon
+                          itemId={item.itemId}
+                          className="w-4 h-4"
+                        />
                       </div>
-                      <div className="font-mono-num text-[11px] text-[#9cb0a0]">
-                        ×{item.count}
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#f1f5ee] truncate">
+                          {itemManager.getName(item.itemId, lang)}
+                        </div>
+                        <div className="font-mono-num text-[11px] text-[#9cb0a0]">
+                          ×{item.count}
+                        </div>
                       </div>
                     </div>
 

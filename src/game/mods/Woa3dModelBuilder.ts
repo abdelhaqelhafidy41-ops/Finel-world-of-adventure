@@ -1,12 +1,25 @@
 import * as THREE from 'three';
 import type { Woa3dModelDescriptor } from './modTypes';
+import { normalizeModAssetPath } from './ModAssetResolver';
 
 type Woa3dModelLookup = (modelRefOrId: string) => Woa3dModelDescriptor | undefined;
+type ModTextureUrlProvider = (canonicalRef: string) => Promise<string | null>;
+type Woa3dAssetLogger = (message: string, modId?: string) => void;
 
 let externalModelResolver: Woa3dModelLookup | null = null;
+let externalTextureUrlProvider: ModTextureUrlProvider | null = null;
+let externalAssetLogger: Woa3dAssetLogger | null = null;
 
 export function setExternalWoa3dModelProvider(provider: Woa3dModelLookup | null): void {
   externalModelResolver = provider;
+}
+
+export function setExternalModTextureUrlProvider(provider: ModTextureUrlProvider | null): void {
+  externalTextureUrlProvider = provider;
+}
+
+export function setExternalWoa3dAssetLogger(logger: Woa3dAssetLogger | null): void {
+  externalAssetLogger = logger;
 }
 
 export function resolveExternalWoa3dModel(
@@ -14,6 +27,75 @@ export function resolveExternalWoa3dModel(
 ): Woa3dModelDescriptor | undefined {
   if (!modelRefOrId || !externalModelResolver) return undefined;
   return externalModelResolver(modelRefOrId);
+}
+
+function attachAsyncWoa3dTexture(
+  mesh: THREE.Mesh,
+  mat: THREE.MeshStandardMaterial,
+  rawTextureRef: unknown,
+  model: Woa3dModelDescriptor | undefined,
+  disposables: Array<{ dispose: () => void }>,
+): void {
+  if (typeof rawTextureRef !== 'string' || !rawTextureRef.trim()) return;
+  const modId = model?.modId ?? '';
+  if (!modId) return;
+  const norm = normalizeModAssetPath(modId, rawTextureRef);
+  if (!norm.ok) {
+    externalAssetLogger?.(
+      `[ModAsset] Invalid texture reference "${rawTextureRef}" in model "${model?.relativePath ?? model?.id ?? 'unknown'}": ${norm.message}`,
+      modId,
+    );
+    return;
+  }
+  if (!externalTextureUrlProvider) return;
+
+  let cancelled = false;
+  let loadedTexture: THREE.Texture | null = null;
+  disposables.push({
+    dispose: () => {
+      cancelled = true;
+      if (loadedTexture) {
+        loadedTexture.dispose();
+        loadedTexture = null;
+      }
+    },
+  });
+
+  void externalTextureUrlProvider(norm.canonicalRef)
+    .then((dataUrl) => {
+      if (cancelled || mesh.userData.__isPreviewMesh === true) return;
+      if (!dataUrl) {
+        externalAssetLogger?.(
+          `[ModAsset] Missing texture "${norm.canonicalRef}" referenced by model "${model?.relativePath ?? model?.id ?? 'unknown'}".`,
+          modId,
+        );
+        return;
+      }
+      if (typeof Image === 'undefined') return;
+      const loader = new THREE.TextureLoader();
+      loader.load(
+        dataUrl,
+        (tex) => {
+          if (cancelled || mesh.userData.__isPreviewMesh === true) {
+            tex.dispose();
+            return;
+          }
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.needsUpdate = true;
+          loadedTexture = tex;
+          mat.map = tex;
+          mat.needsUpdate = true;
+        },
+        undefined,
+        () => {
+          externalAssetLogger?.(
+            `[ModAsset] Failed decoding texture "${norm.canonicalRef}" for model "${model?.relativePath ?? model?.id ?? 'unknown'}".`,
+            modId,
+          );
+        },
+      );
+    })
+    .catch(() => {});
 }
 
 export interface BuiltWoa3dModelResult {
@@ -301,6 +383,13 @@ export function buildGroupFromWoa3dModel(
         );
         mesh.castShadow = rawPart.castShadow !== false;
         mesh.receiveShadow = rawPart.receiveShadow !== false;
+        attachAsyncWoa3dTexture(
+          mesh,
+          mat,
+          rawPart.texture ?? rawPart.texturePath ?? rawPart.map ?? raw.texture ?? raw.texturePath ?? raw.map,
+          model,
+          disposables,
+        );
         group.add(mesh);
         disposables.push(geo, mat);
       }
@@ -316,6 +405,13 @@ export function buildGroupFromWoa3dModel(
         const mesh = new THREE.Mesh(geo, mat);
         mesh.castShadow = true;
         mesh.receiveShadow = true;
+        attachAsyncWoa3dTexture(
+          mesh,
+          mat,
+          raw.texture ?? raw.texturePath ?? raw.map,
+          model,
+          disposables,
+        );
         group.add(mesh);
         disposables.push(geo, mat);
       }

@@ -7,6 +7,9 @@ import type { ItemDefinition } from './inventoryTypes';
  */
 export class ItemManager {
   private static externalItemProvider: (() => ItemDefinition[]) | null = null;
+  private static externalLocalizationResolver:
+    | ((lang: 'en' | 'ar', key: string) => string | undefined)
+    | null = null;
   private readonly items = new Map<string, ItemDefinition>();
 
   constructor(initialItems: ItemDefinition[] = rawItems as unknown as ItemDefinition[]) {
@@ -19,6 +22,12 @@ export class ItemManager {
     provider: (() => ItemDefinition[]) | null,
   ): void {
     ItemManager.externalItemProvider = provider;
+  }
+
+  public static setExternalLocalizationResolver(
+    resolver: ((lang: 'en' | 'ar', key: string) => string | undefined) | null,
+  ): void {
+    ItemManager.externalLocalizationResolver = resolver;
   }
 
   private findExternalItem(itemId: string): ItemDefinition | undefined {
@@ -53,12 +62,20 @@ export class ItemManager {
   }
 
   public getName(itemId: string, lang: 'en' | 'ar' = 'en'): string {
+    const loc =
+      ItemManager.externalLocalizationResolver?.(lang, `item.${itemId}.name`) ??
+      ItemManager.externalLocalizationResolver?.(lang, `items.${itemId}.name`);
+    if (loc) return loc;
     const def = this.getItem(itemId);
     if (!def) return itemId;
     return lang === 'ar' ? def.nameAr : def.name;
   }
 
   public getDescription(itemId: string, lang: 'en' | 'ar' = 'en'): string {
+    const loc =
+      ItemManager.externalLocalizationResolver?.(lang, `item.${itemId}.description`) ??
+      ItemManager.externalLocalizationResolver?.(lang, `items.${itemId}.description`);
+    if (loc) return loc;
     const def = this.getItem(itemId);
     if (!def) return '';
     return lang === 'ar' ? def.descriptionAr : def.description;

@@ -110,6 +110,7 @@ import {
 } from '../world/WorldEntityRegistry';
 import { worldToChunkCoords } from '../world/ChunkManager';
 import { ENEMY_ARCHETYPES } from '../combat/EnemyController';
+import { rollModEntityLoot } from '../mods/modLootRoller';
 import { STAMINA_CONFIG_VERSION } from '../player/staminaConfig';
 import { SaveManager, generateWorldId, type SaveSourceState } from '../save/SaveManager';
 import { LoadManager } from '../save/LoadManager';
@@ -4780,6 +4781,40 @@ export class GameEngine {
         if (weaponId && causedByPlayer && !isEnv) {
           this.emitModEvent('entity_killed_with_weapon', killCtx);
         }
+        if (enemy.modContentId && (!this.multiplayerSessionActive || this.isLocalMultiplayerHost())) {
+          const modLoot = rollModEntityLoot(enemy.modContentId, enemy.modId);
+          if (modLoot.hasCustomLoot && modLoot.drops.length > 0 && this.world) {
+            for (let i = 0; i < modLoot.drops.length; i++) {
+              const d = modLoot.drops[i];
+              const angle = (i * Math.PI * 2) / Math.max(1, modLoot.drops.length) + 0.35;
+              const offset = modLoot.drops.length > 1 ? 0.65 : 0;
+              const px = enemy.position.x + Math.cos(angle) * offset;
+              const pz = enemy.position.z + Math.sin(angle) * offset;
+              const label = this.itemManager.getName(d.itemId, this.language);
+              const dropId = `drop_monster_${enemy.id}_${i}_${Date.now().toString(36)}`;
+              const spawned = this.world.spawnWorldPickup(
+                px,
+                pz,
+                d.itemId,
+                d.quantity,
+                label,
+                dropId,
+                true,
+              );
+              if (this.multiplayerSessionActive && this.isLocalMultiplayerHost()) {
+                this.multiplayerService?.sendGameEvent('ITEM_DROPPED', {
+                  dropId: spawned.id,
+                  itemId: d.itemId,
+                  count: d.quantity,
+                  label,
+                  x: Math.round(spawned.x * 100) / 100,
+                  y: Math.round(spawned.y * 100) / 100,
+                  z: Math.round(spawned.z * 100) / 100,
+                });
+              }
+            }
+          }
+        }
         if (!this.multiplayerSessionActive) {
           const leveledUp = this.awardXpAndCoins(
             enemy.archetype.xpReward,
@@ -5169,15 +5204,30 @@ export class GameEngine {
           getModManager().getContentStore().getModSound(soundId);
         if (!modSound) return false;
         if (typeof Audio !== 'undefined' && modSound.audioPath) {
-          void getModManager()
-            .resolveAssetDataUrl(modSound.audioPath)
-            .then((url) => {
-              if (!url) return;
-              const audio = new Audio(url);
-              audio.volume = Math.max(0, Math.min(1, modSound.volume ?? 0.8));
-              void audio.play().catch(() => {});
-            })
-            .catch(() => {});
+          const levels = getAudioManager().getEffectiveCategoryLevels();
+          const busKey =
+            modSound.bus === 'ambient'
+              ? 'ambient'
+              : modSound.bus === 'ui'
+                ? 'ui'
+                : modSound.bus === 'music'
+                  ? 'music'
+                  : 'sfx';
+          const effectiveVol = Math.max(
+            0,
+            Math.min(1, (modSound.volume ?? 0.8) * (levels[busKey] ?? 1)),
+          );
+          if (effectiveVol > 0.005) {
+            void getModManager()
+              .resolveAssetDataUrl(modSound.audioPath)
+              .then((url) => {
+                if (!url) return;
+                const audio = new Audio(url);
+                audio.volume = effectiveVol;
+                void audio.play().catch(() => {});
+              })
+              .catch(() => {});
+          }
         }
         return true;
       },
@@ -10344,15 +10394,14 @@ export class GameEngine {
 
   private updateBowAimAndTrajectoryPreview(): void {
     if (!this.combat || !this.controller || !this.player) return;
-    const bow = this.combat.getEquippedBowWeapon();
-    const maxRange = bow ? bow.getChargeConfig().maxRange : 52;
+    const progress = this.combat.getBowChargeProgress();
+    const ranged = this.combat.computeEquippedRangedShot(progress);
+    const maxRange = ranged ? ranged.maxRange : 52;
     this.computeCameraCenterAimTarget(maxRange);
     this.resolveBowNockOrigin();
 
-    const progress = this.combat.getBowChargeProgress();
-    const shot = bow ? bow.computeShotParameters(progress) : null;
-    const speed = shot ? shot.speed : 15 + progress * 30;
-    const gravity = shot ? shot.gravity : 9.8;
+    const speed = ranged ? ranged.speed : 15 + progress * 30;
+    const gravity = ranged ? ranged.gravity : 9.8;
 
     this._bowLaunchVel.subVectors(this._bowAimTarget, this._bowNockOrigin);
     if (this._bowLaunchVel.lengthSq() < 0.0001) {
@@ -10415,7 +10464,13 @@ export class GameEngine {
 
     if (input.attack && !this.combat.isChargingBow()) {
       if (!this.combat.canPlayerAttack()) return;
+      const weaponStats = this.combat.getEquippedWeaponStats();
+      const needsArrows = weaponStats
+        ? (weaponStats.requiresAmmo ??
+          (weaponStats.kind === 'bow' || weaponStats.kind === 'crossbow'))
+        : true;
       const hasArrows =
+        !needsArrows ||
         this.activeWorldType === 'creative' ||
         this.inventoryManager.getItemCount('arrow') > 0;
       if (!hasArrows) {
@@ -10424,7 +10479,6 @@ export class GameEngine {
         return;
       }
 
-      const weaponStats = this.combat.getEquippedWeaponStats();
       const minCost = Math.max(1, (weaponStats?.staminaCost ?? 4) * 0.4);
       if (this.controller.hasStaminaFor(minCost)) {
         if (this.combat.beginBowCharge()) {
@@ -10437,12 +10491,15 @@ export class GameEngine {
 
     if (this.combat.isChargingBow()) {
       if (input.attackReleased) {
-        const bow = this.combat.getEquippedBowWeapon();
-        const maxRange = bow ? bow.getChargeConfig().maxRange : 52;
+        const rangedShot = this.combat.computeEquippedRangedShot(
+          this.combat.getBowChargeProgress(),
+        );
+        const maxRange = rangedShot ? rangedShot.maxRange : 52;
         this.computeCameraCenterAimTarget(maxRange);
         this.resolveBowNockOrigin();
 
         const chargeBeforeRelease = this.combat.getBowChargeProgress();
+        const releasedStats = this.combat.getEquippedWeaponStats();
         const res = this.combat.releaseBowCharge(
           this.controller.position,
           this.controller.getYaw(),
@@ -10454,7 +10511,11 @@ export class GameEngine {
         this.bowTargetType = 'none';
 
         if (res.fired) {
-          if (this.activeWorldType !== 'creative') {
+          const consumesArrow = releasedStats
+            ? (releasedStats.requiresAmmo ??
+              (releasedStats.kind === 'bow' || releasedStats.kind === 'crossbow'))
+            : true;
+          if (consumesArrow && this.activeWorldType !== 'creative') {
             this.inventoryManager.removeItem('arrow', 1);
             this.emitInventorySnapshot();
           }

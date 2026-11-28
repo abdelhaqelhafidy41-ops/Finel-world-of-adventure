@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Coins, Lock, ShoppingBag, Store, Tag, X } from 'lucide-react';
 import type { MerchantTradeSnapshot } from '../game/village/villageDevTypes';
 import { UI_TEXT, type Language } from '../game/i18n/translations';
+import { ModAwareItemIcon } from './ModAwareItemIcon';
 
 interface MerchantTradeModalProps {
   snapshot: MerchantTradeSnapshot;
@@ -138,26 +139,36 @@ export const MerchantTradeModal: React.FC<MerchantTradeModalProps> = ({
                     key={offer.id}
                     className="px-3 py-2.5 rounded-xl bg-[#0d1712] border border-white/10 flex items-center justify-between gap-2.5"
                   >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs sm:text-sm font-semibold text-[#f1f5ee]">
-                          {offer.name}
-                        </span>
-                        {offer.ownedCount > 0 && offer.kind === 'item' && (
-                          <span className="text-[10px] font-mono-num text-[#98b39e]">
-                            ({offer.ownedCount})
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      {offer.kind === 'item' && (
+                        <div className="w-8 h-8 rounded-lg bg-[#16271e] border border-white/10 flex items-center justify-center shrink-0 mt-0.5">
+                          <ModAwareItemIcon
+                            itemId={offer.itemId}
+                            className="w-4 h-4"
+                          />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs sm:text-sm font-semibold text-[#f1f5ee]">
+                            {offer.name}
                           </span>
-                        )}
-                        {lockedByLevel && (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#2d2215] border border-[#614a25] text-[10px] text-[#f0cf88]">
-                            <Lock className="w-2.5 h-2.5" />
-                            <span>{t.merchantLockedLevel(offer.minVillageLevel)}</span>
-                          </span>
-                        )}
+                          {offer.ownedCount > 0 && offer.kind === 'item' && (
+                            <span className="text-[10px] font-mono-num text-[#98b39e]">
+                              ({offer.ownedCount})
+                            </span>
+                          )}
+                          {lockedByLevel && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#2d2215] border border-[#614a25] text-[10px] text-[#f0cf88]">
+                              <Lock className="w-2.5 h-2.5" />
+                              <span>{t.merchantLockedLevel(offer.minVillageLevel)}</span>
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-[#9eb4a3] mt-0.5 leading-snug">
+                          {offer.description}
+                        </p>
                       </div>
-                      <p className="text-[11px] text-[#9eb4a3] mt-0.5 leading-snug">
-                        {offer.description}
-                      </p>
                     </div>
 
                     <button
@@ -200,12 +211,20 @@ export const MerchantTradeModal: React.FC<MerchantTradeModalProps> = ({
                     key={entry.itemId}
                     className="px-3 py-2.5 rounded-xl bg-[#0d1712] border border-white/10 flex items-center justify-between gap-2"
                   >
-                    <div className="min-w-0">
-                      <div className="text-xs sm:text-sm font-semibold text-[#f1f5ee] truncate">
-                        {entry.name} ×{entry.ownedCount}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-[#16271e] border border-white/10 flex items-center justify-center shrink-0">
+                        <ModAwareItemIcon
+                          itemId={entry.itemId}
+                          className="w-4 h-4"
+                        />
                       </div>
-                      <div className="text-[11px] font-mono-num text-[#e5a93c] mt-0.5">
-                        +{entry.unitSellCoins} {t.coinsLabel} / ea
+                      <div className="min-w-0">
+                        <div className="text-xs sm:text-sm font-semibold text-[#f1f5ee] truncate">
+                          {entry.name} ×{entry.ownedCount}
+                        </div>
+                        <div className="text-[11px] font-mono-num text-[#e5a93c] mt-0.5">
+                          +{entry.unitSellCoins} {t.coinsLabel} / ea
+                        </div>
                       </div>
                     </div>
 

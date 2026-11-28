@@ -747,14 +747,61 @@ export class CombatManager {
     return this.bowCharging && this.getBowChargeProgress() >= 0.995;
   }
 
+  private getRangedChargeConfig(): {
+    minChargeTime: number;
+    chargeDuration: number;
+    maxRange: number;
+    gravity: number;
+  } | null {
+    if (!this.activeWeapon?.stats.isRanged) return null;
+    if (this.activeWeapon instanceof BowWeapon) {
+      return this.activeWeapon.getChargeConfig();
+    }
+    const maybeGetCfg = (this.activeWeapon as { getChargeConfig?: () => { minChargeTime: number; chargeDuration: number; maxRange: number; gravity: number } | null }).getChargeConfig;
+    const custom = typeof maybeGetCfg === 'function' ? maybeGetCfg.call(this.activeWeapon) : null;
+    if (custom) return custom;
+    return {
+      minChargeTime: this.activeWeapon.stats.minChargeDuration ?? 0.15,
+      chargeDuration: this.activeWeapon.stats.chargeDuration ?? 0.55,
+      maxRange: Math.max(12, this.activeWeapon.stats.range),
+      gravity: this.activeWeapon.stats.gravity ?? 8.5,
+    };
+  }
+
+  public computeEquippedRangedShot(chargeFactor: number): {
+    speed: number;
+    gravity: number;
+    maxRange: number;
+  } | null {
+    if (!this.activeWeapon?.stats.isRanged) return null;
+    const cfg = this.getRangedChargeConfig();
+    const maxRange = cfg?.maxRange ?? Math.max(12, this.activeWeapon.stats.range);
+    const maybeCompute = (
+      this.activeWeapon as {
+        computeShotParameters?: (c: number) => { speed: number; gravity: number } | null;
+      }
+    ).computeShotParameters;
+    if (typeof maybeCompute === 'function') {
+      const shot = maybeCompute.call(this.activeWeapon, chargeFactor);
+      if (shot) {
+        return { speed: shot.speed, gravity: shot.gravity, maxRange };
+      }
+    }
+    const maxSpeed = this.activeWeapon.stats.projectileSpeed ?? 38;
+    const minSpeed = Math.max(12, maxSpeed * 0.42);
+    const clamped = Math.max(0, Math.min(1, chargeFactor));
+    return {
+      speed: minSpeed + clamped * (maxSpeed - minSpeed),
+      gravity: cfg?.gravity ?? 8.5,
+      maxRange,
+    };
+  }
+
   public beginBowCharge(): boolean {
     if (!this.canPlayerAttack()) return false;
     if (!this.activeWeapon || !this.activeWeapon.stats.isRanged) return false;
-    const cfg =
-      this.activeWeapon instanceof BowWeapon
-        ? this.activeWeapon.getChargeConfig()
-        : null;
-    this.bowChargeMinTime = cfg?.minChargeTime ?? 0.2;
+    const cfg = this.getRangedChargeConfig();
+    this.bowChargeMinTime = cfg?.minChargeTime ?? 0.15;
     this.bowChargeDuration =
       cfg?.chargeDuration ?? this.activeWeapon.stats.chargeDuration ?? 2.0;
     this.bowChargeElapsed = 0;
@@ -801,23 +848,33 @@ export class CombatManager {
     queryCollidersNear: ((x: number, z: number) => WorldCollider[]) | undefined,
     visible: boolean,
   ): void {
-    if (this.activeWeapon instanceof BowWeapon) {
-      this.activeWeapon.updateTrajectoryPreview(
-        this.scene,
-        launchOrigin,
-        initialVel,
-        gravity,
-        chargeFactor,
-        queryCollidersNear,
-        visible,
-      );
-    }
+    const maybePreview = this.activeWeapon as {
+      updateTrajectoryPreview?: (
+        scene: THREE.Scene,
+        launchOrigin: THREE.Vector3,
+        initialVel: THREE.Vector3,
+        gravity: number,
+        chargeFactor: number,
+        queryCollidersNear: ((x: number, z: number) => WorldCollider[]) | undefined,
+        visible: boolean,
+      ) => void;
+    } | null;
+    maybePreview?.updateTrajectoryPreview?.(
+      this.scene,
+      launchOrigin,
+      initialVel,
+      gravity,
+      chargeFactor,
+      queryCollidersNear,
+      visible,
+    );
   }
 
   public hideBowTrajectoryPreview(): void {
-    if (this.activeWeapon instanceof BowWeapon) {
-      this.activeWeapon.hideTrajectoryPreview();
-    }
+    const maybeHide = this.activeWeapon as {
+      hideTrajectoryPreview?: () => void;
+    } | null;
+    maybeHide?.hideTrajectoryPreview?.();
   }
 
   public releaseBowCharge(

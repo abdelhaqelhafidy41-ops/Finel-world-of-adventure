@@ -274,6 +274,7 @@ export class ModEventManager {
   private dispatchCounter = 0;
   private activeDispatchExecutions = 0;
   private pendingIdCounter = 0;
+  private instanceSeqCounter = 0;
 
   constructor(
     modManager: ModManager,
@@ -314,6 +315,7 @@ export class ModEventManager {
     this.activeSpatialEvents.clear();
     this.activeEventStack = [];
     this.activeDispatchExecutions = 0;
+    this.instanceSeqCounter = 0;
     this.lastTrackedPos = null;
     this.runtimeEntries.clear();
 
@@ -342,7 +344,7 @@ export class ModEventManager {
       this.emit('world_loaded', {
         worldId: this.worldId,
         playerId: this.localPlayerId,
-        triggerInstanceId: `world_load:${this.worldId}:${Date.now()}`,
+        triggerInstanceId: `world_load:${this.worldId}:${Date.now()}:${++this.instanceSeqCounter}`,
       });
       this.retryPendingRewards('world_load');
     }
@@ -457,6 +459,7 @@ export class ModEventManager {
     this.lastTrackedPos = null;
     this.activeEventStack = [];
     this.activeDispatchExecutions = 0;
+    this.instanceSeqCounter = 0;
     this.modManager.clearRuntimeEventDiagnostics();
   }
 
@@ -542,7 +545,7 @@ export class ModEventManager {
             worldId: this.worldId,
             playerId: this.localPlayerId,
             position: pos,
-            triggerInstanceId: `spatial:${ev.id}:${Date.now()}`,
+            triggerInstanceId: `spatial:${ev.id}:${Date.now()}:${++this.instanceSeqCounter}`,
           },
           false,
         );

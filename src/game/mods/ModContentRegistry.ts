@@ -107,8 +107,8 @@ export class ModContentRegistry {
       if (!handler) {
         diagnostics.push({
           code: 'UNHANDLED_MOD_CATEGORY',
-          severity: 'info',
-          message: `Category "${category}" has no active runtime handler yet (${files.length} file(s) indexed).`,
+          severity: 'warning',
+          message: `[ModLoader] Unsupported mod category "${category}" (${files.length} file(s) skipped — no runtime handler registered).`,
         });
         continue;
       }

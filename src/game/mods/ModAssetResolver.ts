@@ -206,21 +206,58 @@ export class ModAssetResolver {
     this.dataUrlCache.clear();
   }
 
+  private lookupEntry(canonicalRef: string): ModAssetIndexEntry | undefined {
+    const direct = this.assetEntriesByRef.get(canonicalRef);
+    if (direct) return direct;
+
+    let parsed = parseCanonicalAssetRef(canonicalRef);
+    if (!parsed && typeof canonicalRef === 'string') {
+      const colonIdx = canonicalRef.indexOf(':');
+      if (colonIdx > 0 && !canonicalRef.includes('://')) {
+        const modId = canonicalRef.slice(0, colonIdx).trim();
+        const rel = sanitizeRelativeSegments(canonicalRef.slice(colonIdx + 1));
+        if (modId && rel) parsed = { modId, relativePath: rel };
+      }
+    }
+    if (!parsed) return undefined;
+
+    const rel = parsed.relativePath;
+    const altRel = /^assets\//i.test(rel) ? rel.replace(/^assets\//i, '') : `assets/${rel}`;
+    const exactPrimary = this.assetEntriesByRef.get(`${parsed.modId}://${rel}`);
+    if (exactPrimary) return exactPrimary;
+    const exactAlt = this.assetEntriesByRef.get(`${parsed.modId}://${altRel}`);
+    if (exactAlt) return exactAlt;
+
+    const modRefs = this.refsByModId.get(parsed.modId);
+    if (!modRefs) return undefined;
+    const relLower = rel.toLowerCase();
+    const altLower = altRel.toLowerCase();
+    for (const ref of modRefs) {
+      const entry = this.assetEntriesByRef.get(ref);
+      if (!entry) continue;
+      const entryRel = entry.relativePath.toLowerCase();
+      if (entryRel === relLower || entryRel === altLower) {
+        return entry;
+      }
+    }
+    return undefined;
+  }
+
   public hasAsset(canonicalOrModId: string, relativePath?: string): boolean {
     if (relativePath !== undefined) {
       const normalized = normalizeModAssetPath(canonicalOrModId, relativePath);
       if (!normalized.ok) return false;
-      return this.assetEntriesByRef.has(normalized.canonicalRef);
+      return Boolean(this.lookupEntry(normalized.canonicalRef));
     }
-    return this.assetEntriesByRef.has(canonicalOrModId);
+    return Boolean(this.lookupEntry(canonicalOrModId));
   }
 
   public findEntry(canonicalRef: string): ModAssetIndexEntry | undefined {
-    return this.assetEntriesByRef.get(canonicalRef);
+    return this.lookupEntry(canonicalRef);
   }
 
   public findWoa3dMetadata(canonicalRef: string) {
-    return this.assetEntriesByRef.get(canonicalRef)?.woa3dMetadata;
+    return this.lookupEntry(canonicalRef)?.woa3dMetadata;
   }
 
   public getWoa3dAssets(modId?: string): ModAssetIndexEntry[] {
@@ -243,14 +280,20 @@ export class ModAssetResolver {
     const cached = this.dataUrlCache.get(canonicalRef);
     if (cached) return cached;
 
-    const entry = this.assetEntriesByRef.get(canonicalRef);
+    const entry = this.lookupEntry(canonicalRef);
     const parsed = parseCanonicalAssetRef(canonicalRef);
-    if (!parsed || !this.reader) return null;
+    if (!entry && (!parsed || !this.reader)) return null;
+    if (!this.reader) return null;
 
-    const sourceId = entry?.sourceId ?? this.sourceIdByModId.get(parsed.modId);
+    const targetModId = entry?.modId ?? parsed?.modId;
+    const sourceId =
+      entry?.sourceId ?? (targetModId ? this.sourceIdByModId.get(targetModId) : undefined);
     if (!sourceId) return null;
 
-    const result = await this.reader(sourceId, parsed.relativePath);
+    const readRelPath = entry?.relativePath ?? parsed?.relativePath;
+    if (!readRelPath) return null;
+
+    const result = await this.reader(sourceId, readRelPath);
     if (!result.ok || !result.base64) {
       return null;
     }
@@ -258,6 +301,9 @@ export class ModAssetResolver {
     const mimeType = result.mimeType || 'application/octet-stream';
     const dataUrl = `data:${mimeType};base64,${result.base64}`;
     this.dataUrlCache.set(canonicalRef, dataUrl);
+    if (entry) {
+      this.dataUrlCache.set(`${entry.modId}://${entry.relativePath}`, dataUrl);
+    }
     return dataUrl;
   }
 }

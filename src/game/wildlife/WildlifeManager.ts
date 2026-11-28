@@ -16,6 +16,7 @@ import type {
   SyncedEntityDelta,
   WorldEntitySnapshot,
 } from '../../../shared/multiplayerProtocol';
+import { rollModEntityLoot } from '../mods/modLootRoller';
 import {
   BearAnimal,
   BirdAnimal,
@@ -873,7 +874,14 @@ export class WildlifeManager {
 
       if (res.killed) {
         this.killedAnimalIds.add(a.id);
-        const drops = (ANIMAL_DROP_TABLES[a.species] ?? []).map((d) => ({ ...d }));
+        const modLoot = a.modContentId ? rollModEntityLoot(a.modContentId, a.modId) : null;
+        const speciesDrops = (ANIMAL_DROP_TABLES[a.species] ?? []).map((d) => ({ ...d }));
+        const drops =
+          modLoot && modLoot.hasCustomLoot
+            ? modLoot.includeSpeciesDrops
+              ? [...modLoot.drops, ...speciesDrops]
+              : modLoot.drops
+            : speciesDrops;
         const causedByPlayer = Boolean(
           attackerId && (attackerId === 'player' || attackerId.startsWith('player:')),
         );
@@ -935,7 +943,14 @@ export class WildlifeManager {
     }
 
     if (justKilled) {
-      const drops = (ANIMAL_DROP_TABLES[a.species] ?? []).map((d) => ({ ...d }));
+      const modLoot = a.modContentId ? rollModEntityLoot(a.modContentId, a.modId) : null;
+      const speciesDrops = (ANIMAL_DROP_TABLES[a.species] ?? []).map((d) => ({ ...d }));
+      const drops =
+        modLoot && modLoot.hasCustomLoot
+          ? modLoot.includeSpeciesDrops
+            ? [...modLoot.drops, ...speciesDrops]
+            : modLoot.drops
+          : speciesDrops;
       if (spawnDrops) {
         const weaponId =
           attackerId && attackerId.startsWith('player:')

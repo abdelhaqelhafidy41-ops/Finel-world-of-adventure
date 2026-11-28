@@ -64,6 +64,8 @@ const MOD_CONTENT_FOLDERS = new Set([
   'buildings',
   'decorations',
   'quests',
+  'dialogues',
+  'dialogue',
   'loot_tables',
   'localization',
   'spawns',
@@ -1068,7 +1070,14 @@ function createDesktopStorageManager({ getDocumentsPath, getUserDataPath, platfo
           ? topFolder
           : secondFolder && MOD_CONTENT_FOLDERS.has(secondFolder)
             ? secondFolder
-            : null;
+            : ext === '.json' && secondFolder && secondFolder !== 'models'
+              ? secondFolder
+              : ext === '.json' &&
+                  relParts.length > 1 &&
+                  rawTop.toLowerCase() !== 'assets' &&
+                  topFolder !== 'models'
+                ? topFolder
+                : null;
         const category = contentCat
           ? contentCat
           : secondFolder && MOD_ASSET_FOLDERS.has(secondFolder)
@@ -1232,11 +1241,22 @@ function createDesktopStorageManager({ getDocumentsPath, getUserDataPath, platfo
           continue;
         }
 
+        if (rel.toLowerCase() === '.woamod-package.json') {
+          continue;
+        }
+
         const contentCat = MOD_CONTENT_FOLDERS.has(topFolder)
           ? topFolder
           : secondFolder && MOD_CONTENT_FOLDERS.has(secondFolder)
             ? secondFolder
-            : null;
+            : ext === '.json' && secondFolder && secondFolder !== 'models'
+              ? secondFolder
+              : ext === '.json' &&
+                  parts.length > 1 &&
+                  rawTop.toLowerCase() !== 'assets' &&
+                  topFolder !== 'models'
+                ? topFolder
+                : null;
         if (contentCat && ext === '.json') {
           if (entry.uncompressedSize > MAX_JSON_ENTRY_BYTES) {
             contentFiles.push({

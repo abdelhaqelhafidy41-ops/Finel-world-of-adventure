@@ -96,6 +96,8 @@ const MOD_CONTENT_FOLDERS = new Set<string>([
   'buildings',
   'decorations',
   'quests',
+  'dialogues',
+  'dialogue',
   'loot_tables',
   'sounds',
   'music',
@@ -700,7 +702,11 @@ export async function validateWoamodArchiveBytes(
       ? topFolder
       : second && MOD_CONTENT_FOLDERS.has(second)
         ? second
-        : null;
+        : ext === '.json' && second && second !== 'models'
+          ? second
+          : ext === '.json' && parts.length > 1 && rawTop !== 'assets' && topFolder !== 'models'
+            ? topFolder
+            : null;
     if (contentCat && ext === '.json') {
       contentJsonEntries.push({ rel, category: contentCat, entry });
     } else {

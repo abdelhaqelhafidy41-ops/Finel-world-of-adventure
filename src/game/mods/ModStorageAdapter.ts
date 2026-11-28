@@ -386,19 +386,29 @@ async function scanWebZipPackage(
         continue;
       }
 
-      if (rel.toLowerCase() === 'mod.json') {
-        const extracted = await extractWebZipEntryBytes(bytes, entry);
-        base.manifestRaw = decoder.decode(extracted);
+      if (rel.toLowerCase() === 'mod.json' || rel.toLowerCase() === '.woamod-package.json') {
+        if (rel.toLowerCase() === 'mod.json') {
+          const extracted = await extractWebZipEntryBytes(bytes, entry);
+          base.manifestRaw = decoder.decode(extracted);
+        }
         continue;
       }
+
+      const isSubfolderJson =
+        ext === '.json' &&
+        (secondSeg !== null || (parts.length > 1 && rawFirst !== 'assets')) &&
+        secondSeg !== 'models' &&
+        firstSeg !== 'models';
 
       const category =
         secondSeg && STANDARD_FOLDER_SET.has(secondSeg)
           ? secondSeg
           : STANDARD_FOLDER_SET.has(firstSeg)
             ? firstSeg
-            : 'other';
-      if (ext === '.json') {
+            : isSubfolderJson
+              ? (secondSeg ?? firstSeg)
+              : 'other';
+      if (ext === '.json' && (STANDARD_FOLDER_SET.has(category) || isSubfolderJson)) {
         const extracted = await extractWebZipEntryBytes(bytes, entry);
         contentFiles.push({
           category,

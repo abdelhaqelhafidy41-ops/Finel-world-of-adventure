@@ -50,7 +50,14 @@ import type {
   ModEventDiagnosticEntry,
 } from './ModEventConfig';
 import type { ModSpawnDefinition, ModSpawnDiagnosticEntry } from './ModSpawnConfig';
-import { setExternalWoa3dModelProvider } from './Woa3dModelBuilder';
+import {
+  setExternalModTextureUrlProvider,
+  setExternalWoa3dAssetLogger,
+  setExternalWoa3dModelProvider,
+} from './Woa3dModelBuilder';
+import { setExternalModLootProvider } from './modLootRoller';
+import { resolveModCrossReference } from './ModNamespaceRegistry';
+import { normalizeModAssetPath } from './ModAssetResolver';
 
 const CORE_ITEM_IDS = new Set<string>(
   Array.isArray(rawItems)
@@ -116,6 +123,9 @@ export class ModManager {
     }
 
     ItemManager.setExternalItemProvider(() => this.contentStore.getAllModItems());
+    ItemManager.setExternalLocalizationResolver((lang, key) =>
+      this.contentStore.resolveLocalization(lang, key),
+    );
     CraftingManager.setExternalRecipeProvider(() =>
       this.contentStore.getAllModRecipes(),
     );
@@ -129,6 +139,18 @@ export class ModManager {
     setExternalWoa3dModelProvider((modelRef) =>
       this.contentStore.getModModel(modelRef),
     );
+    setExternalModTextureUrlProvider((canonicalRef) =>
+      this.resolveAssetDataUrl(canonicalRef),
+    );
+    setExternalWoa3dAssetLogger((message, modId) => {
+      this.appendLog('warn', message, modId);
+      this.emit();
+    });
+    setExternalModLootProvider({
+      getEntityDescriptor: (id) => this.contentStore.getGenericEntityDescriptor(id),
+      getLootTable: (id) => this.contentStore.getLootTable(id),
+      resolveItemId: (modId, ref) => resolveModCrossReference(modId, ref),
+    });
 
     this.snapshot = {
       initialized: false,
@@ -574,8 +596,20 @@ export class ModManager {
             assets: rec.assets,
           });
           rec.diagnostics.push(...loadRes.diagnostics);
+          for (const d of loadRes.diagnostics) {
+            if (d.severity === 'error' || d.severity === 'warning') {
+              this.appendLog(d.severity === 'error' ? 'error' : 'warn', d.message, modId, rec.sourceId);
+            }
+          }
 
           if (loadRes.ok) {
+            const assetDiags = this.validateModRuntimeAssets(modId, rec.assets);
+            if (assetDiags.length > 0) {
+              rec.diagnostics.push(...assetDiags);
+              for (const ad of assetDiags) {
+                this.appendLog('warn', ad.message, modId, rec.sourceId);
+              }
+            }
             const spawnDiags = this.contentStore.validateSpawnsForMod(modId, rec.assets);
             if (spawnDiags.length > 0) {
               rec.diagnostics.push(...spawnDiags);
@@ -918,6 +952,79 @@ export class ModManager {
       };
       this.emit();
     }
+  }
+
+  private validateModRuntimeAssets(
+    modId: string,
+    assets: ModRecord['assets'],
+  ): ModRecord['diagnostics'] {
+    const diagnostics: ModRecord['diagnostics'] = [];
+    const assetRelSet = new Set<string>();
+    for (const a of assets) {
+      const rel = a.relativePath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+      assetRelSet.add(rel);
+      if (rel.startsWith('assets/')) {
+        assetRelSet.add(rel.slice('assets/'.length));
+      } else if (rel) {
+        assetRelSet.add(`assets/${rel}`);
+      }
+    }
+    const seenWarnings = new Set<string>();
+    const checkAssetExists = (rawRef: string, ownerLabel: string, expectModelExt: boolean) => {
+      const norm = normalizeModAssetPath(modId, rawRef);
+      if (!norm.ok) return;
+      const relLower = norm.relativePath.toLowerCase();
+      if (expectModelExt && /\.(glb|gltf|obj|fbx)$/i.test(relLower)) {
+        const msg = `[ModAsset] Unsupported 3D model format "${norm.relativePath}" on ${ownerLabel} (runtime renders .woa3d descriptors).`;
+        if (!seenWarnings.has(msg)) {
+          seenWarnings.add(msg);
+          diagnostics.push({ code: 'UNSUPPORTED_3D_MODEL_FORMAT', severity: 'warning', message: msg });
+        }
+        return;
+      }
+      const altLower = relLower.startsWith('assets/')
+        ? relLower.slice('assets/'.length)
+        : `assets/${relLower}`;
+      if (!assetRelSet.has(relLower) && !assetRelSet.has(altLower)) {
+        const msg = `[ModAsset] Missing asset "${norm.canonicalRef}" referenced by ${ownerLabel}.`;
+        if (!seenWarnings.has(msg)) {
+          seenWarnings.add(msg);
+          diagnostics.push({ code: 'MISSING_MOD_ASSET', severity: 'warning', message: msg });
+        }
+      }
+    };
+
+    for (const item of this.contentStore.getAllModItems()) {
+      if (!item.id.startsWith(`${modId}:`)) continue;
+      if (item.modelPath) checkAssetExists(item.modelPath, `item "${item.id}"`, true);
+      if (item.iconTexture) checkAssetExists(item.iconTexture, `item "${item.id}"`, false);
+    }
+    for (const bp of this.contentStore.getAllModBlueprints()) {
+      if (!bp.id.startsWith(`${modId}:`)) continue;
+      if (bp.modelPath) checkAssetExists(bp.modelPath, `blueprint "${bp.id}"`, true);
+    }
+    for (const model of this.contentStore.getAllModModels()) {
+      if (model.modId !== modId || !model.raw) continue;
+      const rootTex = model.raw.texture ?? model.raw.texturePath ?? model.raw.map;
+      if (typeof rootTex === 'string' && rootTex.trim()) {
+        checkAssetExists(rootTex, `model "${model.id}"`, false);
+      }
+      const parts = Array.isArray(model.raw.parts)
+        ? model.raw.parts
+        : Array.isArray(model.raw.meshes)
+          ? model.raw.meshes
+          : [];
+      for (const p of parts) {
+        if (p && typeof p === 'object') {
+          const recP = p as Record<string, unknown>;
+          const pTex = recP.texture ?? recP.texturePath ?? recP.map;
+          if (typeof pTex === 'string' && pTex.trim()) {
+            checkAssetExists(pTex, `model "${model.id}"`, false);
+          }
+        }
+      }
+    }
+    return diagnostics;
   }
 
   private logRecordIssues(rec: ModRecord): void {

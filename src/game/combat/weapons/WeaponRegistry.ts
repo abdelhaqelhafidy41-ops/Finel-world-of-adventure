@@ -6,16 +6,86 @@ import {
 import { AxeWeapon } from './AxeWeapon';
 import { BowWeapon } from './BowWeapon';
 import { KnifeWeapon } from './KnifeWeapon';
+import {
+  RangedProjectileController,
+  type BowChargeConfig,
+  type BowShotParameters,
+} from './RangedProjectileController';
 import { SpearWeapon } from './SpearWeapon';
 import { SwordWeapon } from './SwordWeapon';
 import { Weapon, type WeaponAttackContext, type WeaponStats } from './Weapon';
+import type { WorldCollider } from '../../types';
 
 /**
  * Runtime weapon wrapper created from data-driven mod weapon definitions.
  */
 export class ModDataWeapon extends Weapon {
+  private readonly rangedController: RangedProjectileController | null;
+
   constructor(stats: WeaponStats) {
     super(stats);
+    if (stats.isRanged) {
+      const maxSpeed =
+        typeof stats.projectileSpeed === 'number' && stats.projectileSpeed > 0
+          ? stats.projectileSpeed
+          : 38;
+      const chargeDuration =
+        typeof stats.chargeDuration === 'number' && stats.chargeDuration > 0
+          ? stats.chargeDuration
+          : 0.55;
+      const minChargeTime =
+        typeof stats.minChargeDuration === 'number' && stats.minChargeDuration >= 0
+          ? Math.min(chargeDuration, stats.minChargeDuration)
+          : Math.min(0.15, chargeDuration * 0.5);
+      const gravity =
+        typeof stats.gravity === 'number' && stats.gravity >= 0 ? stats.gravity : 8.5;
+      this.rangedController = new RangedProjectileController(stats, {
+        minChargeTime,
+        chargeDuration,
+        minArrowSpeed: Math.max(12, maxSpeed * 0.42),
+        maxArrowSpeed: maxSpeed,
+        minDamage: Math.max(1, Math.round(stats.damage * 0.4)),
+        maxDamage: Math.max(1, Math.round(stats.damage * 1.25)),
+        gravity,
+        headshotMultiplier: Math.max(1.5, stats.critMultiplier),
+        maxRange: Math.max(12, stats.range),
+        stickDuration: 4.5,
+      });
+    } else {
+      this.rangedController = null;
+    }
+  }
+
+  public getChargeConfig(): BowChargeConfig | null {
+    return this.rangedController?.getChargeConfig() ?? null;
+  }
+
+  public computeShotParameters(chargeFactor: number): BowShotParameters | null {
+    return this.rangedController?.computeShotParameters(chargeFactor) ?? null;
+  }
+
+  public updateTrajectoryPreview(
+    scene: THREE.Scene,
+    launchOrigin: THREE.Vector3,
+    initialVel: THREE.Vector3,
+    gravity: number,
+    chargeFactor: number,
+    queryCollidersNear: ((x: number, z: number) => WorldCollider[]) | undefined,
+    visible: boolean,
+  ): void {
+    this.rangedController?.updateTrajectoryPreview(
+      scene,
+      launchOrigin,
+      initialVel,
+      gravity,
+      chargeFactor,
+      queryCollidersNear,
+      visible,
+    );
+  }
+
+  public hideTrajectoryPreview(): void {
+    this.rangedController?.hideTrajectoryPreview();
   }
 
   protected buildViewMesh(): THREE.Group {
@@ -68,7 +138,22 @@ export class ModDataWeapon extends Weapon {
   }
 
   public executeHit(ctx: WeaponAttackContext): void {
+    if (this.rangedController) {
+      this.rangedController.fireProjectile(ctx);
+      return;
+    }
     this.applyMeleeArcHit(ctx);
+  }
+
+  public override update(dt: number, ctx: WeaponAttackContext): void {
+    if (this.rangedController) {
+      this.rangedController.updateProjectiles(dt, ctx);
+    }
+  }
+
+  public override dispose(): void {
+    this.rangedController?.dispose();
+    super.dispose();
   }
 }
 

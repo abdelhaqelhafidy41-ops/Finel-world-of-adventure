@@ -894,6 +894,7 @@ export class BuildingMeshFactory {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;
         if (isPreview) {
+          mesh.userData.__isPreviewMesh = true;
           mesh.castShadow = false;
           mesh.receiveShadow = false;
           mesh.material = this.palette.previewValidMat;
