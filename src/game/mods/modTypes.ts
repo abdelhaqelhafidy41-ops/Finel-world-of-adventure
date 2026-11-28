@@ -23,6 +23,7 @@ export const MOD_CONTENT_TYPES = [
   'buildings',
   'decorations',
   'quests',
+  'dialogues',
   'loot_tables',
   'sounds',
   'music',
@@ -56,6 +57,7 @@ export const STANDARD_MOD_FOLDERS = [
   'buildings',
   'decorations',
   'quests',
+  'dialogues',
   'loot_tables',
   'localization',
   'spawns',
@@ -367,7 +369,7 @@ export interface ModSoundDescriptor {
   modId: string;
   sourceFile: string;
   audioPath: string;
-  bus: 'effects' | 'ambient' | 'ui' | 'voice';
+  bus: 'effects' | 'ambient' | 'ui' | 'voice' | 'music';
   volume: number;
   pitchVariance: number;
   minIntervalMs: number;

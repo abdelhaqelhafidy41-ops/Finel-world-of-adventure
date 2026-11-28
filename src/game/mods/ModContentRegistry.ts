@@ -23,6 +23,8 @@ const CATEGORY_LOAD_PRIORITY: ReadonlyArray<string> = [
   'animals',
   'creatures',
   'monsters',
+  'dialogues',
+  'dialogue',
   'npcs',
   'buildings',
   'decorations',

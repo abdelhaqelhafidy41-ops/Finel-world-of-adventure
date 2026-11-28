@@ -755,8 +755,11 @@ async function run(): Promise<void> {
   const inv = new InventoryManager(itemMgr, 20);
   inv.addItem('uvm_test:arcane_crystal', 3);
   inv.addItem('wood', 2);
-  const craftRes = crafting.craft('uvm_test:craft_wand', inv, ['hand'], 1);
-  assert.equal(craftRes.ok, true, `Crafting mod wand failed: ${craftRes.message}`);
+  const craftRes = crafting.craft('uvm_test:craft_wand', inv, {
+    nearbyStations: ['hand'],
+    playerLevel: 1,
+  });
+  assert.equal(craftRes.ok, true, `Crafting mod wand failed: ${craftRes.ok ? '' : craftRes.reason}`);
   assert.equal(inv.getItemCount('uvm_test:celestial_wand'), 1);
 
   // Audio category level & mute behavior
@@ -806,10 +809,9 @@ async function run(): Promise<void> {
   assert.equal(modWeapon.stats.range, 48);
   assert.equal(modWeapon.stats.projectileSpeed, 42);
   combat.equipWeapon('uvm_test:celestial_wand');
-  const chargeCfg = combat.getRangedChargeConfig();
-  assert.ok(chargeCfg && Math.abs(chargeCfg.maxArrowSpeed - 42) < 1e-6);
   const shotParams = combat.computeEquippedRangedShot(1.0);
   assert.ok(shotParams && Math.abs(shotParams.speed - 42) < 1e-6 && Math.abs(shotParams.gravity - 6.5) < 1e-6);
+  assert.equal(shotParams.maxRange, 48);
 
   // Set up wildlife, NPCs, buildings, and ModWorldSpawner
   const textures = createProceduralTextures(1, 'low');
@@ -834,12 +836,12 @@ async function run(): Promise<void> {
     true,
     1337,
     () => false,
-    {
-      onAnimalKilled: (_id, _species, _pos, drops) => {
-        killedAnimalDrops = drops.map((d) => ({ itemId: d.itemId, count: d.count }));
-      },
-    },
   );
+  wildlifeMgr.setCallbacks({
+    onAnimalKilled: (_id, _species, _pos, drops) => {
+      killedAnimalDrops = drops.map((d) => ({ itemId: d.itemId, count: d.quantity }));
+    },
+  });
 
   const playerChunk = worldToChunkCoords(playerPos.x, playerPos.z, 120);
   const activeChunks = new Set<string>([toChunkKey(playerChunk.cx, playerChunk.cz)]);
@@ -981,7 +983,13 @@ async function run(): Promise<void> {
   };
 
   const eventMgr = new ModEventManager(modManager, store, bridge);
-  eventMgr.initializeForWorld('world-uvm', 'new_world');
+  eventMgr.initializeForWorld({
+    worldId: 'world-uvm',
+    lifecycle: 'new_world',
+    localPlayerId: 'local_player',
+    isMultiplayer: false,
+    isHost: true,
+  });
   eventMgr.update(0.1);
   assert.equal(coins, 15);
   assert.deepEqual(played, ['uvm_test:wand_cast_sfx']);

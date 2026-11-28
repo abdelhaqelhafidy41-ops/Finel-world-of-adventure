@@ -59,6 +59,7 @@ const DATA_CATEGORY_FOLDERS = new Set([
   'buildings',
   'decorations',
   'quests',
+  'dialogues',
   'loot_tables',
   'localization',
   'spawns',

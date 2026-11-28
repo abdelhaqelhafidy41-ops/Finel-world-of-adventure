@@ -83,7 +83,20 @@ export interface ItemEquipStats {
   speedBonus?: number;
   damageReductionBonus?: number;
   capacityBonus?: number;
+  defense?: number;
+  armorRating?: number;
 }
+
+export type EquippedItemStatTotals = Required<
+  Pick<
+    ItemEquipStats,
+    | 'maxHealthBonus'
+    | 'maxStaminaBonus'
+    | 'speedBonus'
+    | 'damageReductionBonus'
+    | 'capacityBonus'
+  >
+>;
 
 export interface ItemWeaponStats {
   damage: number;
@@ -148,7 +161,7 @@ export interface InventorySnapshot {
   usedSlots: number;
   slots: Array<InventorySlotView | null>;
   equippedBySlot: Partial<Record<EquipSlot, InventorySlotView>>;
-  bonuses: Required<ItemEquipStats>;
+  bonuses: EquippedItemStatTotals;
 }
 
 export interface CraftingIngredient {

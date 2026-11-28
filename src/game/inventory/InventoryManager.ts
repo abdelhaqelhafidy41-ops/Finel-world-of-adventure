@@ -2,11 +2,11 @@ import { ItemManager } from './ItemManager';
 import type {
   CraftingIngredient,
   EquipSlot,
+  EquippedItemStatTotals,
   InventorySlotState,
   InventorySlotView,
   InventorySnapshot,
   ItemDefinition,
-  ItemEquipStats,
   ToolKind,
 } from './inventoryTypes';
 import type { SavedInventoryState } from '../save/saveTypes';
@@ -404,8 +404,8 @@ export class InventoryManager {
     };
   }
 
-  public getEquippedBonuses(): Required<ItemEquipStats> {
-    const totals: Required<ItemEquipStats> = {
+  public getEquippedBonuses(): EquippedItemStatTotals {
+    const totals: EquippedItemStatTotals = {
       maxHealthBonus: 0,
       maxStaminaBonus: 0,
       speedBonus: 0,

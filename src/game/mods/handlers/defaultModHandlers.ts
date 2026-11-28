@@ -404,31 +404,69 @@ function sanitizeItemLikeDefinition(
     def.toolKind = VALID_TOOL_KINDS.has(rawTool)
       ? (rawTool as ToolKind)
       : 'pickaxe';
-    const tier = Number(raw.toolTier ?? raw.toolPower ?? 2);
+    const tier = Number(raw.toolTier ?? raw.toolPower ?? raw.miningPower ?? 2);
     def.toolTier = Number.isFinite(tier) && tier > 0 ? Math.trunc(tier) : 2;
     if (typeof raw.maxDurability === 'number' && Number.isFinite(raw.maxDurability) && raw.maxDurability > 0) {
       def.maxDurability = Math.trunc(raw.maxDurability);
     }
   } else if (typeof raw.toolKind === 'string' && VALID_TOOL_KINDS.has(raw.toolKind.trim())) {
     def.toolKind = raw.toolKind.trim() as ToolKind;
-    const tier = Number(raw.toolTier ?? raw.toolPower);
+    const tier = Number(raw.toolTier ?? raw.toolPower ?? raw.miningPower);
     if (Number.isFinite(tier) && tier > 0) {
       def.toolTier = Math.trunc(tier);
     }
   }
 
+  const toDamageReduction = (rawRating: number): number => {
+    if (!Number.isFinite(rawRating) || rawRating <= 0) return 0;
+    return rawRating <= 1
+      ? rawRating
+      : Math.min(0.45, Number((rawRating * 0.015).toFixed(3)));
+  };
+
   if (isRecord(raw.equipStats)) {
-    def.equipStats = raw.equipStats as ItemDefinition['equipStats'];
+    const es = { ...(raw.equipStats as Record<string, unknown>) };
+    const defenseNum = Number(es.defense ?? es.armorRating ?? es.armor ?? 0);
+    const parsedEquipStats: NonNullable<ItemDefinition['equipStats']> = {};
+    if (typeof es.maxHealthBonus === 'number' && Number.isFinite(es.maxHealthBonus)) {
+      parsedEquipStats.maxHealthBonus = es.maxHealthBonus;
+    }
+    if (typeof es.maxStaminaBonus === 'number' && Number.isFinite(es.maxStaminaBonus)) {
+      parsedEquipStats.maxStaminaBonus = es.maxStaminaBonus;
+    }
+    if (typeof es.speedBonus === 'number' && Number.isFinite(es.speedBonus)) {
+      parsedEquipStats.speedBonus = es.speedBonus;
+    }
+    if (typeof es.capacityBonus === 'number' && Number.isFinite(es.capacityBonus)) {
+      parsedEquipStats.capacityBonus = es.capacityBonus;
+    }
+    if (typeof es.defense === 'number' && Number.isFinite(es.defense)) {
+      parsedEquipStats.defense = es.defense;
+    }
+    if (typeof es.armorRating === 'number' && Number.isFinite(es.armorRating)) {
+      parsedEquipStats.armorRating = es.armorRating;
+    }
+    if (typeof es.damageReductionBonus === 'number' && Number.isFinite(es.damageReductionBonus)) {
+      parsedEquipStats.damageReductionBonus = es.damageReductionBonus;
+    } else if (Number.isFinite(defenseNum) && defenseNum > 0) {
+      parsedEquipStats.damageReductionBonus = toDamageReduction(defenseNum);
+    }
+    def.equipStats = parsedEquipStats;
   } else if (mode === 'armor') {
-    const defense = Number(raw.defense ?? raw.armor ?? raw.damageReductionBonus ?? 0);
+    const defense = Number(raw.defense ?? raw.armor ?? raw.armorRating ?? raw.damageReductionBonus ?? 0);
     const maxHealthBonus = Number(raw.maxHealthBonus ?? 0);
     const maxStaminaBonus = Number(raw.maxStaminaBonus ?? 0);
     const speedBonus = Number(raw.speedBonus ?? 0);
     const capacityBonus = Number(raw.capacityBonus ?? 0);
+    const dr =
+      typeof raw.damageReductionBonus === 'number' && Number.isFinite(raw.damageReductionBonus) && raw.damageReductionBonus > 0
+        ? raw.damageReductionBonus
+        : Number.isFinite(defense) && defense > 0
+          ? toDamageReduction(defense)
+          : 0.08;
     def.equipStats = {
-      ...(Number.isFinite(defense) && defense > 0
-        ? { damageReductionBonus: defense }
-        : { damageReductionBonus: 0.08 }),
+      damageReductionBonus: dr,
+      ...(Number.isFinite(defense) && defense > 0 ? { defense } : {}),
       ...(Number.isFinite(maxHealthBonus) && maxHealthBonus > 0 ? { maxHealthBonus } : {}),
       ...(Number.isFinite(maxStaminaBonus) && maxStaminaBonus > 0 ? { maxStaminaBonus } : {}),
       ...(Number.isFinite(speedBonus) && speedBonus !== 0 ? { speedBonus } : {}),
@@ -583,7 +621,9 @@ function sanitizeRecipe(
     station:
       typeof raw.station === 'string'
         ? (raw.station as CraftingRecipe['station'])
-        : 'hand',
+        : typeof raw.requiredStation === 'string'
+          ? (raw.requiredStation as CraftingRecipe['station'])
+          : 'hand',
     requiredLevel:
       typeof raw.requiredLevel === 'number' ? Math.trunc(raw.requiredLevel) : undefined,
     prerequisiteRecipeId:
@@ -632,16 +672,29 @@ function sanitizeQuest(
       if (typeof copy.npcId === 'string' && copy.npcId.trim()) {
         copy.npcId = resolveModCrossReference(modId, copy.npcId);
       }
+      if (typeof copy.targetItemId === 'string' && copy.targetItemId.trim()) {
+        const resolved = resolveModCrossReference(modId, copy.targetItemId);
+        copy.targetItemId = resolved;
+        if (!copy.itemId) copy.itemId = resolved;
+      }
       if (typeof copy.targetNpcId === 'string' && copy.targetNpcId.trim()) {
         copy.targetNpcId = resolveModCrossReference(modId, copy.targetNpcId);
       }
       if (typeof copy.enemyType === 'string' && copy.enemyType.trim()) {
         copy.enemyType = resolveModCrossReference(modId, copy.enemyType);
       }
+      if (typeof copy.requiredCount === 'number' && copy.requiredAmount === undefined) {
+        copy.requiredAmount = copy.requiredCount;
+      }
       return copy;
     }) as unknown as QuestDefinition['objectives'];
 
-  const rawReward = isRecord(raw.reward) ? { ...raw.reward } : {};
+  const rawRewardSource = isRecord(raw.reward)
+    ? raw.reward
+    : isRecord(raw.rewards)
+      ? raw.rewards
+      : {};
+  const rawReward = { ...rawRewardSource };
   if (Array.isArray(rawReward.items)) {
     rawReward.items = rawReward.items.map((item) => {
       if (!isRecord(item)) return item;
@@ -943,9 +996,12 @@ function sanitizeSoundDescriptor(
     return null;
   }
 
-  const busRaw = typeof raw.bus === 'string' ? raw.bus.trim() : 'effects';
+  const busRaw = String(raw.bus ?? raw.category ?? 'effects').trim().toLowerCase();
   const bus: ModSoundDescriptor['bus'] =
-    busRaw === 'ambient' || busRaw === 'ui' || busRaw === 'voice'
+    busRaw === 'ambient' ||
+    busRaw === 'ui' ||
+    busRaw === 'voice' ||
+    busRaw === 'music'
       ? busRaw
       : 'effects';
 
