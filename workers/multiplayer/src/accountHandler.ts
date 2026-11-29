@@ -5,7 +5,7 @@ import {
   type CloudPlayerSavePayload,
   type CloudWorldSaveRecord,
   type CloudWorldSaveSummary,
-} from '../../../shared/accountTypes';
+} from '../../../shared/accountTypes.ts';
 import {
   createEmptyProfileStats,
   DEFAULT_PLAYER_PRIVACY,
@@ -17,7 +17,7 @@ import {
   type FavoriteGameMode,
   type PlayerPrivacySettings,
   type PlayerProfileStats,
-} from '../../../shared/profileTypes';
+} from '../../../shared/profileTypes.ts';
 import {
   generateAccountId,
   generatePlayerTag,
@@ -27,16 +27,16 @@ import {
   randomHex,
   sha256Hex,
   verifyPassword,
-} from './accountCrypto';
+} from './accountCrypto.ts';
 import type {
   CfD1Database,
   CfD1PreparedStatement,
   CfD1Result,
   CfDurableObjectNamespace,
   CfEnv,
-} from './cfTypes';
-import { IpRateLimiter } from './rateLimiter';
-import { workerSecurityLogger } from './securityLogger';
+} from './cfTypes.ts';
+import { IpRateLimiter } from './rateLimiter.ts';
+import { workerSecurityLogger } from './securityLogger.ts';
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days

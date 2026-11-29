@@ -1,8 +1,8 @@
 import {
   CONTAINER_MOD_FOLDERS,
-  CURRENT_GAME_VERSION,
   MINIMUM_SUPPORTED_GAME_VERSION,
   MOD_API_VERSION,
+  getCurrentGameVersion,
   MOD_CONTENT_SCHEMA_VERSION,
   MOD_PACKAGE_EXTENSION,
   STANDARD_MOD_FOLDERS,
@@ -587,7 +587,7 @@ export async function validateWoamodArchiveBytes(
     availableCapabilities?: ReadonlySet<string>;
   } = {},
 ): Promise<WoamodValidationResult> {
-  const gameVersion = options.gameVersion ?? CURRENT_GAME_VERSION;
+  const gameVersion = options.gameVersion ?? getCurrentGameVersion();
   const existingMods = options.existingMods ?? [];
 
   const emitProgress = (

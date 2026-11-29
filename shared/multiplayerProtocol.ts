@@ -1,5 +1,5 @@
-import { CURRENT_GAME_VERSION } from './gameVersion';
-import { isModCompatible } from './modCompatibility';
+import { getCurrentGameVersion } from './gameVersion.ts';
+import { isModCompatible } from './modCompatibility.ts';
 import { migrateAvatarConfig, type AvatarConfig } from './profileTypes';
 
 export type MultiplayerWorldType = 'normal' | 'adventure' | 'survival' | 'creative';
@@ -3437,7 +3437,7 @@ export function sanitizeProtocolWorldModMetadata(
   const savedAtGameVersion = sanitizeModTextField(
     obj.savedAtGameVersion,
     24,
-    CURRENT_GAME_VERSION,
+    getCurrentGameVersion(),
   );
 
   const rawMods = Array.isArray(obj.mods) ? obj.mods : [];
@@ -3649,7 +3649,7 @@ export function formatProtocolModCompatibilityMessage(
 export function verifyMultiplayerModCompatibility(
   rawHostMeta: ProtocolWorldModMetadata | null | undefined,
   rawClientMeta: ProtocolWorldModMetadata | null | undefined,
-  currentGameVersion = CURRENT_GAME_VERSION,
+  currentGameVersion = getCurrentGameVersion(),
 ): ProtocolModCompatibilityReport {
   const hostMeta = sanitizeProtocolWorldModMetadata(rawHostMeta);
   const clientMeta = sanitizeProtocolWorldModMetadata(rawClientMeta);

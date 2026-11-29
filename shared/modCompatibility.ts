@@ -1,7 +1,9 @@
 import {
   MINIMUM_SUPPORTED_GAME_VERSION,
   getCurrentGameVersion,
-} from './gameVersion';
+  isDevelopmentBuildVersion,
+  isUnboundDevBuildVersion,
+} from './gameVersion.ts';
 
 export const MOD_API_VERSION = 1;
 export const SUPPORTED_MOD_SCHEMA_VERSIONS = [1, 2] as const;
@@ -910,32 +912,53 @@ export function isModCompatible(
     );
   }
 
-  // 1. Check explicit minGameVersion against currentGameVersion
-  if (minClean && compareSemver(current, minClean) < 0) {
-    const msgs = buildFutureVersionMessages(minClean, current);
-    return makeFailure('FUTURE_GAME_VERSION_REQUIRED', msgs.playerMessage, msgs.diagnosticMessage, {
-      requiredVersion: minClean,
-      minVersion: minClean,
-      maxVersion: maxClean,
-    });
-  }
+  const isUnboundDev = isUnboundDevBuildVersion(current);
+  const parsedCurrent = parseSemver(current);
+  const evalCurrent =
+    !isUnboundDev && isDevelopmentBuildVersion(current) && parsedCurrent
+      ? `${parsedCurrent.major}.${parsedCurrent.minor}.${parsedCurrent.patch}`
+      : current;
 
-  // 2. Check explicit maxGameVersion against floor & currentGameVersion
-  if (maxClean) {
-    if (compareSemver(maxClean, floor) < 0) {
+  if (!isUnboundDev) {
+    // 1. Check explicit minGameVersion against evalCurrent
+    if (minClean && compareSemver(evalCurrent, minClean) < 0) {
+      const msgs = buildFutureVersionMessages(minClean, current);
+      return makeFailure('FUTURE_GAME_VERSION_REQUIRED', msgs.playerMessage, msgs.diagnosticMessage, {
+        requiredVersion: minClean,
+        minVersion: minClean,
+        maxVersion: maxClean,
+      });
+    }
+
+    // 2. Check explicit maxGameVersion against floor & evalCurrent
+    if (maxClean) {
+      if (compareSemver(maxClean, floor) < 0) {
+        const msg = `Mod supports up to World of Adventure ${maxClean}, which is below minimum supported version ${floor} (game is ${current}).`;
+        return makeFailure(
+          'BELOW_MIN_SUPPORTED_GAME_VERSION',
+          `Unsupported mod version.\n${msg}`,
+          msg,
+          { requiredVersion: maxClean, minVersion: minClean, maxVersion: maxClean },
+        );
+      }
+      if (compareSemver(evalCurrent, maxClean) > 0) {
+        return makeFailure(
+          'ABOVE_MAX_GAME_VERSION',
+          `Unsupported mod version.\nThis mod supports World of Adventure up to ${maxClean}.\nYour game version is ${current}.`,
+          `Mod maxGameVersion ${maxClean} is older than current game version ${current}.`,
+          { requiredVersion: maxClean, minVersion: minClean, maxVersion: maxClean },
+        );
+      }
+    }
+  } else {
+    // Untagged local development build (e.g. 0.0.0-dev without git tags):
+    // Still enforce minimum supported game version floor on explicit bounds.
+    if (maxClean && compareSemver(maxClean, floor) < 0) {
       const msg = `Mod supports up to World of Adventure ${maxClean}, which is below minimum supported version ${floor} (game is ${current}).`;
       return makeFailure(
         'BELOW_MIN_SUPPORTED_GAME_VERSION',
         `Unsupported mod version.\n${msg}`,
         msg,
-        { requiredVersion: maxClean, minVersion: minClean, maxVersion: maxClean },
-      );
-    }
-    if (compareSemver(current, maxClean) > 0) {
-      return makeFailure(
-        'ABOVE_MAX_GAME_VERSION',
-        `Unsupported mod version.\nThis mod supports World of Adventure up to ${maxClean}.\nYour game version is ${current}.`,
-        `Mod maxGameVersion ${maxClean} is older than current game version ${current}.`,
         { requiredVersion: maxClean, minVersion: minClean, maxVersion: maxClean },
       );
     }
@@ -947,43 +970,77 @@ export function isModCompatible(
   if (rawSupported) {
     if (isBareSemverVersion(rawSupported)) {
       const targetClean = normalizeBareSemverString(rawSupported);
-      const cmpCurrent = compareSemver(targetClean, current);
-      if (cmpCurrent > 0) {
-        const msgs = buildFutureVersionMessages(targetClean, current);
-        return makeFailure(
-          'FUTURE_GAME_VERSION_REQUIRED',
-          msgs.playerMessage,
-          msgs.diagnosticMessage,
-          {
-            requiredVersion: targetClean,
-            minVersion: minClean ?? targetClean,
-            maxVersion: maxClean,
-          },
-        );
-      }
 
-      if (compareSemver(targetClean, floor) < 0) {
-        const diag = `Mod targets World of Adventure ${targetClean}, which is below minimum supported game version ${floor} (game is ${current}).`;
-        return makeFailure(
-          'BELOW_MIN_SUPPORTED_GAME_VERSION',
-          `Unsupported mod version.\nThis mod targets World of Adventure ${targetClean} (minimum supported: ${floor}).\nYour game version is ${current}.`,
-          diag,
-          {
-            requiredVersion: targetClean,
-            minVersion: minClean ?? targetClean,
-            maxVersion: maxClean,
-          },
-        );
-      }
+      if (isUnboundDev) {
+        if (!isUnboundDevBuildVersion(targetClean)) {
+          if (compareSemver(targetClean, floor) < 0) {
+            const diag = `Mod targets World of Adventure ${targetClean}, which is below minimum supported game version ${floor} (game is ${current}).`;
+            return makeFailure(
+              'BELOW_MIN_SUPPORTED_GAME_VERSION',
+              `Unsupported mod version.\nThis mod targets World of Adventure ${targetClean} (minimum supported: ${floor}).\nYour game version is ${current}.`,
+              diag,
+              {
+                requiredVersion: targetClean,
+                minVersion: minClean ?? targetClean,
+                maxVersion: maxClean,
+              },
+            );
+          }
+          olderCompatible = true;
+        }
+      } else {
+        const cmpCurrent = compareSemver(targetClean, evalCurrent);
+        if (cmpCurrent > 0) {
+          const msgs = buildFutureVersionMessages(targetClean, current);
+          return makeFailure(
+            'FUTURE_GAME_VERSION_REQUIRED',
+            msgs.playerMessage,
+            msgs.diagnosticMessage,
+            {
+              requiredVersion: targetClean,
+              minVersion: minClean ?? targetClean,
+              maxVersion: maxClean,
+            },
+          );
+        }
 
-      if (cmpCurrent < 0) {
-        olderCompatible = true;
+        if (compareSemver(targetClean, floor) < 0) {
+          const diag = `Mod targets World of Adventure ${targetClean}, which is below minimum supported game version ${floor} (game is ${current}).`;
+          return makeFailure(
+            'BELOW_MIN_SUPPORTED_GAME_VERSION',
+            `Unsupported mod version.\nThis mod targets World of Adventure ${targetClean} (minimum supported: ${floor}).\nYour game version is ${current}.`,
+            diag,
+            {
+              requiredVersion: targetClean,
+              minVersion: minClean ?? targetClean,
+              maxVersion: maxClean,
+            },
+          );
+        }
+
+        if (cmpCurrent < 0) {
+          olderCompatible = true;
+        }
       }
     } else {
       // SemVer range expression (e.g. ">=1.1.24", "^1.1.24", "=1.1.25", "1.1.24 - 1.1.26")
-      if (!satisfiesSemverRange(current, rawSupported)) {
+      if (isUnboundDev) {
+        const devProbeVersions = [floor, '1.1.24', '1.1.25', '1.1.26', '1.1.27', '1.2.0', '2.0.0'];
+        const matchesCompatibleRange = devProbeVersions.some(
+          (probe) => compareSemver(probe, floor) >= 0 && satisfiesSemverRange(probe, rawSupported),
+        );
+        if (!matchesCompatibleRange) {
+          const lower = extractMinimumLowerBoundFromRange(rawSupported);
+          return makeFailure(
+            'UNSUPPORTED_GAME_VERSION_RANGE',
+            `Unsupported mod version.\nThis mod requires World of Adventure ${rawSupported}.\nYour game version is ${current}.`,
+            `Mod requires game version "${rawSupported}", current game version is ${current}.`,
+            { requiredVersion: lower ?? rawSupported, minVersion: minClean, maxVersion: maxClean },
+          );
+        }
+      } else if (!satisfiesSemverRange(evalCurrent, rawSupported)) {
         const lower = extractMinimumLowerBoundFromRange(rawSupported);
-        if (lower && compareSemver(lower, current) > 0) {
+        if (lower && compareSemver(lower, evalCurrent) > 0) {
           const msgs = buildFutureVersionMessages(lower, current);
           return makeFailure(
             'FUTURE_GAME_VERSION_REQUIRED',

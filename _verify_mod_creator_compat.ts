@@ -11,6 +11,11 @@ import {
   type ModAssetIndexEntry,
 } from './src/game/mods/modTypes';
 import {
+  getCurrentGameVersion,
+  isDevelopmentBuildVersion,
+  isUnboundDevBuildVersion,
+} from './shared/gameVersion';
+import {
   compareSemver,
   isModCompatible,
   parseSemver,
@@ -228,21 +233,31 @@ function defaultStateConfig(): ModStateConfig {
 }
 
 async function run(): Promise<void> {
-  // 1. Authoritative version constants synced with package.json
+  // 1. Authoritative version constants synced with generated build metadata
   const pkgJson = JSON.parse(
     fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf-8'),
   ) as { version: string };
-  assert.equal(CURRENT_GAME_VERSION, pkgJson.version, 'CURRENT_GAME_VERSION must equal package.json version');
+  const buildMeta = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'shared/buildVersion.json'), 'utf-8'),
+  ) as { gameVersion: string; minimumSupportedGameVersion: string };
+  assert.equal(CURRENT_GAME_VERSION, getCurrentGameVersion(), 'CURRENT_GAME_VERSION must equal getCurrentGameVersion()');
+  if (!process.env.GAME_VERSION) {
+    assert.equal(CURRENT_GAME_VERSION, buildMeta.gameVersion, 'CURRENT_GAME_VERSION must equal shared/buildVersion.json');
+  }
   assert.equal(MINIMUM_SUPPORTED_GAME_VERSION, '1.1.24', 'MINIMUM_SUPPORTED_GAME_VERSION must be 1.1.24');
   assert.equal(MOD_CONTENT_SCHEMA_VERSION, 2, 'MOD_CONTENT_SCHEMA_VERSION must be 2');
   assert.deepEqual([...SUPPORTED_MOD_SCHEMA_VERSIONS], [1, 2], 'Supported schema versions must be [1, 2]');
 
   assert(parseSemver(CURRENT_GAME_VERSION));
-  assert(compareSemver(CURRENT_GAME_VERSION, MINIMUM_SUPPORTED_GAME_VERSION) >= 0, 'CURRENT_GAME_VERSION >= min floor');
+  if (!isUnboundDevBuildVersion(CURRENT_GAME_VERSION)) {
+    assert(compareSemver(CURRENT_GAME_VERSION, MINIMUM_SUPPORTED_GAME_VERSION) >= 0, 'CURRENT_GAME_VERSION >= min floor');
+    assert.equal(satisfiesSemverRange(CURRENT_GAME_VERSION, '>=1.1.24'), true);
+    assert.equal(satisfiesSemverRange(CURRENT_GAME_VERSION, CURRENT_GAME_VERSION), true);
+  }
+  assert.equal(compareSemver('1.1.27', MINIMUM_SUPPORTED_GAME_VERSION) >= 0, true);
   assert.equal(compareSemver('1.1.25', '1.1.24') > 0, true, '1.1.25 > 1.1.24');
   assert.equal(compareSemver('1.1.9', '1.1.10') < 0, true, '1.1.9 < 1.1.10 numerically');
-  assert.equal(satisfiesSemverRange(CURRENT_GAME_VERSION, '>=1.1.24'), true);
-  assert.equal(satisfiesSemverRange(CURRENT_GAME_VERSION, CURRENT_GAME_VERSION), true);
+  assert.equal(satisfiesSemverRange('1.1.27', '>=1.1.24'), true);
   assert.equal(satisfiesSemverRange('1.1.25', '1.1.24'), false);
   assert.equal(isModCompatible({ supportedGameVersion: '1.1.24' }, CURRENT_GAME_VERSION).compatible, true);
 
@@ -528,7 +543,7 @@ async function run(): Promise<void> {
   assert.equal(mpReport.compatible, true, `MP check failed: ${JSON.stringify(mpReport)}`);
 
   // 6. Failure & diagnostic verification
-  // 6a. Future game version shows current authoritative game version (never 1.0.0)
+  // 6a. Future game version shows authoritative game version (never 1.0.0)
   const futureGameArchive = buildZipArchive({
     'mod.json': JSON.stringify({
       modId: 'future.mod',
@@ -542,14 +557,21 @@ async function run(): Promise<void> {
     }),
     'items/future.json': JSON.stringify({ items: [{ id: 'f1', name: 'F1', icon: 'stone' }] }),
   });
-  const futureVal = await validateWoamodArchiveBytes(futureGameArchive, 'future.woamod');
+  const futureVal = await validateWoamodArchiveBytes(futureGameArchive, 'future.woamod', {
+    gameVersion: '1.1.27',
+  });
   assert.equal(futureVal.ok, false);
   assert.equal(futureVal.errorCode, 'UNSUPPORTED_GAME_VERSION');
   assert(
-    futureVal.message?.includes(`Current game version: ${CURRENT_GAME_VERSION}.`),
-    `Expected "Current game version: ${CURRENT_GAME_VERSION}.", got "${futureVal.message}"`,
+    futureVal.message?.includes('Current game version: 1.1.27.'),
+    `Expected "Current game version: 1.1.27.", got "${futureVal.message}"`,
   );
   assert(!futureVal.message?.includes('1.0.0'));
+  if (!isDevelopmentBuildVersion(CURRENT_GAME_VERSION) && compareSemver(CURRENT_GAME_VERSION, '1.2.0') < 0) {
+    const futureLiveVal = await validateWoamodArchiveBytes(futureGameArchive, 'future.woamod');
+    assert.equal(futureLiveVal.ok, false);
+    assert(futureLiveVal.message?.includes(`Current game version: ${CURRENT_GAME_VERSION}.`));
+  }
 
   // 6b. Unsupported schemaVersion 99 mentions supported v1, v2
   const badSchemaArchive = buildZipArchive({

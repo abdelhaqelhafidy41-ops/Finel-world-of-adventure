@@ -28,10 +28,10 @@ import {
 } from './ModWorldCompatibility';
 import type { SaveGameData } from '../save/saveTypes';
 import {
-  CURRENT_GAME_VERSION,
   MINIMUM_SUPPORTED_GAME_VERSION,
   MOD_API_VERSION,
   MOD_CONTENT_SCHEMA_VERSION,
+  getCurrentGameVersion,
   type ModCompatibilityEvaluation,
   type ModContentHandler,
   type ModContentType,
@@ -180,7 +180,7 @@ export class ModManager {
       modsDir: '',
       writable: false,
       platform: this.storage.getPlatform(),
-      gameVersion: CURRENT_GAME_VERSION,
+      gameVersion: getCurrentGameVersion(),
       minSupportedGameVersion: MINIMUM_SUPPORTED_GAME_VERSION,
       modApiVersion: MOD_API_VERSION,
       schemaVersion: MOD_CONTENT_SCHEMA_VERSION,
@@ -236,14 +236,15 @@ export class ModManager {
   }
 
   public getActiveWorldModMetadata(): WorldModMetadataSnapshot {
+    const activeVersion = getCurrentGameVersion();
     if (this.worldModScope) {
       return captureWorldModMetadata(this.snapshot, {
         selectionMode: this.worldModScope.selectionMode,
         configuredEntries: this.worldModScope.selectedMods,
-        gameVersion: CURRENT_GAME_VERSION,
+        gameVersion: activeVersion,
       });
     }
-    return captureWorldModMetadata(this.snapshot, CURRENT_GAME_VERSION);
+    return captureWorldModMetadata(this.snapshot, activeVersion);
   }
 
   public evaluateSaveCompatibility(
@@ -604,10 +605,11 @@ export class ModManager {
           };
         })();
 
+        const activeGameVersion = getCurrentGameVersion();
         const { records, loadOrder } = validateDiscoveredMods(
           discovered.entries,
           effectiveStateConfig,
-          CURRENT_GAME_VERSION,
+          activeGameVersion,
           { availableCapabilities: this.getRuntimeCapabilities() },
         );
 
@@ -723,7 +725,7 @@ export class ModManager {
           modsDir: discovered.modsDir || info.modsDir,
           writable: info.writable,
           platform: info.platform,
-          gameVersion: CURRENT_GAME_VERSION,
+          gameVersion: activeGameVersion,
           minSupportedGameVersion: MINIMUM_SUPPORTED_GAME_VERSION,
           mods: records,
           activeModIds,
@@ -940,7 +942,7 @@ export class ModManager {
 
     const res = await this.storage.importPackageFile(file, {
       existingMods: this.snapshot.mods,
-      gameVersion: CURRENT_GAME_VERSION,
+      gameVersion: getCurrentGameVersion(),
       availableCapabilities: this.getRuntimeCapabilities(),
       onProgress: (progress) => {
         this.setInstallProgress(progress);
@@ -1203,7 +1205,7 @@ export class ModManager {
   private syncModDiagnosticReport(rec: ModRecord): void {
     const modId = rec.manifest.modId;
     const base = rec.diagnosticReport ?? {
-      gameVersion: CURRENT_GAME_VERSION,
+      gameVersion: getCurrentGameVersion(),
       minSupportedGameVersion: MINIMUM_SUPPORTED_GAME_VERSION,
       modId,
       modVersion: rec.manifest.version,

@@ -9,6 +9,7 @@ directories:
 
 files:
   - dist/**/*
+  - shared/buildVersion.json
   - electron/main.cjs
   - electron/preload.cjs
   - electron/lanServer.cjs

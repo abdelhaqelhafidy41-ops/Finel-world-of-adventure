@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: "Release versionName (e.g. 1.0.0). Defaults to tag or 1.0.0."
+        description: "Release versionName (e.g. 1.1.27). Required on manual dispatch unless running on a v* Git tag."
         required: false
         type: string
       version_code:
@@ -35,6 +35,8 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -57,8 +59,52 @@ jobs:
             npm install
           fi
 
+      - name: Resolve and verify release version metadata
+        id: version
+        env:
+          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RELEASE_BUILD: "true"
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" = "tag" ]; then
+            TAG_VERSION="${REF_NAME#v}"
+            if [ -n "$INPUT_VERSION_NAME" ] && [ "${INPUT_VERSION_NAME#v}" != "$TAG_VERSION" ]; then
+              echo "::error::Input version_name ('$INPUT_VERSION_NAME') conflicts with Git tag '$REF_NAME'."
+              exit 1
+            fi
+            export GAME_VERSION="$TAG_VERSION"
+          elif [ -n "$INPUT_VERSION_NAME" ]; then
+            export GAME_VERSION="${INPUT_VERSION_NAME#v}"
+          else
+            echo "::error::Official Android release requires a Git release tag (e.g. v1.1.27) or explicit version_name input. Refusing to fall back to a hardcoded version."
+            exit 1
+          fi
+
+          RESOLVED_VERSION=$(node scripts/generate-build-version.mjs --release --print-version)
+
+          if [ -n "$INPUT_VERSION_CODE" ]; then
+            VERSION_CODE="$INPUT_VERSION_CODE"
+          else
+            VERSION_CODE="$RUN_NUMBER"
+          fi
+
+          if ! [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] || [ "$VERSION_CODE" -lt 1 ]; then
+            echo "::error::version_code must be a positive integer (got '$VERSION_CODE')."
+            exit 1
+          fi
+
+          echo "version_name=$RESOLVED_VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "Building release versionName=$RESOLVED_VERSION versionCode=$VERSION_CODE"
+
       - name: Build web game
         env:
+          GAME_VERSION: ${{ steps.version.outputs.version_name }}
+          RELEASE_BUILD: "true"
           VITE_APP_ENV: ${{ vars.VITE_APP_ENV || 'production' }}
           VITE_MULTIPLAYER_URL: ${{ vars.VITE_MULTIPLAYER_URL || 'https://finel-world-of-adventure.abdelhaq-elhafidy-41.workers.dev' }}
           VITE_PUBLIC_APP_URL: ${{ vars.VITE_PUBLIC_APP_URL || vars.PUBLIC_APP_URL || 'https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/' }}
@@ -66,6 +112,9 @@ jobs:
         run: npm run build
 
       - name: Sync Capacitor Android project
+        env:
+          GAME_VERSION: ${{ steps.version.outputs.version_name }}
+          RELEASE_BUILD: "true"
         run: npx cap sync android
 
       - name: Setup Java 21
@@ -79,38 +128,6 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-
-      - name: Resolve release version metadata
-        id: version
-        env:
-          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
-          INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-          RUN_NUMBER: ${{ github.run_number }}
-        run: |
-          if [ -n "$INPUT_VERSION_NAME" ]; then
-            VERSION_NAME="$INPUT_VERSION_NAME"
-          elif [ "$REF_TYPE" = "tag" ]; then
-            VERSION_NAME="${REF_NAME#v}"
-          else
-            VERSION_NAME="1.0.0"
-          fi
-
-          if [ -n "$INPUT_VERSION_CODE" ]; then
-            VERSION_CODE="$INPUT_VERSION_CODE"
-          else
-            VERSION_CODE="$RUN_NUMBER"
-          fi
-
-          if ! [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] || [ "$VERSION_CODE" -lt 1 ]; then
-            echo "::error::version_code must be a positive integer (got '$VERSION_CODE')."
-            exit 1
-          fi
-
-          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
-          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
-          echo "Building release versionName=$VERSION_NAME versionCode=$VERSION_CODE"
 
       - name: Decode and validate release keystore outside repository
         id: keystore-check
@@ -162,6 +179,8 @@ jobs:
         working-directory: android
         env:
           REQUIRE_RELEASE_SIGNING: "true"
+          RELEASE_BUILD: "true"
+          GAME_VERSION: ${{ steps.version.outputs.version_name }}
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}

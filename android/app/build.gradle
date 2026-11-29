@@ -54,8 +54,74 @@ android {
             lower == "assemble" || lower.endsWith(":assemble") ||
             lower == "bundle" || lower.endsWith(":bundle")
     }
-    if ("true".equalsIgnoreCase(System.getenv("REQUIRE_RELEASE_SIGNING")) || isReleaseTaskRequested) {
+    def normalizeSemver = { raw ->
+        if (raw == null) return null
+        def cleaned = raw.toString().trim().replaceFirst(/^[vV]/, '')
+        if (!cleaned) return null
+        if (!(cleaned ==~ /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/)) {
+            return null
+        }
+        return cleaned
+    }
+    def isDevVersionStr = { ver ->
+        if (!ver) return true
+        def lower = ver.toLowerCase(java.util.Locale.ROOT)
+        return lower == "0.0.0" || lower.startsWith("0.0.0-") || (lower =~ /(?:^|[.-])dev(?:$|[.+])/).find()
+    }
+    def readBuildJsonVersion = { fileObj ->
+        if (!fileObj.exists()) return null
+        try {
+            def parsed = new groovy.json.JsonSlurper().parse(fileObj)
+            def candidate = parsed?.gameVersion ?: parsed?.version ?: parsed?.latestVersion
+            return normalizeSemver(candidate)
+        } catch (Exception ignored) {
+            return null
+        }
+    }
+
+    def rawEnvGameVersion = System.getenv("GAME_VERSION")?.trim()
+    def rawAndroidVersionName = System.getenv("ANDROID_VERSION_NAME")?.trim()
+    def normEnvGameVersion = normalizeSemver(rawEnvGameVersion)
+    def normAndroidVersionName = normalizeSemver(rawAndroidVersionName)
+
+    if (rawEnvGameVersion && !normEnvGameVersion) {
+        throw new GradleException("Invalid GAME_VERSION '${rawEnvGameVersion}'. Expected SemVer such as 1.1.27 or v1.1.27.")
+    }
+    if (rawAndroidVersionName && !normAndroidVersionName) {
+        throw new GradleException("Invalid ANDROID_VERSION_NAME '${rawAndroidVersionName}'. Expected SemVer such as 1.1.27.")
+    }
+    if (normEnvGameVersion && normAndroidVersionName && normEnvGameVersion != normAndroidVersionName) {
+        throw new GradleException("Conflicting GAME_VERSION (${normEnvGameVersion}) and ANDROID_VERSION_NAME (${normAndroidVersionName}).")
+    }
+
+    def distBuildVersion = readBuildJsonVersion(file("../../dist/build-version.json"))
+    def sharedBuildVersion = readBuildJsonVersion(file("../../shared/buildVersion.json"))
+    def pkgJsonVersion = readBuildJsonVersion(file("../../package.json"))
+
+    def resolvedGameVersion =
+        normEnvGameVersion ?:
+        normAndroidVersionName ?:
+        distBuildVersion ?:
+        sharedBuildVersion ?:
+        pkgJsonVersion ?:
+        "0.0.0-dev"
+    def resolvedIsDev = isDevVersionStr(resolvedGameVersion)
+    def isReleaseEnvRequested =
+        "true".equalsIgnoreCase(System.getenv("RELEASE_BUILD")) ||
+        "true".equalsIgnoreCase(System.getenv("REQUIRE_RELEASE_VERSION")) ||
+        "tag".equalsIgnoreCase(System.getenv("GITHUB_REF_TYPE"))
+
+    def validateReleaseVersion = {
+        if (!resolvedGameVersion || resolvedIsDev) {
+            throw new GradleException(
+                "Android release build requires an authoritative release version from a Git tag / GAME_VERSION (resolved '${resolvedGameVersion}'). Do not publish development builds as releases."
+            )
+        }
+    }
+
+    if (isReleaseTaskRequested || isReleaseEnvRequested) {
         validateReleaseSigning()
+        validateReleaseVersion()
     }
     gradle.taskGraph.whenReady { taskGraph ->
         def runsReleasePackaging = taskGraph.allTasks.any { task ->
@@ -70,26 +136,23 @@ android {
         }
         if (runsReleasePackaging) {
             validateReleaseSigning()
+            validateReleaseVersion()
         }
     }
 
+    buildFeatures {
+        buildConfig true
+    }
+
     defaultConfig {
-        def pkgJsonFile = file("../../package.json")
-        def pkgJsonVersion = null
-        if (pkgJsonFile.exists()) {
-            try {
-                def parsedPkg = new groovy.json.JsonSlurper().parse(pkgJsonFile)
-                if (parsedPkg?.version instanceof String && !parsedPkg.version.trim().isEmpty()) {
-                    pkgJsonVersion = parsedPkg.version.trim()
-                }
-            } catch (Exception ignored) {
-            }
-        }
         applicationId "com.worldofadventure.game"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode (System.getenv("ANDROID_VERSION_CODE")?.isInteger() ? System.getenv("ANDROID_VERSION_CODE").toInteger() : 1)
-        versionName (System.getenv("ANDROID_VERSION_NAME") ?: pkgJsonVersion ?: "1.1.26")
+        versionName resolvedGameVersion
+        buildConfigField "String", "GAME_VERSION", "\"${resolvedGameVersion.replace('"', '')}\""
+        buildConfigField "String", "MINIMUM_SUPPORTED_GAME_VERSION", "\"1.1.24\""
+        buildConfigField "boolean", "IS_RELEASE_BUILD", "${!resolvedIsDev}"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

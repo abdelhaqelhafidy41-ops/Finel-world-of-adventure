@@ -1,18 +1,60 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import fs from 'fs';
-import path from 'path';
-import {defineConfig, loadEnv} from 'vite';
+import path from 'node:path';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
+import {
+  resolveBuildVersion,
+  writeGeneratedBuildFiles,
+} from './scripts/generate-build-version.mjs';
 
-const pkgJson = JSON.parse(
-  fs.readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf8'),
-) as { version?: string };
-const appVersion = typeof pkgJson.version === 'string' && pkgJson.version.trim()
-  ? pkgJson.version.trim()
-  : '1.0.0';
+function emitBuildVersionAssetsPlugin(versionInfo: ReturnType<typeof resolveBuildVersion>): Plugin {
+  return {
+    name: 'woa-emit-build-version-assets',
+    apply: 'build',
+    generateBundle() {
+      const versionPayload = {
+        latestVersion: versionInfo.gameVersion,
+        gameVersion: versionInfo.gameVersion,
+        minimumSupportedGameVersion: versionInfo.minimumSupportedGameVersion,
+        modApiVersion: versionInfo.modApiVersion,
+        supportedSchemaVersions: versionInfo.supportedSchemaVersions,
+        buildChannel: versionInfo.buildChannel,
+        isReleaseBuild: versionInfo.isReleaseBuild,
+        gitTag: versionInfo.gitTag,
+        updateUrl: 'https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/',
+        platformUrls: {
+          web: 'https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/',
+          android:
+            'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/latest',
+          windows:
+            'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/latest',
+        },
+        releaseNotes: {
+          ar: 'قم بتحديث اللعبة للاستمتاع بالمزايا الجديدة وإصلاح الأخطاء وتحسين تجربة اللعب.',
+          en: 'Update the game to enjoy the new features, bug fixes, and an improved gameplay experience.',
+        },
+      };
 
-export default defineConfig(({mode}) => {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'version.json',
+        source: `${JSON.stringify(versionPayload, null, 2)}\n`,
+      });
+
+      this.emitFile({
+        type: 'asset',
+        fileName: 'build-version.json',
+        source: `${JSON.stringify(versionInfo, null, 2)}\n`,
+      });
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
+  const versionInfo = resolveBuildVersion({ rootDir: import.meta.dirname });
+  writeGeneratedBuildFiles(versionInfo, import.meta.dirname);
+
   const publicAppUrl =
     process.env.VITE_PUBLIC_APP_URL ||
     process.env.PUBLIC_APP_URL ||
@@ -22,10 +64,14 @@ export default defineConfig(({mode}) => {
 
   return {
     base: process.env.VITE_BASE_PATH || './',
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), emitBuildVersionAssetsPlugin(versionInfo)],
     define: {
       'import.meta.env.PUBLIC_APP_URL': JSON.stringify(publicAppUrl),
-      'import.meta.env.VITE_APP_VERSION': JSON.stringify(appVersion),
+      'import.meta.env.VITE_APP_VERSION': JSON.stringify(versionInfo.gameVersion),
+      'import.meta.env.VITE_GAME_VERSION': JSON.stringify(versionInfo.gameVersion),
+      'import.meta.env.VITE_BUILD_CHANNEL': JSON.stringify(versionInfo.buildChannel),
+      'import.meta.env.VITE_IS_RELEASE_BUILD': JSON.stringify(String(versionInfo.isReleaseBuild)),
+      'import.meta.env.VITE_GIT_TAG': JSON.stringify(versionInfo.gitTag ?? ''),
     },
     resolve: {
       alias: {

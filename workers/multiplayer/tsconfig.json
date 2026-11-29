@@ -7,10 +7,12 @@
     "lib": ["ES2022", "WebWorker"],
     "strict": true,
     "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
     "noEmit": true
   },
   "include": [
     "src/**/*.ts",
+    "../../shared/generatedBuildVersion.ts",
     "../../shared/gameVersion.ts",
     "../../shared/modCompatibility.ts",
     "../../shared/multiplayerProtocol.ts",

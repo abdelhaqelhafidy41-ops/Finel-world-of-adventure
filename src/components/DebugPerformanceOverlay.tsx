@@ -2,6 +2,7 @@ import React from 'react';
 import { X } from 'lucide-react';
 import type { DebugPerformanceSnapshot } from '../game/engine/GraphicsQualityManager';
 import { UI_TEXT, type Language } from '../game/i18n/translations';
+import { getCurrentGameVersion, isReleaseBuildVersion } from '../game/mods';
 
 interface DebugPerformanceOverlayProps {
   snapshot: DebugPerformanceSnapshot;
@@ -131,6 +132,17 @@ export const DebugPerformanceOverlay: React.FC<DebugPerformanceOverlayProps> = (
           <span>{snapshot.deviceClass}</span>
           <span className="truncate max-w-[175px]" title={snapshot.gpuName}>
             {snapshot.gpuName}
+          </span>
+        </div>
+
+        <div
+          data-testid="debug-game-version"
+          className="col-span-2 flex items-center justify-between text-[10px] text-[#9cb0a0]"
+        >
+          <span>{t.gameVersionLabel}</span>
+          <span className="text-[#d3e2d3] font-semibold">
+            v{getCurrentGameVersion()}
+            {!isReleaseBuildVersion() ? ` (${t.buildDevBadge})` : ''}
           </span>
         </div>
       </div>

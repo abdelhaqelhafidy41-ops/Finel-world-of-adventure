@@ -14,8 +14,8 @@ import {
 } from 'lucide-react';
 import { UI_TEXT, type Language } from '../../game/i18n/translations';
 import {
-  CURRENT_GAME_VERSION,
   captureWorldModMetadata,
+  getCurrentGameVersion,
   getModManager,
   inspectWorldSaveMods,
   type ModsSnapshot,
@@ -151,7 +151,8 @@ export const WorldModRecoveryModal: React.FC<WorldModRecoveryModalProps> = ({
       modMetadata: {
         modApiVersion: workingSave.modMetadata?.modApiVersion ?? modsSnapshot.modApiVersion,
         schemaVersion: workingSave.modMetadata?.schemaVersion ?? modsSnapshot.schemaVersion,
-        savedAtGameVersion: workingSave.modMetadata?.savedAtGameVersion ?? CURRENT_GAME_VERSION,
+        savedAtGameVersion:
+          workingSave.modMetadata?.savedAtGameVersion ?? getCurrentGameVersion(),
         selectionMode,
         mods: previewEntries,
       },

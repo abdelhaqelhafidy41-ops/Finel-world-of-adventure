@@ -22,7 +22,9 @@ import {
 } from 'lucide-react';
 import { UI_TEXT, type Language } from '../../game/i18n/translations';
 import {
+  getCurrentGameVersion,
   getModManager,
+  isReleaseBuildVersion,
   MINIMUM_SUPPORTED_GAME_VERSION,
   STANDARD_MOD_FOLDERS,
   type ModInstallStage,
@@ -392,11 +394,19 @@ export const ModsPanel: React.FC<ModsPanelProps> = ({
             </p>
           </div>
           <div dir="ltr" className="flex flex-wrap items-center gap-1.5 self-start shrink-0">
-            <span className="text-[11px] font-mono-num px-2.5 py-1 rounded-lg bg-[#12221a] border border-white/10 text-[#d3e2d3]">
-              v{snap.gameVersion}
+            <span
+              data-testid="mods-game-version"
+              className="text-[11px] font-mono-num px-2.5 py-1 rounded-lg bg-[#12221a] border border-white/10 text-[#d3e2d3] inline-flex items-center gap-1.5"
+            >
+              <span>v{snap.gameVersion || getCurrentGameVersion()}</span>
+              {!isReleaseBuildVersion() && (
+                <span className="text-[10px] font-semibold text-[#e5a93c]">
+                  ({t.buildDevBadge})
+                </span>
+              )}
             </span>
             <span className="text-[11px] font-mono-num px-2 py-1 rounded-lg bg-[#0d1913] border border-white/10 text-[#9ab49e]">
-              min v{snap.minSupportedGameVersion || MINIMUM_SUPPORTED_GAME_VERSION}
+              {t.minModGameVersionLabel} v{snap.minSupportedGameVersion || MINIMUM_SUPPORTED_GAME_VERSION}
             </span>
           </div>
         </div>

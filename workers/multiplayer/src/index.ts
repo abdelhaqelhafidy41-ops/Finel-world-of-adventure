@@ -1,10 +1,14 @@
-import { CURRENT_GAME_VERSION } from '../../../shared/gameVersion';
+import { getBuildVersionInfo } from '../../../shared/gameVersion.ts';
+import {
+  MOD_API_VERSION,
+  SUPPORTED_MOD_SCHEMA_VERSIONS,
+} from '../../../shared/modCompatibility.ts';
 import {
   isValidRoomCode,
   isValidRoomId,
   sanitizeProtocolWorldModMetadata,
   validateUntrustedProtocolModMetadata,
-} from '../../../shared/multiplayerProtocol';
+} from '../../../shared/multiplayerProtocol.ts';
 import { isValidPublicPlayerId } from '../../../shared/profileTypes';
 import type { CfEnv, CfExecutionContext } from './cfTypes';
 import {
@@ -230,8 +234,9 @@ export default {
       (request.method === 'GET' || request.method === 'HEAD') &&
       (url.pathname === '/app/version' || url.pathname === '/api/app/version')
     ) {
-      const latestVersion =
-        (env.LATEST_APP_VERSION ?? CURRENT_GAME_VERSION).trim() || CURRENT_GAME_VERSION;
+      const buildInfo = getBuildVersionInfo();
+      const envLatest = (env.LATEST_APP_VERSION ?? '').trim();
+      const latestVersion = envLatest || buildInfo.gameVersion;
       const webUrl =
         (env.APP_UPDATE_URL_WEB ?? '').trim() ||
         'https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/';
@@ -240,7 +245,14 @@ export default {
       return withCors(
         Response.json({
           ok: true,
+          gameVersion: buildInfo.gameVersion,
           latestVersion,
+          minimumSupportedGameVersion: buildInfo.minimumSupportedGameVersion,
+          modApiVersion: MOD_API_VERSION,
+          supportedSchemaVersions: SUPPORTED_MOD_SCHEMA_VERSIONS,
+          buildChannel: buildInfo.buildChannel,
+          isReleaseBuild: buildInfo.isReleaseBuild,
+          gitTag: buildInfo.gitTag,
           updateUrl: webUrl,
           platformUrls: {
             web: webUrl,

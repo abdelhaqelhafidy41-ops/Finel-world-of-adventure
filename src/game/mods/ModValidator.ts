@@ -1,12 +1,12 @@
 import type { RawDiscoveredModEntry } from '../../utils/platformExit';
 import {
   CONTAINER_MOD_FOLDERS,
-  CURRENT_GAME_VERSION,
   MINIMUM_SUPPORTED_GAME_VERSION,
   MOD_API_VERSION,
   MOD_CONTENT_SCHEMA_VERSION,
   STANDARD_MOD_FOLDERS,
   SUPPORTED_MOD_SCHEMA_VERSIONS,
+  getCurrentGameVersion,
   type IncompatibleModAsset,
   type ModAssetIndexEntry,
   type ModContentResolutionTrace,
@@ -371,7 +371,7 @@ function buildFallbackManifest(sourceId: string): ModManifest {
     version: '0.0.0',
     author: 'Unknown',
     description: '',
-    supportedGameVersion: CURRENT_GAME_VERSION,
+    supportedGameVersion: getCurrentGameVersion(),
     modTypes: [],
     categories: [],
     dependencies: [],
@@ -618,14 +618,14 @@ export interface ValidateDiscoveredModsOptions {
  * 2. Detects executable / non-data content & corrupted archives
  * 3. Detects missing standard structure
  * 4. Detects duplicate modIds (keeps highest-version / priority valid entry as winner, marks others 'duplicate')
- * 5. Validates supportedGameVersion against CURRENT_GAME_VERSION
+ * 5. Validates supportedGameVersion against getCurrentGameVersion()
  * 6. Resolves dependencies, missing/disabled dependencies, version ranges, and circular dependency cycles
  * 7. Computes deterministic dependency-first + loadPriority topological load order
  */
 export function validateDiscoveredMods(
   rawEntries: RawDiscoveredModEntry[],
   state: ModStateConfig,
-  gameVersion: string = CURRENT_GAME_VERSION,
+  gameVersion: string = getCurrentGameVersion(),
   options: ValidateDiscoveredModsOptions = {},
 ): ValidationPipelineResult {
   const initialRecords: ModRecord[] = [];

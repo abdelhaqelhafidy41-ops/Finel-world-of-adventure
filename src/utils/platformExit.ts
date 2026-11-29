@@ -159,6 +159,15 @@ interface DesktopAppApi {
   toggleFullscreen?: () => Promise<boolean>;
   isFullscreen?: () => Promise<boolean>;
   quitApp?: () => Promise<void>;
+  getAppVersion?: () => Promise<string>;
+  getBuildVersionInfo?: () => Promise<{
+    gameVersion: string;
+    minimumSupportedGameVersion: string;
+    buildChannel: 'release' | 'development';
+    isReleaseBuild: boolean;
+    gitTag: string | null;
+    source: string;
+  }>;
   lan?: DesktopLanBridgeApi;
   worldStorage?: DesktopWorldStorageApi;
   settingsStorage?: DesktopSettingsStorageApi;

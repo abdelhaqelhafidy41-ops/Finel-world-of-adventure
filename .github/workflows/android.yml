@@ -14,6 +14,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -36,8 +38,19 @@ jobs:
             npm install
           fi
 
+      - name: Resolve build version
+        id: version
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            RELEASE_BUILD=true node scripts/generate-build-version.mjs --release --github-output
+          else
+            node scripts/generate-build-version.mjs --github-output
+          fi
+
       - name: Build web game
         env:
+          GAME_VERSION: ${{ steps.version.outputs.game_version }}
+          RELEASE_BUILD: ${{ steps.version.outputs.is_release_build }}
           VITE_APP_ENV: ${{ vars.VITE_APP_ENV || 'production' }}
           VITE_MULTIPLAYER_URL: ${{ vars.VITE_MULTIPLAYER_URL || 'https://finel-world-of-adventure.abdelhaq-elhafidy-41.workers.dev' }}
           VITE_PUBLIC_APP_URL: ${{ vars.VITE_PUBLIC_APP_URL || vars.PUBLIC_APP_URL || 'https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/' }}
@@ -45,6 +58,9 @@ jobs:
         run: npm run build
 
       - name: Sync Capacitor Android project
+        env:
+          GAME_VERSION: ${{ steps.version.outputs.game_version }}
+          RELEASE_BUILD: ${{ steps.version.outputs.is_release_build }}
         run: npx cap sync android
 
       - name: Setup Java 21
@@ -61,6 +77,10 @@ jobs:
 
       - name: Build Android APK with Gradle
         working-directory: android
+        env:
+          GAME_VERSION: ${{ steps.version.outputs.game_version }}
+          ANDROID_VERSION_NAME: ${{ steps.version.outputs.game_version }}
+          RELEASE_BUILD: ${{ steps.version.outputs.is_release_build }}
         run: ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Verify generated APK

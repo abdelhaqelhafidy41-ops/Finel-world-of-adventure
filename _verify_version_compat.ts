@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import * as THREE from 'three';
 
@@ -65,8 +67,13 @@ if (typeof (globalThis as Record<string, unknown>).window === 'undefined') {
 import {
   CURRENT_GAME_VERSION,
   MINIMUM_SUPPORTED_GAME_VERSION,
+  UNTAGGED_DEV_GAME_VERSION,
+  getBuildVersionInfo,
   getCurrentGameVersion,
+  isDevelopmentBuildVersion,
+  normalizeReleaseTag,
 } from './shared/gameVersion';
+import { resolveBuildVersion } from './scripts/generate-build-version.mjs';
 import {
   MOD_API_VERSION,
   SUPPORTED_MOD_SCHEMA_VERSIONS,
@@ -320,38 +327,166 @@ function defaultStateConfig(): ModStateConfig {
 }
 
 async function run(): Promise<void> {
-  // 1. Authoritative game version & floor
-  const pkgJson = JSON.parse(
-    fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf-8'),
-  ) as { version: string };
-  assert.equal(CURRENT_GAME_VERSION, pkgJson.version, 'CURRENT_GAME_VERSION must equal package.json.version');
-  assert.equal(getCurrentGameVersion(), pkgJson.version);
+  // 1. Authoritative game version, build metadata & floor
+  const buildMeta = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'shared/buildVersion.json'), 'utf-8'),
+  ) as { gameVersion: string; minimumSupportedGameVersion: string; buildChannel: string; isReleaseBuild: boolean };
+  assert.equal(CURRENT_GAME_VERSION, getCurrentGameVersion(), 'CURRENT_GAME_VERSION must equal getCurrentGameVersion()');
+  if (!process.env.GAME_VERSION) {
+    assert.equal(CURRENT_GAME_VERSION, buildMeta.gameVersion, 'CURRENT_GAME_VERSION must match shared/buildVersion.json');
+  }
   assert.equal(MINIMUM_SUPPORTED_GAME_VERSION, '1.1.24');
+  assert.equal(buildMeta.minimumSupportedGameVersion, '1.1.24');
   assert.deepEqual([...SUPPORTED_MOD_SCHEMA_VERSIONS], [1, 2]);
+  assert.equal(getBuildVersionInfo().minimumSupportedGameVersion, '1.1.24');
 
-  // 2. Numeric SemVer comparison (1.1.9 < 1.1.10, 1.1.26 < 1.1.27, future release auto-scaling)
+  // 1b. Release tag normalization across 1.1.x, 1.2.0, 2.0.0, and invalid tags
+  assert.equal(normalizeReleaseTag('v1.1.24'), '1.1.24');
+  assert.equal(normalizeReleaseTag('v1.1.25'), '1.1.25');
+  assert.equal(normalizeReleaseTag('v1.1.26'), '1.1.26');
+  assert.equal(normalizeReleaseTag('v1.1.27'), '1.1.27');
+  assert.equal(normalizeReleaseTag('v1.1.28'), '1.1.28');
+  assert.equal(normalizeReleaseTag('v1.2.0'), '1.2.0');
+  assert.equal(normalizeReleaseTag('v2.0.0'), '2.0.0');
+  assert.equal(normalizeReleaseTag('1.1.27'), '1.1.27');
+  assert.equal(normalizeReleaseTag('not-a-version'), null);
+  assert.equal(normalizeReleaseTag('v1.2'), null);
+  assert.equal(normalizeReleaseTag(''), null);
+
+  // 1c. Git tag extraction & fail-safe release enforcement using temporary git repos
+  const tmpGitRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'woa-ver-test-'));
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'WOA Test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'WOA Test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  };
+  const runGitInTmp = (args: string[]) =>
+    execFileSync('git', args, { cwd: tmpGitRoot, env: gitEnv, stdio: 'pipe' }).toString('utf8').trim();
+
+  try {
+    runGitInTmp(['init']);
+    fs.writeFileSync(path.join(tmpGitRoot, 'README.md'), 'init\n');
+    runGitInTmp(['add', '.']);
+    runGitInTmp(['commit', '-m', 'initial commit']);
+
+    // Untagged repo -> dev build version 0.0.0-dev (never fake release or hardcoded 1.1.26)
+    const untaggedDev = resolveBuildVersion({ rootDir: tmpGitRoot, env: {} });
+    assert.equal(untaggedDev.gameVersion, UNTAGGED_DEV_GAME_VERSION);
+    assert.equal(untaggedDev.buildChannel, 'development');
+    assert.equal(untaggedDev.isReleaseBuild, false);
+    assert.equal(untaggedDev.minimumSupportedGameVersion, '1.1.24');
+
+    // Fail-safe: official release without any valid tag MUST throw
+    assert.throws(
+      () => resolveBuildVersion({ rootDir: tmpGitRoot, release: true, env: {} }),
+      /Official release build requires a valid Git tag/i,
+    );
+    assert.throws(
+      () =>
+        resolveBuildVersion({
+          rootDir: tmpGitRoot,
+          env: { RELEASE_BUILD: 'true', GAME_VERSION: '0.0.0-dev' },
+        }),
+      /cannot use development version/i,
+    );
+
+    // Tagged HEAD v1.1.27 -> 1.1.27 release build
+    runGitInTmp(['tag', 'v1.1.27']);
+    const tag1127 = resolveBuildVersion({ rootDir: tmpGitRoot, release: true, env: {} });
+    assert.equal(tag1127.gameVersion, '1.1.27');
+    assert.equal(tag1127.buildChannel, 'release');
+    assert.equal(tag1127.isReleaseBuild, true);
+    assert.equal(tag1127.gitTag, 'v1.1.27');
+    assert.equal(tag1127.minimumSupportedGameVersion, '1.1.24');
+
+    // Commit on top of v1.1.27 without new tag -> 1.1.27-dev in dev, FAILS in release mode
+    fs.writeFileSync(path.join(tmpGitRoot, 'CHANGELOG.md'), 'work in progress\n');
+    runGitInTmp(['add', '.']);
+    runGitInTmp(['commit', '-m', 'wip commit']);
+    const afterTagDev = resolveBuildVersion({ rootDir: tmpGitRoot, env: {} });
+    assert.equal(afterTagDev.gameVersion, '1.1.27-dev');
+    assert.equal(afterTagDev.buildChannel, 'development');
+    assert.equal(afterTagDev.isReleaseBuild, false);
+    assert.equal(isDevelopmentBuildVersion(afterTagDev.gameVersion), true);
+
+    assert.throws(
+      () => resolveBuildVersion({ rootDir: tmpGitRoot, release: true, env: {} }),
+      /Official release build requires a valid Git tag/i,
+    );
+
+    // Next release tag v1.2.0 & v2.0.0
+    runGitInTmp(['tag', 'v1.2.0']);
+    const tag120 = resolveBuildVersion({ rootDir: tmpGitRoot, release: true, env: {} });
+    assert.equal(tag120.gameVersion, '1.2.0');
+    assert.equal(tag120.isReleaseBuild, true);
+    assert.equal(tag120.minimumSupportedGameVersion, '1.1.24');
+
+    // GitHub Actions tag env extraction + conflict check
+    const ghTag1128 = resolveBuildVersion({
+      rootDir: tmpGitRoot,
+      disableGitLookup: true,
+      env: { GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'v1.1.28' },
+    });
+    assert.equal(ghTag1128.gameVersion, '1.1.28');
+    assert.equal(ghTag1128.isReleaseBuild, true);
+    assert.equal(ghTag1128.source, 'github-tag');
+
+    assert.throws(
+      () =>
+        resolveBuildVersion({
+          rootDir: tmpGitRoot,
+          disableGitLookup: true,
+          env: { GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'v1.1.28', GAME_VERSION: '1.1.27' },
+        }),
+      /Version mismatch/i,
+    );
+  } finally {
+    fs.rmSync(tmpGitRoot, { recursive: true, force: true });
+  }
+
+  // 2. Numeric SemVer comparison & dynamic scaling across 1.1.26 -> 1.1.27 -> 1.1.28 -> 1.2.0 -> 2.0.0
   assert.equal(compareSemver('1.1.9', '1.1.10') < 0, true, '1.1.9 must be numerically < 1.1.10');
   assert.equal(compareSemver('1.1.26', '1.1.27') < 0, true, '1.1.26 must be numerically < 1.1.27');
+  assert.equal(compareSemver('1.1.28', '1.2.0') < 0, true, '1.1.28 must be numerically < 1.2.0');
   assert.equal(compareSemver('1.2.0', '1.1.99') > 0, true, '1.2.0 must be numerically > 1.1.99');
+  assert.equal(compareSemver('1.99.0', '2.0.0') < 0, true, '1.99.0 must be numerically < 2.0.0');
   assert.equal(compareSemver('1.1.25', '1.1.26') < 0, true);
   assert.equal(satisfiesSemverRange('1.1.25', '1.1.24'), false, 'Pure semver exact match remains strict');
   assert.equal(satisfiesSemverRange('1.1.26', '>=1.1.24'), true);
 
-  // Simulate future release 1.1.27 automatically without code edits
-  assert.equal(isModCompatible({ supportedGameVersion: '1.1.23' }, '1.1.27').compatible, false);
-  for (const compatOlder of ['1.1.24', '1.1.25', '1.1.26']) {
-    const res = isModCompatible({ supportedGameVersion: compatOlder }, '1.1.27');
-    assert.equal(res.compatible, true, `Mod targeting ${compatOlder} must load on 1.1.27`);
-    assert.equal(res.compatibilityLevel, 'older_compatible');
+  // Verify dynamic compatibility matrix across future releases without code edits
+  for (const [gameVer, acceptedOlder, rejectedFuture] of [
+    ['1.1.26', ['1.1.24', '1.1.25'], ['1.1.27', '1.1.28', '1.2.0', '2.0.0']],
+    ['1.1.27', ['1.1.24', '1.1.25', '1.1.26'], ['1.1.28', '1.2.0', '2.0.0']],
+    ['1.1.28', ['1.1.24', '1.1.25', '1.1.26', '1.1.27'], ['1.2.0', '2.0.0']],
+    ['1.2.0', ['1.1.24', '1.1.25', '1.1.26', '1.1.27', '1.1.28'], ['1.2.1', '2.0.0']],
+    ['2.0.0', ['1.1.24', '1.1.26', '1.1.28', '1.2.0'], ['2.0.1', '3.0.0']],
+  ] as const) {
+    assert.equal(isModCompatible({ supportedGameVersion: '1.1.23' }, gameVer).compatible, false);
+    for (const compatOlder of acceptedOlder) {
+      const res = isModCompatible({ supportedGameVersion: compatOlder }, gameVer);
+      assert.equal(res.compatible, true, `Mod targeting ${compatOlder} must load on ${gameVer}`);
+      assert.equal(res.compatibilityLevel, 'older_compatible');
+      assert.equal(res.minSupportedGameVersion, '1.1.24');
+    }
+    const exactRes = isModCompatible({ supportedGameVersion: gameVer }, gameVer);
+    assert.equal(exactRes.compatible, true);
+    assert.equal(exactRes.compatibilityLevel, 'exact');
+    for (const tooNew of rejectedFuture) {
+      const rej = isModCompatible({ supportedGameVersion: tooNew }, gameVer);
+      assert.equal(rej.compatible, false, `Mod targeting ${tooNew} must be rejected on ${gameVer}`);
+      assert.equal(rej.reasonCode, 'FUTURE_GAME_VERSION_REQUIRED');
+    }
   }
-  const futureExact1127 = isModCompatible({ supportedGameVersion: '1.1.27' }, '1.1.27');
-  assert.equal(futureExact1127.compatible, true);
-  assert.equal(futureExact1127.compatibilityLevel, 'exact');
-  for (const tooNew of ['1.1.28', '1.2.0']) {
-    const rej = isModCompatible({ supportedGameVersion: tooNew }, '1.1.27');
-    assert.equal(rej.compatible, false, `Mod targeting ${tooNew} must be rejected on 1.1.27`);
-    assert.equal(rej.reasonCode, 'FUTURE_GAME_VERSION_REQUIRED');
-  }
+
+  // Verify development builds honor floor & ancestor-dev bounds cleanly
+  assert.equal(isModCompatible({ supportedGameVersion: '1.1.23' }, '0.0.0-dev').compatible, false);
+  assert.equal(isModCompatible({ supportedGameVersion: '1.1.24' }, '0.0.0-dev').compatible, true);
+  assert.equal(isModCompatible({ supportedGameVersion: '1.1.27' }, '0.0.0-dev').compatible, true);
+  assert.equal(isModCompatible({ supportedGameVersion: '1.1.27' }, '1.1.27-dev').compatible, true);
+  assert.equal(isModCompatible({ supportedGameVersion: '1.1.28' }, '1.1.27-dev').compatible, false);
 
   // 3. Full compatibility matrix against 1.1.26
   const ver1123 = isModCompatible({ supportedGameVersion: '1.1.23' }, '1.1.26');
@@ -721,7 +856,7 @@ async function run(): Promise<void> {
   const hostMetaFuture = {
     schemaVersion: 2,
     modApiVersion: MOD_API_VERSION,
-    savedAtGameVersion: CURRENT_GAME_VERSION,
+    savedAtGameVersion: '1.1.26',
     mods: [
       {
         modId: 'shared.future_mod',
@@ -735,12 +870,13 @@ async function run(): Promise<void> {
       },
     ],
   };
-  const mpFutureReject = verifyMultiplayerModCompatibility(hostMetaFuture, hostMetaFuture, CURRENT_GAME_VERSION);
+  const mpFutureReject = verifyMultiplayerModCompatibility(hostMetaFuture, hostMetaFuture, '1.1.26');
   assert.equal(mpFutureReject.compatible, false, 'Future target 1.1.27 mod must fail multiplayer check on 1.1.26');
 
   const req = createRequire(import.meta.url);
   const lanServer = req('./electron/lanServer.cjs') as {
     PACKAGE_GAME_VERSION: string;
+    getCurrentGameVersion: () => string;
     MINIMUM_SUPPORTED_GAME_VERSION: string;
     isLanModGameVersionCompatible: (
       modEntry: { supportedGameVersion?: string; minGameVersion?: string; maxGameVersion?: string },
@@ -749,15 +885,20 @@ async function run(): Promise<void> {
     verifyLanModCompatibility: (
       hostMeta: unknown,
       clientMeta: unknown,
+      currentGameVersion?: string,
     ) => { compatible: boolean; issues: Array<{ code: string; message: string }> };
   };
-  assert.equal(lanServer.PACKAGE_GAME_VERSION, pkgJson.version);
+  assert.equal(lanServer.getCurrentGameVersion(), CURRENT_GAME_VERSION);
+  if (!process.env.GAME_VERSION) {
+    assert.equal(lanServer.PACKAGE_GAME_VERSION, buildMeta.gameVersion);
+  }
   assert.equal(lanServer.MINIMUM_SUPPORTED_GAME_VERSION, '1.1.24');
   assert.equal(lanServer.isLanModGameVersionCompatible({ supportedGameVersion: '1.1.25' }, CURRENT_GAME_VERSION).compatible, true);
-  assert.equal(lanServer.isLanModGameVersionCompatible({ supportedGameVersion: '1.1.27' }, CURRENT_GAME_VERSION).compatible, false);
-  const lanOlderRes = lanServer.verifyLanModCompatibility(hostMetaOlder, hostMetaOlder);
+  assert.equal(lanServer.isLanModGameVersionCompatible({ supportedGameVersion: '1.1.27' }, '1.1.26').compatible, false);
+  assert.equal(lanServer.isLanModGameVersionCompatible({ supportedGameVersion: '1.1.27' }, '1.1.27').compatible, true);
+  const lanOlderRes = lanServer.verifyLanModCompatibility(hostMetaOlder, hostMetaOlder, CURRENT_GAME_VERSION);
   assert.equal(lanOlderRes.compatible, true, `LAN older-compatible mod failed: ${JSON.stringify(lanOlderRes.issues)}`);
-  const lanFutureRes = lanServer.verifyLanModCompatibility(hostMetaFuture, hostMetaFuture);
+  const lanFutureRes = lanServer.verifyLanModCompatibility(hostMetaFuture, hostMetaFuture, '1.1.26');
   assert.equal(lanFutureRes.compatible, false, 'LAN must reject future mod targeting 1.1.27 on 1.1.26');
 
   // 10. End-to-end sword .woamod (supportedGameVersion: '1.1.25', data/weapons.json, assets/models/test_sword.woa3d, spawns/spawns.json)

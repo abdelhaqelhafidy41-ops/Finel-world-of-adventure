@@ -14,8 +14,13 @@ import {
 import {
   handleAccountRoute,
   isAccountOrCloudSavePath,
-} from './workers/multiplayer/src/accountHandler';
-import type { CfD1Database, CfD1PreparedStatement, CfD1Result, CfEnv } from './workers/multiplayer/src/cfTypes';
+} from './workers/multiplayer/src/accountHandler.ts';
+import type { CfD1Database, CfD1PreparedStatement, CfD1Result, CfEnv } from './workers/multiplayer/src/cfTypes.ts';
+import { getBuildVersionInfo } from './shared/gameVersion.ts';
+import {
+  MOD_API_VERSION,
+  SUPPORTED_MOD_SCHEMA_VERSIONS,
+} from './shared/modCompatibility.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -156,6 +161,22 @@ async function startServer(): Promise<void> {
       available,
       provider: available ? 'gemini' : 'offline',
       model: GEMINI_MODEL,
+    });
+  });
+
+  app.get(['/api/version', '/api/app/version'], (_req: Request, res: Response) => {
+    const info = getBuildVersionInfo();
+    res.json({
+      ok: true,
+      gameVersion: info.gameVersion,
+      latestVersion: info.gameVersion,
+      minimumSupportedGameVersion: info.minimumSupportedGameVersion,
+      modApiVersion: MOD_API_VERSION,
+      supportedSchemaVersions: SUPPORTED_MOD_SCHEMA_VERSIONS,
+      buildChannel: info.buildChannel,
+      isReleaseBuild: info.isReleaseBuild,
+      gitTag: info.gitTag,
+      source: info.source,
     });
   });
 

@@ -7,6 +7,7 @@ on:
     paths:
       - "workers/multiplayer/**"
       - "shared/multiplayerProtocol.ts"
+      - "shared/gameVersion.ts"
       - "shared/accountTypes.ts"
       - "shared/profileTypes.ts"
       - "wrangler.toml"
@@ -18,6 +19,7 @@ on:
     paths:
       - "workers/multiplayer/**"
       - "shared/multiplayerProtocol.ts"
+      - "shared/gameVersion.ts"
       - "shared/accountTypes.ts"
       - "shared/profileTypes.ts"
       - "wrangler.toml"
@@ -44,6 +46,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -61,6 +65,15 @@ jobs:
       - name: Install root dependencies
         run: npm ci
 
+      - name: Resolve build version
+        id: version
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            RELEASE_BUILD=true node scripts/generate-build-version.mjs --release --github-output
+          else
+            node scripts/generate-build-version.mjs --github-output
+          fi
+
       - name: Typecheck frontend & shared protocol
         run: npm run lint
 
@@ -72,6 +85,8 @@ jobs:
 
       - name: Build frontend bundle
         env:
+          GAME_VERSION: ${{ steps.version.outputs.game_version }}
+          RELEASE_BUILD: ${{ steps.version.outputs.is_release_build }}
           VITE_APP_ENV: ${{ vars.VITE_APP_ENV || 'production' }}
           VITE_MULTIPLAYER_URL: ${{ vars.VITE_MULTIPLAYER_URL || 'https://finel-world-of-adventure.abdelhaq-elhafidy-41.workers.dev' }}
           VITE_PUBLIC_APP_URL: ${{ vars.VITE_PUBLIC_APP_URL || vars.PUBLIC_APP_URL || 'https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/' }}
@@ -99,14 +114,27 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
+      - name: Resolve build version
+        id: version
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            RELEASE_BUILD=true node scripts/generate-build-version.mjs --release --github-output
+          else
+            node scripts/generate-build-version.mjs --github-output
+          fi
+
       - name: Install root dependencies & build frontend
         env:
+          GAME_VERSION: ${{ steps.version.outputs.game_version }}
+          RELEASE_BUILD: ${{ steps.version.outputs.is_release_build }}
           VITE_APP_ENV: ${{ vars.VITE_APP_ENV || 'production' }}
           VITE_MULTIPLAYER_URL: ${{ vars.VITE_MULTIPLAYER_URL || 'https://finel-world-of-adventure.abdelhaq-elhafidy-41.workers.dev' }}
           VITE_PUBLIC_APP_URL: ${{ vars.VITE_PUBLIC_APP_URL || vars.PUBLIC_APP_URL || 'https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/' }}
@@ -121,10 +149,19 @@ jobs:
           npm ci
           npm run build
 
+      - name: Compute deploy command args
+        id: wrangler_args
+        run: |
+          ARGS="deploy --env ${{ inputs.environment || 'production' }}"
+          if [ "${{ steps.version.outputs.is_release_build }}" = "true" ] && [ -n "${{ steps.version.outputs.game_version }}" ]; then
+            ARGS="$ARGS --var LATEST_APP_VERSION:${{ steps.version.outputs.game_version }}"
+          fi
+          echo "command=$ARGS" >> "$GITHUB_OUTPUT"
+
       - name: Deploy Cloudflare Worker & Durable Objects
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: "workers/multiplayer"
-          command: deploy --env ${{ inputs.environment || 'production' }}
+          command: ${{ steps.wrangler_args.outputs.command }}

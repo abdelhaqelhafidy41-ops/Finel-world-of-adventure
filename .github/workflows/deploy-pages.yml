@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -35,11 +37,22 @@ jobs:
             npm install
           fi
 
+      - name: Resolve build version
+        id: version
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            RELEASE_BUILD=true node scripts/generate-build-version.mjs --release --github-output
+          else
+            node scripts/generate-build-version.mjs --github-output
+          fi
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
       - name: Build production bundle
         env:
+          GAME_VERSION: ${{ steps.version.outputs.game_version }}
+          RELEASE_BUILD: ${{ steps.version.outputs.is_release_build }}
           VITE_APP_ENV: ${{ vars.VITE_APP_ENV || 'production' }}
           VITE_BASE_PATH: /Finel-world-of-adventure/
           VITE_MULTIPLAYER_URL: ${{ vars.VITE_MULTIPLAYER_URL || 'https://finel-world-of-adventure.abdelhaq-elhafidy-41.workers.dev' }}

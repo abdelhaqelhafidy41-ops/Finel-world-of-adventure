@@ -30,8 +30,58 @@ const APP_NAME = 'World of Adventure';
 const APP_SCHEME = 'app';
 const APP_HOST = 'worldofadventure';
 const DIST_DIR = path.resolve(__dirname, '..', 'dist');
+const SHARED_BUILD_VERSION_PATH = path.resolve(__dirname, '..', 'shared', 'buildVersion.json');
+const DIST_BUILD_VERSION_PATH = path.join(DIST_DIR, 'build-version.json');
 const DEV_SERVER_URL = process.env.ELECTRON_START_URL || '';
 const IS_DEV = Boolean(DEV_SERVER_URL) && !app.isPackaged;
+
+function resolveDesktopBuildVersionInfo() {
+  const envVersion =
+    typeof process.env.GAME_VERSION === 'string'
+      ? process.env.GAME_VERSION.trim().replace(/^v/i, '')
+      : '';
+  if (envVersion) {
+    const isDev = /(?:^|[.-])dev(?:$|[.+])/i.test(envVersion) || envVersion === '0.0.0';
+    return {
+      gameVersion: envVersion,
+      minimumSupportedGameVersion: '1.1.24',
+      buildChannel: isDev ? 'development' : 'release',
+      isReleaseBuild: !isDev,
+      gitTag: isDev ? null : `v${envVersion}`,
+      source: 'env:GAME_VERSION',
+    };
+  }
+  for (const candidatePath of [DIST_BUILD_VERSION_PATH, SHARED_BUILD_VERSION_PATH]) {
+    try {
+      if (fs.existsSync(candidatePath)) {
+        const parsed = JSON.parse(fs.readFileSync(candidatePath, 'utf8'));
+        if (parsed && typeof parsed.gameVersion === 'string' && parsed.gameVersion.trim()) {
+          return {
+            gameVersion: parsed.gameVersion.trim().replace(/^v/i, ''),
+            minimumSupportedGameVersion: parsed.minimumSupportedGameVersion || '1.1.24',
+            buildChannel: parsed.buildChannel === 'release' ? 'release' : 'development',
+            isReleaseBuild: Boolean(parsed.isReleaseBuild),
+            gitTag: parsed.gitTag || null,
+            source: parsed.source || path.basename(candidatePath),
+          };
+        }
+      }
+    } catch {
+      // Try next build version metadata path
+    }
+  }
+  const pkgVer = typeof app.getVersion === 'function' ? String(app.getVersion() || '').trim() : '';
+  const cleanVer = pkgVer ? pkgVer.replace(/^v/i, '') : '0.0.0-dev';
+  const isDev = /(?:^|[.-])dev(?:$|[.+])/i.test(cleanVer) || cleanVer === '0.0.0';
+  return {
+    gameVersion: cleanVer,
+    minimumSupportedGameVersion: '1.1.24',
+    buildChannel: isDev ? 'development' : 'release',
+    isReleaseBuild: !isDev,
+    gitTag: isDev ? null : `v${cleanVer}`,
+    source: 'electron:app.getVersion',
+  };
+}
 
 app.setName(APP_NAME);
 app.commandLine.appendSwitch('high-dpi-support', '1');
@@ -216,6 +266,14 @@ ipcMain.handle('desktop:quit-app', async () => {
   void lanServer.stop();
   await desktopStorage.flushPendingWrites().catch(() => {});
   app.quit();
+});
+
+ipcMain.handle('desktop:get-version', () => {
+  return resolveDesktopBuildVersionInfo().gameVersion;
+});
+
+ipcMain.handle('desktop:get-build-version-info', () => {
+  return resolveDesktopBuildVersionInfo();
 });
 
 ipcMain.handle('lan:start-host', async (_event, opts = {}) => {

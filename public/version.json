@@ -1,5 +1,7 @@
 {
-  "latestVersion": "1.0.0",
+  "latestVersion": "0.0.0-dev",
+  "buildChannel": "development",
+  "isReleaseBuild": false,
   "updateUrl": "https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/",
   "platformUrls": {
     "web": "https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/",

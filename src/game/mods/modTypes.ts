@@ -1,7 +1,10 @@
 import {
   CURRENT_GAME_VERSION,
   MINIMUM_SUPPORTED_GAME_VERSION,
+  getBuildVersionInfo,
   getCurrentGameVersion,
+  isDevelopmentBuildVersion,
+  isReleaseBuildVersion,
 } from '../../../shared/gameVersion';
 import {
   MOD_API_VERSION,
@@ -16,7 +19,10 @@ export {
   MINIMUM_SUPPORTED_GAME_VERSION,
   MOD_API_VERSION,
   SUPPORTED_MOD_SCHEMA_VERSIONS,
+  getBuildVersionInfo,
   getCurrentGameVersion,
+  isDevelopmentBuildVersion,
+  isReleaseBuildVersion,
 };
 export const MOD_CONTENT_SCHEMA_VERSION = 2;
 export const MOD_PACKAGE_EXTENSION = '.woamod';

@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld('desktopApp', {
   toggleFullscreen: () => ipcRenderer.invoke('desktop:toggle-fullscreen'),
   isFullscreen: () => ipcRenderer.invoke('desktop:is-fullscreen'),
   quitApp: () => ipcRenderer.invoke('desktop:quit-app'),
+  getAppVersion: () => ipcRenderer.invoke('desktop:get-version'),
+  getBuildVersionInfo: () => ipcRenderer.invoke('desktop:get-build-version-info'),
   lan: {
     startHost: (opts) => ipcRenderer.invoke('lan:start-host', opts),
     stopHost: () => ipcRenderer.invoke('lan:stop-host'),

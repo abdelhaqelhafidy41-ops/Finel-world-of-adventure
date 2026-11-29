@@ -48,6 +48,11 @@ import {
   type ExtendedGameSettings,
   type TextSizePreference,
 } from '../../game/settings/GameSettingsStore';
+import {
+  getCurrentGameVersion,
+  isReleaseBuildVersion,
+  MINIMUM_SUPPORTED_GAME_VERSION,
+} from '../../game/mods';
 
 export type SettingsTabId =
   | 'graphics'
@@ -1266,17 +1271,33 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
         {/* Footer Actions: APPLY / RESET / BACK */}
         <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-t border-white/10 bg-[#0c1611]/92 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 shrink-0">
-          {appliedBanner ? (
+          <div className="flex flex-col gap-0.5">
+            {appliedBanner && (
+              <span
+                data-testid="settings-applied-banner"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#7fe094]"
+              >
+                <Check className="w-4 h-4" />
+                {t.settingsAppliedNotice}
+              </span>
+            )}
             <span
-              data-testid="settings-applied-banner"
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#7fe094]"
+              data-testid="settings-game-version"
+              dir="ltr"
+              className="text-[11px] font-mono-num text-[#9ab49e] inline-flex flex-wrap items-center gap-1.5"
             >
-              <Check className="w-4 h-4" />
-              {t.settingsAppliedNotice}
+              <span>
+                {t.gameVersionLabel}: v{getCurrentGameVersion()}
+              </span>
+              {!isReleaseBuildVersion() && (
+                <span className="text-[#e5a93c]">({t.buildDevBadge})</span>
+              )}
+              <span className="text-[#728a78]">·</span>
+              <span>
+                {t.minModGameVersionLabel}: v{MINIMUM_SUPPORTED_GAME_VERSION}
+              </span>
             </span>
-          ) : (
-            <span className="hidden sm:inline text-xs text-[#889e8c]" />
-          )}
+          </div>
 
           <div className="flex flex-col sm:flex-row-reverse gap-2 sm:gap-2.5 w-full sm:w-auto">
             <button

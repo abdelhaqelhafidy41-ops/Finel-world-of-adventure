@@ -49,7 +49,7 @@ public class LanMultiplayerServer {
     private static final int CURRENT_MOD_API_VERSION = 1;
     private static final int CURRENT_MOD_SCHEMA_VERSION = 2;
     private static final Set<Integer> SUPPORTED_MOD_SCHEMA_VERSIONS = new HashSet<>(java.util.Arrays.asList(1, 2));
-    private static final String DEFAULT_GAME_VERSION = "1.1.26";
+    private static final String UNTAGGED_DEV_GAME_VERSION = "0.0.0-dev";
     private static final String MINIMUM_SUPPORTED_GAME_VERSION = "1.1.24";
     private static final int MAX_MOD_METADATA_BYTES = 16384;
     private static final int MAX_MODS_PER_METADATA = 64;
@@ -701,6 +701,21 @@ public class LanMultiplayerServer {
         return true;
     }
 
+    private static boolean isDevBuildVersion(String version) {
+        if (version == null) return true;
+        String lower = version.trim().replaceFirst("^[vV]", "").toLowerCase(Locale.ROOT);
+        return "0.0.0".equals(lower)
+                || UNTAGGED_DEV_GAME_VERSION.equals(lower)
+                || lower.startsWith("0.0.0-")
+                || lower.matches(".*(?:^|[.-])dev(?:$|[.+]).*");
+    }
+
+    private static boolean isUnboundDevVersion(String version) {
+        if (version == null) return true;
+        String lower = version.trim().replaceFirst("^[vV]", "").toLowerCase(Locale.ROOT);
+        return UNTAGGED_DEV_GAME_VERSION.equals(lower) || "0.0.0".equals(lower);
+    }
+
     private String getCurrentGameVersion() {
         try {
             if (appContext != null && appContext.getPackageManager() != null) {
@@ -711,7 +726,11 @@ public class LanMultiplayerServer {
             }
         } catch (Exception ignored) {
         }
-        return DEFAULT_GAME_VERSION;
+        String compiled = BuildConfig.GAME_VERSION;
+        if (compiled != null && parseSemverTuple(compiled.trim()) != null) {
+            return compiled.trim();
+        }
+        return UNTAGGED_DEV_GAME_VERSION;
     }
 
     private String checkModGameVersionCompatibility(JSONObject modEntry, String gameVer) {
@@ -721,6 +740,10 @@ public class LanMultiplayerServer {
         if (cur == null || floor == null) {
             return "Invalid game version \"" + gameVer + "\".";
         }
+        boolean unboundDev = isUnboundDevVersion(gameVer);
+        String evalGameVer = (!unboundDev && isDevBuildVersion(gameVer))
+                ? (cur[0] + "." + cur[1] + "." + cur[2])
+                : gameVer;
         String targetGame = modEntry.optString("targetGameVersion", "").trim();
         String minGame = modEntry.optString("minGameVersion", "").trim();
         if (minGame.isEmpty()) minGame = modEntry.optString("minimumGameVersion", "").trim();
@@ -742,21 +765,31 @@ public class LanMultiplayerServer {
         if (minT != null && maxT != null && compareSemverTuples(minT, maxT) > 0) {
             return "Invalid game version bounds: minGameVersion (" + minGame + ") exceeds maxGameVersion (" + maxGame + ").";
         }
-        if (minT != null && compareSemverTuples(cur, minT) < 0) {
-            return "Mod requires World of Adventure " + minGame + " or newer. Current game version: " + gameVer + ".";
-        }
-        if (maxT != null) {
-            if (compareSemverTuples(maxT, floor) < 0) {
-                return "Mod supports up to World of Adventure " + maxGame + ", below minimum supported version " + MINIMUM_SUPPORTED_GAME_VERSION + ".";
+        if (!unboundDev) {
+            if (minT != null && compareSemverTuples(cur, minT) < 0) {
+                return "Mod requires World of Adventure " + minGame + " or newer. Current game version: " + gameVer + ".";
             }
-            if (compareSemverTuples(cur, maxT) > 0) {
-                return "Mod maxGameVersion " + maxGame + " is older than current game version " + gameVer + ".";
+            if (maxT != null) {
+                if (compareSemverTuples(maxT, floor) < 0) {
+                    return "Mod supports up to World of Adventure " + maxGame + ", below minimum supported version " + MINIMUM_SUPPORTED_GAME_VERSION + ".";
+                }
+                if (compareSemverTuples(cur, maxT) > 0) {
+                    return "Mod maxGameVersion " + maxGame + " is older than current game version " + gameVer + ".";
+                }
             }
+        } else if (maxT != null && compareSemverTuples(maxT, floor) < 0) {
+            return "Mod supports up to World of Adventure " + maxGame + ", below minimum supported version " + MINIMUM_SUPPORTED_GAME_VERSION + ".";
         }
         if (!supported.isEmpty()) {
             if (SEMVER_EXACT_PATTERN.matcher(supported).matches()) {
                 int[] targetT = parseSemverTuple(supported);
                 if (targetT == null) return "Invalid supportedGameVersion \"" + supported + "\".";
+                if (unboundDev) {
+                    if (!isUnboundDevVersion(supported) && compareSemverTuples(targetT, floor) < 0) {
+                        return "Mod targets World of Adventure " + supported + ", below minimum supported version " + MINIMUM_SUPPORTED_GAME_VERSION + " (game is " + gameVer + ").";
+                    }
+                    return null;
+                }
                 if (compareSemverTuples(targetT, cur) > 0) {
                     return "Mod requires World of Adventure " + supported + " or newer. Current game version: " + gameVer + ".";
                 }
@@ -765,7 +798,21 @@ public class LanMultiplayerServer {
                 }
                 return null;
             }
-            if (!doesVersionSatisfyRange(gameVer, supported)) {
+            if (unboundDev) {
+                String[] probes = new String[]{MINIMUM_SUPPORTED_GAME_VERSION, "1.1.24", "1.1.25", "1.1.26", "1.1.27", "1.2.0", "2.0.0"};
+                boolean matched = false;
+                for (String p : probes) {
+                    if (doesVersionSatisfyRange(p, supported)) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) {
+                    return "Mod requires game version \"" + supported + "\", current game version is " + gameVer + ".";
+                }
+                return null;
+            }
+            if (!doesVersionSatisfyRange(evalGameVer, supported)) {
                 return "Mod requires game version \"" + supported + "\", current game version is " + gameVer + ".";
             }
         } else if (minT != null && compareSemverTuples(minT, floor) < 0) {

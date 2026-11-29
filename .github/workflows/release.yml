@@ -15,17 +15,22 @@ jobs:
 
     steps:
       - name: Validate version tag
+        id: validate-tag
         shell: bash
         run: |
           TAG="${GITHUB_REF_NAME}"
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Tag '$TAG' must match semantic version format such as v1.0.0."
+          if ! [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$TAG' must match semantic version format such as v1.1.27 or v1.2.0."
             exit 1
           fi
-          echo "Verified release tag: $TAG"
+          GAME_VERSION="${TAG#v}"
+          echo "game_version=$GAME_VERSION" >> "$GITHUB_OUTPUT"
+          echo "Verified release tag: $TAG -> GAME_VERSION=$GAME_VERSION"
 
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -48,16 +53,46 @@ jobs:
             npm install
           fi
 
+      - name: Generate and verify release build version
+        id: version
+        env:
+          GAME_VERSION: ${{ steps.validate-tag.outputs.game_version }}
+          RELEASE_BUILD: "true"
+        run: node scripts/generate-build-version.mjs --release --github-output
+
       - name: Run TypeScript check
+        env:
+          GAME_VERSION: ${{ steps.version.outputs.game_version }}
+          RELEASE_BUILD: "true"
         run: npm run lint
 
       - name: Build web production bundle
         env:
+          GAME_VERSION: ${{ steps.version.outputs.game_version }}
+          RELEASE_BUILD: "true"
           VITE_APP_ENV: ${{ vars.VITE_APP_ENV || 'production' }}
           VITE_MULTIPLAYER_URL: ${{ vars.VITE_MULTIPLAYER_URL || 'https://finel-world-of-adventure.abdelhaq-elhafidy-41.workers.dev' }}
           VITE_PUBLIC_APP_URL: ${{ vars.VITE_PUBLIC_APP_URL || vars.PUBLIC_APP_URL || 'https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/' }}
           PUBLIC_APP_URL: ${{ vars.PUBLIC_APP_URL || vars.VITE_PUBLIC_APP_URL || 'https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/' }}
         run: npm run build
+
+      - name: Verify embedded release build version in web artifacts
+        env:
+          EXPECTED_GAME_VERSION: ${{ steps.version.outputs.game_version }}
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const expected = process.env.EXPECTED_GAME_VERSION;
+            const buildMeta = JSON.parse(fs.readFileSync('dist/build-version.json', 'utf8'));
+            const versionMeta = JSON.parse(fs.readFileSync('dist/version.json', 'utf8'));
+            if (buildMeta.gameVersion !== expected || buildMeta.isReleaseBuild !== true) {
+              throw new Error('dist/build-version.json mismatch: ' + JSON.stringify(buildMeta));
+            }
+            if (versionMeta.version !== expected || versionMeta.isReleaseBuild !== true) {
+              throw new Error('dist/version.json mismatch: ' + JSON.stringify(versionMeta));
+            }
+            console.log('Verified web release version:', expected);
+          "
 
       - name: Upload web dist artifact
         uses: actions/upload-artifact@v4
@@ -97,6 +132,8 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -119,6 +156,12 @@ jobs:
             npm install
           fi
 
+      - name: Generate and verify release build version
+        id: version
+        env:
+          RELEASE_BUILD: "true"
+        run: node scripts/generate-build-version.mjs --release --github-output
+
       - name: Download built web assets
         uses: actions/download-artifact@v4
         with:
@@ -126,6 +169,9 @@ jobs:
           path: dist
 
       - name: Sync Capacitor Android project
+        env:
+          GAME_VERSION: ${{ steps.version.outputs.game_version }}
+          RELEASE_BUILD: "true"
         run: npx cap sync android
 
       - name: Setup Java 21
@@ -197,17 +243,15 @@ jobs:
         working-directory: android
         env:
           REQUIRE_RELEASE_SIGNING: "true"
+          RELEASE_BUILD: "true"
+          GAME_VERSION: ${{ steps.version.outputs.game_version }}
+          ANDROID_VERSION_NAME: ${{ steps.version.outputs.game_version }}
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          RUN_NUMBER: ${{ github.run_number }}
-        run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          export ANDROID_VERSION_NAME="${TAG#v}"
-          export ANDROID_VERSION_CODE="${RUN_NUMBER}"
-          ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
+        run: ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
 
       - name: Verify release APK and AAB signatures
         id: verify-signatures
@@ -381,6 +425,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -426,6 +472,13 @@ jobs:
           npm ls @rolldown/binding-win32-x64-msvc
           node -e "require.resolve('@rolldown/binding-win32-x64-msvc')"
 
+      - name: Generate and verify release build version
+        id: version
+        shell: bash
+        env:
+          RELEASE_BUILD: "true"
+        run: node scripts/generate-build-version.mjs --release --github-output
+
       - name: Download built web assets
         uses: actions/download-artifact@v4
         with:
@@ -434,9 +487,12 @@ jobs:
 
       - name: Package Windows Electron installer and portable EXE
         shell: bash
+        env:
+          GAME_VERSION: ${{ steps.version.outputs.game_version }}
+          RELEASE_BUILD: "true"
         run: |
           TAG="${GITHUB_REF_NAME}"
-          VERSION_NAME="${TAG#v}"
+          VERSION_NAME="${GAME_VERSION}"
           npx electron-builder --win --config electron-builder.yml --publish never -c.extraMetadata.version="$VERSION_NAME"
 
           mkdir -p release-assets

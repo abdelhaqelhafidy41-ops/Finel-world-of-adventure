@@ -1812,6 +1812,10 @@ export interface UiStrings {
   controllerVibrationOn: string;
   controllerVibrationOff: string;
   controllerActionLabels: Record<ControllerLogicalAction, string>;
+  // Authoritative Game Version UI
+  gameVersionLabel: string;
+  buildDevBadge: string;
+  minModGameVersionLabel: string;
 }
 
 export const UI_TEXT: Record<Language, UiStrings> = {
@@ -3326,6 +3330,9 @@ export const UI_TEXT: Record<Language, UiStrings> = {
       buildMode: 'Build Mode',
       pause: 'Pause / Menu',
     },
+    gameVersionLabel: 'Game Version',
+    buildDevBadge: 'Dev',
+    minModGameVersionLabel: 'Min Mod',
   },
   ar: {
     gameTitle: 'عالم المغامرة',
@@ -4837,5 +4844,8 @@ export const UI_TEXT: Record<Language, UiStrings> = {
       buildMode: 'وضع البناء',
       pause: 'الإيقاف / القائمة',
     },
+    gameVersionLabel: 'إصدار اللعبة',
+    buildDevBadge: 'تطويري',
+    minModGameVersionLabel: 'أدنى مود',
   },
 };

@@ -1,42 +1,181 @@
-import packageMetadata from '../package.json';
+import {
+  GENERATED_BUILD_CHANNEL,
+  GENERATED_GAME_VERSION,
+  GENERATED_GIT_TAG,
+  GENERATED_IS_RELEASE_BUILD,
+  GENERATED_VERSION_SOURCE,
+} from './generatedBuildVersion.ts';
 
 /**
  * Minimum World of Adventure game version supported by the modern mod runtime.
- * Mods targeting versions below this boundary are rejected cleanly.
+ * This is an independent compatibility boundary and must NOT follow the Git release tag.
  */
 export const MINIMUM_SUPPORTED_GAME_VERSION = '1.1.24';
+export const UNTAGGED_DEV_GAME_VERSION = '0.0.0-dev';
+
+export type BuildChannel = 'release' | 'development';
+
+export interface BuildVersionInfo {
+  gameVersion: string;
+  minimumSupportedGameVersion: string;
+  buildChannel: BuildChannel;
+  isReleaseBuild: boolean;
+  gitTag: string | null;
+  source: string;
+}
+
+const STRICT_SEMVER_CORE_REGEX =
+  /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/i;
+
+export function normalizeReleaseTag(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const match = STRICT_SEMVER_CORE_REGEX.exec(trimmed);
+  if (!match) return null;
+  const pre = match[4] ? `-${match[4]}` : '';
+  const build = match[5] ? `+${match[5]}` : '';
+  return `${match[1]}.${match[2]}.${match[3]}${pre}${build}`;
+}
 
 function isValidVersionCore(value: unknown): value is string {
+  return normalizeReleaseTag(value) !== null;
+}
+
+export function isDevelopmentBuildVersion(version: string = getCurrentGameVersion()): boolean {
+  const clean = version.trim().replace(/^v/i, '').toLowerCase();
   return (
-    typeof value === 'string' &&
-    /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(value.trim())
+    clean === '0.0.0' ||
+    clean === UNTAGGED_DEV_GAME_VERSION ||
+    clean.startsWith('0.0.0-') ||
+    /(?:^|[.-])dev(?:$|[.+])/i.test(clean)
   );
 }
 
-/**
- * Resolves the authoritative application version from the project's single version
- * source (`package.json`, forwarded through Vite's `VITE_APP_VERSION` define).
- */
-export function resolveAuthoritativeGameVersion(): string {
-  const pkgVer =
-    typeof (packageMetadata as { version?: unknown })?.version === 'string'
-      ? (packageMetadata as { version: string }).version.trim().replace(/^v/i, '')
-      : '';
-  if (isValidVersionCore(pkgVer)) {
-    return pkgVer;
-  }
+export function isUnboundDevBuildVersion(version: string = getCurrentGameVersion()): boolean {
+  const clean = version.trim().replace(/^v/i, '').toLowerCase();
+  return clean === UNTAGGED_DEV_GAME_VERSION || clean === '0.0.0';
+}
 
+function readRuntimeEnvGameVersion(): {
+  gameVersion: string;
+  buildChannel: BuildChannel;
+  isReleaseBuild: boolean;
+  gitTag: string | null;
+  source: string;
+} | null {
+  // 1. Node/CLI/SSR explicit GAME_VERSION override (useful in tests and server processes)
   try {
-    const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env;
-    const rawEnv = typeof viteEnv?.VITE_APP_VERSION === 'string' ? viteEnv.VITE_APP_VERSION.trim().replace(/^v/i, '') : '';
-    if (isValidVersionCore(rawEnv)) {
-      return rawEnv;
+    const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+    const procEnv = proc && typeof proc.env === 'object' ? proc.env : undefined;
+    const rawGameVer = procEnv?.GAME_VERSION;
+    const normGameVer = normalizeReleaseTag(rawGameVer);
+    if (normGameVer) {
+      const isDev = isDevelopmentBuildVersion(normGameVer);
+      return {
+        gameVersion: normGameVer,
+        buildChannel: isDev ? 'development' : 'release',
+        isReleaseBuild: !isDev,
+        gitTag:
+          procEnv?.GITHUB_REF_TYPE === 'tag' && procEnv?.GITHUB_REF_NAME
+            ? procEnv.GITHUB_REF_NAME.trim()
+            : isDev
+              ? null
+              : `v${normGameVer}`,
+        source: 'env:GAME_VERSION',
+      };
     }
   } catch {
-    // Ignore non-ESM environments without import.meta.env
+    // Ignore restricted runtimes without process.env
   }
 
-  return MINIMUM_SUPPORTED_GAME_VERSION;
+  // 2. Vite build-time injected metadata (import.meta.env.VITE_GAME_VERSION / VITE_APP_VERSION)
+  try {
+    const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env;
+    const rawViteVer = viteEnv?.VITE_GAME_VERSION || viteEnv?.VITE_APP_VERSION;
+    const normViteVer = normalizeReleaseTag(rawViteVer);
+    if (normViteVer) {
+      const explicitChannel = viteEnv?.VITE_BUILD_CHANNEL;
+      const isDev =
+        explicitChannel === 'development' || isDevelopmentBuildVersion(normViteVer);
+      const isRelease =
+        viteEnv?.VITE_IS_RELEASE_BUILD === 'true'
+          ? true
+          : viteEnv?.VITE_IS_RELEASE_BUILD === 'false'
+            ? false
+            : !isDev;
+      return {
+        gameVersion: normViteVer,
+        buildChannel: isRelease ? 'release' : 'development',
+        isReleaseBuild: isRelease,
+        gitTag: viteEnv?.VITE_GIT_TAG?.trim() || (isRelease ? `v${normViteVer}` : null),
+        source: 'vite:env',
+      };
+    }
+  } catch {
+    // Ignore environments without import.meta.env
+  }
+
+  // 3. Generated build metadata (created from Git tag / GAME_VERSION by scripts/generate-build-version.mjs)
+  if (isValidVersionCore(GENERATED_GAME_VERSION)) {
+    const normalized = normalizeReleaseTag(GENERATED_GAME_VERSION)!;
+    const isRelease =
+      typeof GENERATED_IS_RELEASE_BUILD === 'boolean'
+        ? GENERATED_IS_RELEASE_BUILD
+        : !isDevelopmentBuildVersion(normalized);
+    return {
+      gameVersion: normalized,
+      buildChannel:
+        GENERATED_BUILD_CHANNEL === 'release' || GENERATED_BUILD_CHANNEL === 'development'
+          ? GENERATED_BUILD_CHANNEL
+          : isRelease
+            ? 'release'
+            : 'development',
+      isReleaseBuild: isRelease,
+      gitTag: GENERATED_GIT_TAG ?? null,
+      source: GENERATED_VERSION_SOURCE || 'generated-build-version',
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Resolves the authoritative runtime game version.
+ * Never returns a hardcoded release version such as "1.1.26".
+ */
+export function resolveAuthoritativeGameVersion(): string {
+  const resolved = readRuntimeEnvGameVersion();
+  if (resolved) {
+    return resolved.gameVersion;
+  }
+  return UNTAGGED_DEV_GAME_VERSION;
+}
+
+export function getBuildVersionInfo(): BuildVersionInfo {
+  const resolved = readRuntimeEnvGameVersion();
+  if (resolved) {
+    return {
+      gameVersion: resolved.gameVersion,
+      minimumSupportedGameVersion: MINIMUM_SUPPORTED_GAME_VERSION,
+      buildChannel: resolved.buildChannel,
+      isReleaseBuild: resolved.isReleaseBuild,
+      gitTag: resolved.gitTag,
+      source: resolved.source,
+    };
+  }
+  return {
+    gameVersion: UNTAGGED_DEV_GAME_VERSION,
+    minimumSupportedGameVersion: MINIMUM_SUPPORTED_GAME_VERSION,
+    buildChannel: 'development',
+    isReleaseBuild: false,
+    gitTag: null,
+    source: 'untagged-dev',
+  };
+}
+
+export function isReleaseBuildVersion(): boolean {
+  return getBuildVersionInfo().isReleaseBuild;
 }
 
 export const CURRENT_GAME_VERSION = resolveAuthoritativeGameVersion();

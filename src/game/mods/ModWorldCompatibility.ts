@@ -2,10 +2,10 @@ import { parseNamespacedId } from './ModNamespaceRegistry';
 import { isModCompatible, satisfiesSemverRange } from './modSemver';
 import type { SaveGameData } from '../save/saveTypes';
 import {
-  CURRENT_GAME_VERSION,
   MOD_API_VERSION,
   MOD_CONTENT_SCHEMA_VERSION,
   SUPPORTED_MOD_SCHEMA_VERSIONS,
+  getCurrentGameVersion,
   type ModCompatibilityEvaluation,
   type ModCompatibilityIssue,
   type ModDependency,
@@ -92,7 +92,7 @@ function buildDiscoveredModLookup(snapshot: ModsSnapshot): Map<string, ModRecord
  */
 export function captureWorldModMetadata(
   snapshot: ModsSnapshot,
-  gameVersionOrOptions: string | CaptureWorldModMetadataOptions = CURRENT_GAME_VERSION,
+  gameVersionOrOptions: string | CaptureWorldModMetadataOptions = getCurrentGameVersion(),
 ): WorldModMetadataSnapshot {
   const modApiVersion = snapshot.modApiVersion ?? MOD_API_VERSION;
   const schemaVersion = snapshot.schemaVersion ?? MOD_CONTENT_SCHEMA_VERSION;
@@ -146,7 +146,7 @@ export function captureWorldModMetadata(
   }
 
   const options = gameVersionOrOptions;
-  const gameVersion = options.gameVersion ?? CURRENT_GAME_VERSION;
+  const gameVersion = options.gameVersion ?? getCurrentGameVersion();
   const selectionMode: 'vanilla' | 'custom' =
     options.selectionMode === 'vanilla' ? 'vanilla' : 'custom';
   const configuredEntries = [...(options.configuredEntries ?? [])].sort(
@@ -621,7 +621,7 @@ export function evaluateMultiplayerModCompatibility(
   const remoteMods = remoteMeta?.mods ?? [];
   const remoteAllowedClientIds = new Set<string>();
   const effectiveGameVersion =
-    remoteMeta?.savedAtGameVersion || localSnapshot.gameVersion || CURRENT_GAME_VERSION;
+    remoteMeta?.savedAtGameVersion || localSnapshot.gameVersion || getCurrentGameVersion();
 
   if (remoteMeta) {
     if (remoteMeta.modApiVersion > MOD_API_VERSION) {

@@ -1,4 +1,7 @@
-import { CURRENT_GAME_VERSION } from '../../../shared/gameVersion';
+import {
+  getCurrentGameVersion,
+  isDevelopmentBuildVersion,
+} from '../../../shared/gameVersion';
 import {
   resolveMultiplayerServerUrl,
   resolvePublicAppUrl,
@@ -42,17 +45,15 @@ export const OFFICIAL_RELEASES_URL =
   'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/latest';
 
 /**
- * Returns the installed app version injected from package.json via Vite.
+ * Returns the installed app version injected from the build tag / Vite environment.
  */
 export function getInstalledAppVersion(): string {
-  const raw =
+  const viteEnv =
     typeof import.meta !== 'undefined'
-      ? String(
-          (import.meta as unknown as { env?: Record<string, string | undefined> }).env
-            ?.VITE_APP_VERSION ?? '',
-        ).trim()
-      : '';
-  return raw || CURRENT_GAME_VERSION;
+      ? (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+      : undefined;
+  const raw = String(viteEnv?.VITE_GAME_VERSION || viteEnv?.VITE_APP_VERSION || '').trim();
+  return raw || getCurrentGameVersion();
 }
 
 /**
@@ -350,9 +351,11 @@ export async function checkForAppUpdate(options?: {
     return { status: 'offline', hasUpdate: false, updateInfo: null };
   }
 
-  const installedVersion = normalizeSemver(
-    options?.installedVersion ?? getInstalledAppVersion(),
-  ) ?? CURRENT_GAME_VERSION;
+  const activeVersion = options?.installedVersion ?? getInstalledAppVersion();
+  if (!options?.installedVersion && isDevelopmentBuildVersion(activeVersion)) {
+    return { status: 'up_to_date', hasUpdate: false, updateInfo: null };
+  }
+  const installedVersion = normalizeSemver(activeVersion) ?? getCurrentGameVersion();
   const suppressedVersion =
     options?.suppressedVersion !== undefined
       ? options.suppressedVersion

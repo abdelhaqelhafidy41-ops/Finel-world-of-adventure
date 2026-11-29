@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js 22 LTS
         uses: actions/setup-node@v4
@@ -66,8 +68,20 @@ jobs:
           node -e "require.resolve('lightningcss-win32-x64-msvc')"
           node -e "require.resolve('@tailwindcss/oxide-win32-x64-msvc')"
 
+      - name: Resolve build version
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            RELEASE_BUILD=true node scripts/generate-build-version.mjs --release --github-output
+          else
+            node scripts/generate-build-version.mjs --github-output
+          fi
+
       - name: Build web game
         env:
+          GAME_VERSION: ${{ steps.version.outputs.game_version }}
+          RELEASE_BUILD: ${{ steps.version.outputs.is_release_build }}
           VITE_APP_ENV: ${{ vars.VITE_APP_ENV || 'production' }}
           VITE_MULTIPLAYER_URL: ${{ vars.VITE_MULTIPLAYER_URL || 'https://finel-world-of-adventure.abdelhaq-elhafidy-41.workers.dev' }}
           VITE_PUBLIC_APP_URL: ${{ vars.VITE_PUBLIC_APP_URL || vars.PUBLIC_APP_URL || 'https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/' }}
@@ -75,7 +89,11 @@ jobs:
         run: npm run build
 
       - name: Build Windows Electron installer and portable EXE
-        run: npx electron-builder --win --config electron-builder.yml --publish never
+        shell: bash
+        env:
+          GAME_VERSION: ${{ steps.version.outputs.game_version }}
+          RELEASE_BUILD: ${{ steps.version.outputs.is_release_build }}
+        run: npx electron-builder --win --config electron-builder.yml --publish never -c.extraMetadata.version="${{ steps.version.outputs.game_version }}"
 
       - name: Verify generated Windows build outputs
         shell: bash

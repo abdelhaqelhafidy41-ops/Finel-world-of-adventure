@@ -8,9 +8,9 @@ import {
   type RuntimePlatform,
 } from '../../utils/platformExit';
 import {
-  CURRENT_GAME_VERSION,
   MOD_PACKAGE_EXTENSION,
   STANDARD_MOD_FOLDERS,
+  getCurrentGameVersion,
   type ModInstallProgress,
   type ModRecord,
   type ModStateConfig,
@@ -791,7 +791,7 @@ export class ModStorageAdapter {
     }
 
     const validation = await validateWoamodArchiveBytes(bytes, safeName, {
-      gameVersion: options.gameVersion ?? CURRENT_GAME_VERSION,
+      gameVersion: options.gameVersion ?? getCurrentGameVersion(),
       existingMods: options.existingMods ?? [],
       ...(options.availableCapabilities
         ? { availableCapabilities: options.availableCapabilities }
