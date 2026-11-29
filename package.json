@@ -9,6 +9,7 @@
   "scripts": {
     "version:generate": "node scripts/generate-build-version.mjs",
     "version:check-release": "node scripts/generate-build-version.mjs --release --check",
+    "version:verify-dist": "node scripts/generate-build-version.mjs --verify-dist",
     "predev": "node scripts/generate-build-version.mjs",
     "dev": "tsx server.ts",
     "start": "node server.ts",

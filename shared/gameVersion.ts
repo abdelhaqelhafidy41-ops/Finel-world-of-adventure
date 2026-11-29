@@ -64,11 +64,15 @@ function readRuntimeEnvGameVersion(): {
   gitTag: string | null;
   source: string;
 } | null {
-  // 1. Node/CLI/SSR explicit GAME_VERSION override (useful in tests and server processes)
+  // 1. Node/CLI/SSR explicit release tag / GAME_VERSION / local WOA_GAME_VERSION override
   try {
     const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
     const procEnv = proc && typeof proc.env === 'object' ? proc.env : undefined;
-    const rawGameVer = procEnv?.GAME_VERSION;
+    const isTagRef = procEnv?.GITHUB_REF_TYPE === 'tag' && Boolean(procEnv?.GITHUB_REF_NAME?.trim());
+    const normTagVer = isTagRef ? normalizeReleaseTag(procEnv?.GITHUB_REF_NAME) : null;
+    const isReleaseMode = isTagRef || procEnv?.RELEASE_BUILD === 'true';
+
+    const rawGameVer = normTagVer || procEnv?.GAME_VERSION;
     const normGameVer = normalizeReleaseTag(rawGameVer);
     if (normGameVer) {
       const isDev = isDevelopmentBuildVersion(normGameVer);
@@ -76,14 +80,26 @@ function readRuntimeEnvGameVersion(): {
         gameVersion: normGameVer,
         buildChannel: isDev ? 'development' : 'release',
         isReleaseBuild: !isDev,
-        gitTag:
-          procEnv?.GITHUB_REF_TYPE === 'tag' && procEnv?.GITHUB_REF_NAME
-            ? procEnv.GITHUB_REF_NAME.trim()
-            : isDev
-              ? null
-              : `v${normGameVer}`,
-        source: 'env:GAME_VERSION',
+        gitTag: isTagRef && procEnv?.GITHUB_REF_NAME
+          ? procEnv.GITHUB_REF_NAME.trim()
+          : isDev
+            ? null
+            : `v${normGameVer}`,
+        source: normTagVer ? 'github-tag' : 'env:GAME_VERSION',
       };
+    }
+
+    if (!isReleaseMode && procEnv?.WOA_GAME_VERSION) {
+      const normWoaVer = normalizeReleaseTag(procEnv.WOA_GAME_VERSION);
+      if (normWoaVer) {
+        return {
+          gameVersion: normWoaVer,
+          buildChannel: 'development',
+          isReleaseBuild: false,
+          gitTag: null,
+          source: 'env:WOA_GAME_VERSION',
+        };
+      }
     }
   } catch {
     // Ignore restricted runtimes without process.env

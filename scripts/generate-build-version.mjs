@@ -55,6 +55,20 @@ function runGit(rootDir, args) {
   }
 }
 
+export const DEFAULT_UPDATE_URL =
+  'https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/';
+export const DEFAULT_PLATFORM_URLS = Object.freeze({
+  web: DEFAULT_UPDATE_URL,
+  android:
+    'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/latest',
+  windows:
+    'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/latest',
+});
+export const DEFAULT_RELEASE_NOTES = Object.freeze({
+  ar: 'قم بتحديث اللعبة للاستمتاع بالمزايا الجديدة وإصلاح الأخطاء وتحسين تجربة اللعب.',
+  en: 'Update the game to enjoy the new features, bug fixes, and an improved gameplay experience.',
+});
+
 export function resolveBuildVersion(options = {}) {
   const rootDir = options.rootDir ?? DEFAULT_ROOT_DIR;
   const env = options.env ?? process.env;
@@ -133,6 +147,19 @@ export function resolveBuildVersion(options = {}) {
     );
   }
 
+  const rawWoaDevVersion =
+    !isReleaseRequested && typeof env.WOA_GAME_VERSION === 'string'
+      ? env.WOA_GAME_VERSION.trim()
+      : '';
+  const normalizedWoaDevVersion = rawWoaDevVersion
+    ? normalizeReleaseTag(rawWoaDevVersion)
+    : null;
+  if (rawWoaDevVersion && !normalizedWoaDevVersion) {
+    throw new Error(
+      `[build-version] Invalid WOA_GAME_VERSION "${rawWoaDevVersion}". Expected semantic version such as 1.1.28.`,
+    );
+  }
+
   const explicitVersion =
     normalizedRefTag ||
     normalizedEnvGameVersion ||
@@ -180,6 +207,19 @@ export function resolveBuildVersion(options = {}) {
     );
   }
 
+  if (normalizedWoaDevVersion) {
+    return {
+      gameVersion: normalizedWoaDevVersion,
+      minimumSupportedGameVersion: MINIMUM_SUPPORTED_GAME_VERSION,
+      modApiVersion: MOD_API_VERSION,
+      supportedSchemaVersions: [...SUPPORTED_MOD_SCHEMA_VERSIONS],
+      buildChannel: 'development',
+      isReleaseBuild: false,
+      gitTag: null,
+      source: 'env:WOA_GAME_VERSION',
+    };
+  }
+
   // Local / untagged development build: check nearest ancestor Git tag first, otherwise 0.0.0-dev.
   const ancestorGitTagRaw = disableGitLookup
     ? ''
@@ -214,6 +254,176 @@ export function resolveBuildVersion(options = {}) {
   };
 }
 
+/**
+ * Builds the single canonical `version.json` metadata object directly from
+ * a resolved build version (never constructed independently in multiple places).
+ */
+export function createCanonicalVersionMetadata(versionInfoOrOptions = {}) {
+  const isResolvedBuildInfo =
+    versionInfoOrOptions &&
+    typeof versionInfoOrOptions === 'object' &&
+    typeof versionInfoOrOptions.gameVersion === 'string' &&
+    typeof versionInfoOrOptions.buildChannel === 'string';
+
+  const versionInfo = isResolvedBuildInfo
+    ? versionInfoOrOptions
+    : resolveBuildVersion(versionInfoOrOptions);
+
+  return {
+    latestVersion: versionInfo.gameVersion,
+    gameVersion: versionInfo.gameVersion,
+    minimumSupportedGameVersion: versionInfo.minimumSupportedGameVersion,
+    modApiVersion: versionInfo.modApiVersion,
+    supportedSchemaVersions: [...versionInfo.supportedSchemaVersions],
+    buildChannel: versionInfo.buildChannel,
+    isReleaseBuild: versionInfo.isReleaseBuild,
+    gitTag: versionInfo.gitTag,
+    updateUrl: DEFAULT_UPDATE_URL,
+    platformUrls: {
+      web: DEFAULT_PLATFORM_URLS.web,
+      android: DEFAULT_PLATFORM_URLS.android,
+      windows: DEFAULT_PLATFORM_URLS.windows,
+    },
+    releaseNotes: {
+      ar: DEFAULT_RELEASE_NOTES.ar,
+      en: DEFAULT_RELEASE_NOTES.en,
+    },
+  };
+}
+
+/**
+ * Recursive, key-order-independent JSON comparison.
+ * Ignores object property ordering, indentation, whitespace, and newlines,
+ * while strictly validating every field name and value.
+ */
+export function findJsonDifferences(actual, expected, pathPrefix = '$') {
+  if (Object.is(actual, expected)) {
+    return [];
+  }
+  if (actual === null || expected === null || typeof actual !== typeof expected) {
+    return [`${pathPrefix}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`];
+  }
+  if (typeof actual !== 'object') {
+    return [`${pathPrefix}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`];
+  }
+
+  const actualIsArray = Array.isArray(actual);
+  const expectedIsArray = Array.isArray(expected);
+  if (actualIsArray !== expectedIsArray) {
+    return [`${pathPrefix}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`];
+  }
+
+  if (actualIsArray && expectedIsArray) {
+    const diffs = [];
+    if (actual.length !== expected.length) {
+      diffs.push(`${pathPrefix}: expected array length ${expected.length}, got ${actual.length}`);
+    }
+    const maxLen = Math.max(actual.length, expected.length);
+    for (let i = 0; i < maxLen; i += 1) {
+      if (i >= actual.length) {
+        diffs.push(`${pathPrefix}[${i}]: missing element ${JSON.stringify(expected[i])}`);
+      } else if (i >= expected.length) {
+        diffs.push(`${pathPrefix}[${i}]: unexpected element ${JSON.stringify(actual[i])}`);
+      } else {
+        diffs.push(...findJsonDifferences(actual[i], expected[i], `${pathPrefix}[${i}]`));
+      }
+    }
+    return diffs;
+  }
+
+  const actualKeys = Object.keys(actual).sort();
+  const expectedKeys = Object.keys(expected).sort();
+  const keySet = new Set([...actualKeys, ...expectedKeys]);
+  const diffs = [];
+  for (const key of Array.from(keySet).sort()) {
+    const hasActual = Object.prototype.hasOwnProperty.call(actual, key);
+    const hasExpected = Object.prototype.hasOwnProperty.call(expected, key);
+    if (!hasExpected) {
+      diffs.push(`${pathPrefix}.${key}: unexpected property (${JSON.stringify(actual[key])})`);
+    } else if (!hasActual) {
+      diffs.push(`${pathPrefix}.${key}: missing property (expected ${JSON.stringify(expected[key])})`);
+    } else {
+      diffs.push(...findJsonDifferences(actual[key], expected[key], `${pathPrefix}.${key}`));
+    }
+  }
+  return diffs;
+}
+
+export function areJsonValuesDeepEqual(actual, expected) {
+  return findJsonDifferences(actual, expected).length === 0;
+}
+
+export function writeDistVersionFiles(versionInfo, distDir = path.join(DEFAULT_ROOT_DIR, 'dist')) {
+  const versionJsonPath = path.join(distDir, 'version.json');
+  const buildVersionJsonPath = path.join(distDir, 'build-version.json');
+  const canonicalVersionMeta = createCanonicalVersionMetadata(versionInfo);
+
+  writeFileIfChanged(versionJsonPath, `${JSON.stringify(canonicalVersionMeta, null, 2)}\n`);
+  writeFileIfChanged(buildVersionJsonPath, `${JSON.stringify(versionInfo, null, 2)}\n`);
+
+  return { versionJsonPath, buildVersionJsonPath, canonicalVersionMeta };
+}
+
+export function verifyDistVersionArtifacts(options = {}) {
+  const rootDir = options.rootDir ?? DEFAULT_ROOT_DIR;
+  const distDir = options.distDir ?? path.join(rootDir, 'dist');
+  const expectedBuildMeta = options.versionInfo ?? resolveBuildVersion({
+    rootDir,
+    release: options.release,
+    env: options.env,
+    disableGitLookup: options.disableGitLookup,
+  });
+  const expectedVersionMeta = createCanonicalVersionMetadata(expectedBuildMeta);
+
+  const buildVersionPath = path.join(distDir, 'build-version.json');
+  const versionPath = path.join(distDir, 'version.json');
+
+  if (!fs.existsSync(buildVersionPath)) {
+    throw new Error(`Missing build metadata artifact: ${buildVersionPath}`);
+  }
+  if (!fs.existsSync(versionPath)) {
+    throw new Error(`Missing version metadata artifact: ${versionPath}`);
+  }
+
+  let actualBuildMeta;
+  let actualVersionMeta;
+  try {
+    actualBuildMeta = JSON.parse(fs.readFileSync(buildVersionPath, 'utf8'));
+  } catch (err) {
+    throw new Error(
+      `Invalid JSON in dist/build-version.json: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  try {
+    actualVersionMeta = JSON.parse(fs.readFileSync(versionPath, 'utf8'));
+  } catch (err) {
+    throw new Error(
+      `Invalid JSON in dist/version.json: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  const buildDiffs = findJsonDifferences(actualBuildMeta, expectedBuildMeta);
+  if (buildDiffs.length > 0) {
+    throw new Error(
+      `dist/build-version.json mismatch (${buildDiffs.join('; ')}): ${JSON.stringify(actualBuildMeta)}`,
+    );
+  }
+
+  const versionDiffs = findJsonDifferences(actualVersionMeta, expectedVersionMeta);
+  if (versionDiffs.length > 0) {
+    throw new Error(
+      `dist/version.json mismatch (${versionDiffs.join('; ')}): ${JSON.stringify(actualVersionMeta)}`,
+    );
+  }
+
+  return {
+    expectedBuildMeta,
+    expectedVersionMeta,
+    actualBuildMeta,
+    actualVersionMeta,
+  };
+}
+
 function writeFileIfChanged(filePath, nextContent) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const prevContent = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : null;
@@ -244,11 +454,23 @@ export function writeGeneratedBuildFiles(versionInfo, rootDir = DEFAULT_ROOT_DIR
 }
 
 function runCli() {
-  const args = new Set(process.argv.slice(2));
+  const rawArgs = process.argv.slice(2);
+  const args = new Set(rawArgs);
   const release = args.has('--release');
   const checkOnly = args.has('--check');
+  const verifyDist = args.has('--verify-dist');
   const printVersion = args.has('--print-version');
   const printGithubOutput = args.has('--github-output');
+  const distDirArg = rawArgs.find((a) => a.startsWith('--dist-dir='));
+  const distDir = distDirArg
+    ? path.resolve(process.cwd(), distDirArg.slice('--dist-dir='.length))
+    : undefined;
+
+  if (verifyDist) {
+    const result = verifyDistVersionArtifacts({ release, distDir });
+    process.stdout.write(`${JSON.stringify(result.actualVersionMeta)}\n`);
+    return;
+  }
 
   const info = resolveBuildVersion({ release });
   if (!checkOnly) {

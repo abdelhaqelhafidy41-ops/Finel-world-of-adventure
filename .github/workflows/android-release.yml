@@ -111,6 +111,12 @@ jobs:
           PUBLIC_APP_URL: ${{ vars.PUBLIC_APP_URL || vars.VITE_PUBLIC_APP_URL || 'https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/' }}
         run: npm run build
 
+      - name: Verify embedded release build version metadata
+        env:
+          GAME_VERSION: ${{ steps.version.outputs.version_name }}
+          RELEASE_BUILD: "true"
+        run: node scripts/generate-build-version.mjs --release --verify-dist
+
       - name: Sync Capacitor Android project
         env:
           GAME_VERSION: ${{ steps.version.outputs.version_name }}

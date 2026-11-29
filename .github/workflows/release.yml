@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*.*.*"
+      - "[0-9]*.[0-9]*.[0-9]*"
 
 permissions:
   contents: write
@@ -19,8 +20,8 @@ jobs:
         shell: bash
         run: |
           TAG="${GITHUB_REF_NAME}"
-          if ! [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Tag '$TAG' must match semantic version format such as v1.1.27 or v1.2.0."
+          if ! [[ "$TAG" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$TAG' must match semantic version format such as v1.1.28, v1.2.0, or 2.0.0."
             exit 1
           fi
           GAME_VERSION="${TAG#v}"
@@ -78,21 +79,9 @@ jobs:
 
       - name: Verify embedded release build version in web artifacts
         env:
-          EXPECTED_GAME_VERSION: ${{ steps.version.outputs.game_version }}
-        run: |
-          node -e "
-            const fs = require('node:fs');
-            const expected = process.env.EXPECTED_GAME_VERSION;
-            const buildMeta = JSON.parse(fs.readFileSync('dist/build-version.json', 'utf8'));
-            const versionMeta = JSON.parse(fs.readFileSync('dist/version.json', 'utf8'));
-            if (buildMeta.gameVersion !== expected || buildMeta.isReleaseBuild !== true) {
-              throw new Error('dist/build-version.json mismatch: ' + JSON.stringify(buildMeta));
-            }
-            if (versionMeta.version !== expected || versionMeta.isReleaseBuild !== true) {
-              throw new Error('dist/version.json mismatch: ' + JSON.stringify(versionMeta));
-            }
-            console.log('Verified web release version:', expected);
-          "
+          GAME_VERSION: ${{ steps.version.outputs.game_version }}
+          RELEASE_BUILD: "true"
+        run: node scripts/generate-build-version.mjs --release --verify-dist
 
       - name: Upload web dist artifact
         uses: actions/upload-artifact@v4

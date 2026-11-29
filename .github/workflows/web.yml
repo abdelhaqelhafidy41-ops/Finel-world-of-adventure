@@ -73,6 +73,12 @@ jobs:
           PUBLIC_APP_URL: ${{ vars.PUBLIC_APP_URL || vars.VITE_PUBLIC_APP_URL || 'https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/' }}
         run: npm run build
 
+      - name: Verify embedded build version metadata
+        env:
+          GAME_VERSION: ${{ steps.version.outputs.game_version }}
+          RELEASE_BUILD: ${{ steps.version.outputs.is_release_build }}
+        run: node scripts/generate-build-version.mjs --verify-dist
+
       - name: Upload built web dist artifact
         uses: actions/upload-artifact@v4
         with:

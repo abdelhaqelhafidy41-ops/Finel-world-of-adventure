@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import path from 'node:path';
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import {
+  createCanonicalVersionMetadata,
   resolveBuildVersion,
   writeGeneratedBuildFiles,
 } from './scripts/generate-build-version.mjs';
@@ -12,28 +13,7 @@ function emitBuildVersionAssetsPlugin(versionInfo: ReturnType<typeof resolveBuil
     name: 'woa-emit-build-version-assets',
     apply: 'build',
     generateBundle() {
-      const versionPayload = {
-        latestVersion: versionInfo.gameVersion,
-        gameVersion: versionInfo.gameVersion,
-        minimumSupportedGameVersion: versionInfo.minimumSupportedGameVersion,
-        modApiVersion: versionInfo.modApiVersion,
-        supportedSchemaVersions: versionInfo.supportedSchemaVersions,
-        buildChannel: versionInfo.buildChannel,
-        isReleaseBuild: versionInfo.isReleaseBuild,
-        gitTag: versionInfo.gitTag,
-        updateUrl: 'https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/',
-        platformUrls: {
-          web: 'https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/',
-          android:
-            'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/latest',
-          windows:
-            'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/latest',
-        },
-        releaseNotes: {
-          ar: 'قم بتحديث اللعبة للاستمتاع بالمزايا الجديدة وإصلاح الأخطاء وتحسين تجربة اللعب.',
-          en: 'Update the game to enjoy the new features, bug fixes, and an improved gameplay experience.',
-        },
-      };
+      const versionPayload = createCanonicalVersionMetadata(versionInfo);
 
       this.emitFile({
         type: 'asset',

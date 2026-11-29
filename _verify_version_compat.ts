@@ -73,7 +73,14 @@ import {
   isDevelopmentBuildVersion,
   normalizeReleaseTag,
 } from './shared/gameVersion';
-import { resolveBuildVersion } from './scripts/generate-build-version.mjs';
+import {
+  areJsonValuesDeepEqual,
+  createCanonicalVersionMetadata,
+  findJsonDifferences,
+  resolveBuildVersion,
+  verifyDistVersionArtifacts,
+  writeDistVersionFiles,
+} from './scripts/generate-build-version.mjs';
 import {
   MOD_API_VERSION,
   SUPPORTED_MOD_SCHEMA_VERSIONS,
@@ -444,6 +451,173 @@ async function run(): Promise<void> {
     );
   } finally {
     fs.rmSync(tmpGitRoot, { recursive: true, force: true });
+  }
+
+  // 1d. Regression test for dist/version.json canonical generation, deep equality, and mutation detection
+  const tmpDistRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'woa-dist-ver-'));
+  try {
+    // Reproduce v1.1.28 GitHub release tag end-to-end
+    const releaseEnv1128 = { GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'v1.1.28' };
+    const resolved1128 = resolveBuildVersion({
+      rootDir: tmpDistRoot,
+      release: true,
+      disableGitLookup: true,
+      env: releaseEnv1128,
+    });
+    const canonical1128 = createCanonicalVersionMetadata(resolved1128);
+    assert.equal(canonical1128.gameVersion, '1.1.28');
+    assert.equal(canonical1128.latestVersion, '1.1.28');
+    assert.equal(canonical1128.minimumSupportedGameVersion, '1.1.24');
+    assert.equal(canonical1128.modApiVersion, 1);
+    assert.deepEqual(canonical1128.supportedSchemaVersions, [1, 2]);
+    assert.equal(canonical1128.buildChannel, 'release');
+    assert.equal(canonical1128.isReleaseBuild, true);
+    assert.equal(canonical1128.gitTag, 'v1.1.28');
+
+    const tmpDistDir = path.join(tmpDistRoot, 'dist');
+    const { versionJsonPath } = writeDistVersionFiles(resolved1128, tmpDistDir);
+    const parsedBack = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8'));
+    assert.equal(areJsonValuesDeepEqual(parsedBack, canonical1128), true);
+    assert.deepEqual(findJsonDifferences(parsedBack, canonical1128), []);
+
+    const verified1128 = verifyDistVersionArtifacts({
+      rootDir: tmpDistRoot,
+      distDir: tmpDistDir,
+      release: true,
+      disableGitLookup: true,
+      env: releaseEnv1128,
+    });
+    assert.equal(verified1128.actualVersionMeta.gameVersion, '1.1.28');
+    assert.equal(verified1128.actualVersionMeta.latestVersion, '1.1.28');
+
+    // Reorder keys & change formatting -> deep JSON verification must still pass
+    const reorderedVersionJson = JSON.stringify({
+      releaseNotes: { en: canonical1128.releaseNotes.en, ar: canonical1128.releaseNotes.ar },
+      platformUrls: {
+        windows: canonical1128.platformUrls.windows,
+        android: canonical1128.platformUrls.android,
+        web: canonical1128.platformUrls.web,
+      },
+      updateUrl: canonical1128.updateUrl,
+      gitTag: canonical1128.gitTag,
+      isReleaseBuild: canonical1128.isReleaseBuild,
+      buildChannel: canonical1128.buildChannel,
+      supportedSchemaVersions: [...canonical1128.supportedSchemaVersions],
+      modApiVersion: canonical1128.modApiVersion,
+      minimumSupportedGameVersion: canonical1128.minimumSupportedGameVersion,
+      gameVersion: canonical1128.gameVersion,
+      latestVersion: canonical1128.latestVersion,
+    });
+    fs.writeFileSync(versionJsonPath, reorderedVersionJson, 'utf8');
+    verifyDistVersionArtifacts({
+      rootDir: tmpDistRoot,
+      distDir: tmpDistDir,
+      release: true,
+      disableGitLookup: true,
+      env: releaseEnv1128,
+    });
+
+    // Deliberate field mutations MUST fail verification (proving validation is active)
+    const mutations: Array<[string, (obj: Record<string, unknown>) => void]> = [
+      ['gameVersion', (o) => { o.gameVersion = '1.1.27'; }],
+      ['latestVersion', (o) => { o.latestVersion = '1.1.27'; }],
+      ['minimumSupportedGameVersion', (o) => { o.minimumSupportedGameVersion = '1.1.25'; }],
+      ['modApiVersion', (o) => { o.modApiVersion = 99; }],
+      ['supportedSchemaVersions', (o) => { o.supportedSchemaVersions = [1]; }],
+      ['buildChannel', (o) => { o.buildChannel = 'development'; }],
+      ['isReleaseBuild', (o) => { o.isReleaseBuild = false; }],
+      ['gitTag', (o) => { o.gitTag = 'v1.1.27'; }],
+      ['updateUrl', (o) => { o.updateUrl = 'https://invalid.example.com/'; }],
+      ['platformUrls.windows', (o) => {
+        (o.platformUrls as Record<string, string>).windows = 'https://invalid.example.com/win';
+      }],
+      ['releaseNotes.en', (o) => {
+        (o.releaseNotes as Record<string, string>).en = 'Tampered notes';
+      }],
+    ];
+    for (const [label, mutate] of mutations) {
+      const broken = JSON.parse(JSON.stringify(canonical1128)) as Record<string, unknown>;
+      mutate(broken);
+      fs.writeFileSync(versionJsonPath, JSON.stringify(broken, null, 2), 'utf8');
+      assert.throws(
+        () =>
+          verifyDistVersionArtifacts({
+            rootDir: tmpDistRoot,
+            distDir: tmpDistDir,
+            release: true,
+            disableGitLookup: true,
+            env: releaseEnv1128,
+          }),
+        /dist\/version\.json mismatch/i,
+        `Mutation of "${label}" must fail dist/version.json verification`,
+      );
+    }
+
+    // WOA_GAME_VERSION local dev default vs GitHub release precedence
+    const localWoaDev = resolveBuildVersion({
+      rootDir: tmpDistRoot,
+      disableGitLookup: true,
+      env: { WOA_GAME_VERSION: '1.1.28' },
+    });
+    assert.equal(localWoaDev.gameVersion, '1.1.28');
+    assert.equal(localWoaDev.buildChannel, 'development');
+    assert.equal(localWoaDev.isReleaseBuild, false);
+    assert.equal(localWoaDev.source, 'env:WOA_GAME_VERSION');
+
+    const releaseOverridesLocalWoa = resolveBuildVersion({
+      rootDir: tmpDistRoot,
+      release: true,
+      disableGitLookup: true,
+      env: {
+        WOA_GAME_VERSION: '1.1.28',
+        GITHUB_REF_TYPE: 'tag',
+        GITHUB_REF_NAME: 'v1.1.29',
+      },
+    });
+    assert.equal(releaseOverridesLocalWoa.gameVersion, '1.1.29');
+    assert.equal(releaseOverridesLocalWoa.isReleaseBuild, true);
+    assert.equal(releaseOverridesLocalWoa.gitTag, 'v1.1.29');
+
+    // Future release simulations (v1.1.29, v1.1.30, v1.2.0, 2.0.0) without code changes
+    for (const [tag, expectedVer] of [
+      ['v1.1.28', '1.1.28'],
+      ['v1.1.29', '1.1.29'],
+      ['v1.1.30', '1.1.30'],
+      ['v1.2.0', '1.2.0'],
+      ['2.0.0', '2.0.0'],
+    ] as const) {
+      const simEnv = { GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: tag };
+      const simResolved = resolveBuildVersion({
+        rootDir: tmpDistRoot,
+        release: true,
+        disableGitLookup: true,
+        env: simEnv,
+      });
+      const simDist = path.join(tmpDistRoot, `dist-${expectedVer}`);
+      writeDistVersionFiles(simResolved, simDist);
+      const simVerified = verifyDistVersionArtifacts({
+        rootDir: tmpDistRoot,
+        distDir: simDist,
+        release: true,
+        disableGitLookup: true,
+        env: simEnv,
+      });
+      assert.equal(simVerified.actualVersionMeta.gameVersion, expectedVer);
+      assert.equal(simVerified.actualVersionMeta.latestVersion, expectedVer);
+      assert.equal(simVerified.actualVersionMeta.gitTag, tag);
+      assert.equal(simVerified.actualVersionMeta.minimumSupportedGameVersion, '1.1.24');
+      assert.equal(simVerified.actualVersionMeta.isReleaseBuild, true);
+      assert.equal(simVerified.actualVersionMeta.buildChannel, 'release');
+    }
+
+    // 1.1.28 accepts 1.1.24..1.1.28 and rejects 1.1.29; 1.1.29 accepts 1.1.29
+    for (const oldVer of ['1.1.24', '1.1.25', '1.1.26', '1.1.27', '1.1.28']) {
+      assert.equal(isModCompatible({ supportedGameVersion: oldVer }, '1.1.28').compatible, true);
+    }
+    assert.equal(isModCompatible({ supportedGameVersion: '1.1.29' }, '1.1.28').compatible, false);
+    assert.equal(isModCompatible({ supportedGameVersion: '1.1.29' }, '1.1.29').compatible, true);
+  } finally {
+    fs.rmSync(tmpDistRoot, { recursive: true, force: true });
   }
 
   // 2. Numeric SemVer comparison & dynamic scaling across 1.1.26 -> 1.1.27 -> 1.1.28 -> 1.2.0 -> 2.0.0
