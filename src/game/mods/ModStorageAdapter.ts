@@ -374,7 +374,13 @@ async function scanWebZipPackage(
       if (STANDARD_FOLDER_SET.has(firstSeg)) {
         folderSet.add(firstSeg);
       }
-      const secondSeg = rawFirst === 'assets' && parts[1] ? normSeg(parts[1]) : null;
+      const isContainerRoot =
+        rawFirst === 'assets' ||
+        rawFirst === 'data' ||
+        rawFirst === 'content' ||
+        rawFirst === 'definitions' ||
+        rawFirst === 'registry';
+      const secondSeg = isContainerRoot && parts[1] ? normSeg(parts[1]) : null;
       if (secondSeg && STANDARD_FOLDER_SET.has(secondSeg)) {
         folderSet.add(secondSeg);
       }
@@ -401,12 +407,12 @@ async function scanWebZipPackage(
         firstSeg !== 'models';
 
       const category =
-        secondSeg && STANDARD_FOLDER_SET.has(secondSeg)
+        secondSeg && STANDARD_FOLDER_SET.has(secondSeg) && parts.length > 2
           ? secondSeg
           : STANDARD_FOLDER_SET.has(firstSeg)
             ? firstSeg
             : isSubfolderJson
-              ? (secondSeg ?? firstSeg)
+              ? (secondSeg && parts.length > 2 ? secondSeg : firstSeg)
               : 'other';
       if (ext === '.json' && (STANDARD_FOLDER_SET.has(category) || isSubfolderJson)) {
         const extracted = await extractWebZipEntryBytes(bytes, entry);

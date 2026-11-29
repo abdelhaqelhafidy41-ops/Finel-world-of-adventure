@@ -1,17 +1,25 @@
 package com.worldofadventure.game;
 
 import android.Manifest;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
+import android.hardware.input.InputManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
@@ -25,15 +33,44 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
-public class MainActivity extends BridgeActivity {
+public class MainActivity extends BridgeActivity implements InputManager.InputDeviceListener {
 
     private LanMultiplayerServer lanServer;
     private AndroidExternalStorageManager storageManager;
+    private InputManager inputManager;
+    private final Map<Integer, NativeGamepadState> nativeGamepads = new ConcurrentHashMap<>();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private long lastControllerDispatchMs = 0L;
+    private boolean controllerPushScheduled = false;
     private final ExecutorService modInstallExecutor = Executors.newSingleThreadExecutor();
+
+    private static final class NativeGamepadState {
+        int deviceId;
+        int controllerNumber;
+        String name;
+        String descriptor;
+        int vendorId;
+        int productId;
+        boolean isExternal;
+        String transport;
+        boolean supportsVibration;
+        final float[] buttons = new float[18];
+        final float[] axes = new float[6];
+        boolean keyL2Down = false;
+        boolean keyR2Down = false;
+        boolean dpadKeyUp = false;
+        boolean dpadKeyDown = false;
+        boolean dpadKeyLeft = false;
+        boolean dpadKeyRight = false;
+    }
 
     private ActivityResultLauncher<String[]> runtimePermissionLauncher;
     private ActivityResultLauncher<Intent> allFilesSettingsLauncher;
@@ -364,6 +401,16 @@ public class MainActivity extends BridgeActivity {
             int current = getResources().getConfiguration().orientation;
             return current == Configuration.ORIENTATION_LANDSCAPE ? "landscape" : "portrait";
         }
+
+        @JavascriptInterface
+        public String getControllersSnapshotJson() {
+            return buildControllersSnapshotJson();
+        }
+
+        @JavascriptInterface
+        public void vibrateController(int deviceId, int durationMs, double strong, double weak) {
+            triggerDeviceVibration(deviceId, durationMs, strong, weak);
+        }
     }
 
     @Override
@@ -441,6 +488,7 @@ public class MainActivity extends BridgeActivity {
         configureFullscreen();
         configureWebView();
         registerBackButtonHandler();
+        initControllerTracking();
         handleJoinIntent(getIntent());
 
         if (
@@ -467,6 +515,7 @@ public class MainActivity extends BridgeActivity {
             storageManager.ensureInitialized();
             notifyWebStorageStatusChanged();
         }
+        refreshAllConnectedGamepads(true);
     }
 
     @Override
@@ -477,6 +526,12 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        if (inputManager != null) {
+            try {
+                inputManager.unregisterInputDeviceListener(this);
+            } catch (Exception ignored) {
+            }
+        }
         if (lanServer != null) {
             lanServer.stopHostJson();
         }
@@ -585,5 +640,392 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         );
+    }
+
+    private void initControllerTracking() {
+        try {
+            inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
+            if (inputManager != null) {
+                inputManager.registerInputDeviceListener(this, mainHandler);
+            }
+            refreshAllConnectedGamepads(true);
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public void onInputDeviceAdded(int deviceId) {
+        InputDevice dev = InputDevice.getDevice(deviceId);
+        if (isGamepadDevice(dev)) {
+            upsertGamepadDevice(dev);
+            pushControllersSnapshotToWeb(true);
+        }
+    }
+
+    @Override
+    public void onInputDeviceChanged(int deviceId) {
+        InputDevice dev = InputDevice.getDevice(deviceId);
+        if (isGamepadDevice(dev)) {
+            upsertGamepadDevice(dev);
+            pushControllersSnapshotToWeb(true);
+        } else if (nativeGamepads.remove(deviceId) != null) {
+            pushControllersSnapshotToWeb(true);
+        }
+    }
+
+    @Override
+    public void onInputDeviceRemoved(int deviceId) {
+        if (nativeGamepads.remove(deviceId) != null) {
+            pushControllersSnapshotToWeb(true);
+        }
+    }
+
+    private boolean isGamepadDevice(InputDevice dev) {
+        if (dev == null) return false;
+        int sources = dev.getSources();
+        boolean hasGamepadFlag =
+            (sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+            (sources & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+        if (!hasGamepadFlag) return false;
+
+        String lowerName = dev.getName() != null ? dev.getName().toLowerCase(Locale.ROOT) : "";
+        if (lowerName.contains("uinput-fpc") || lowerName.contains("fingerprint") || lowerName.contains("touchscreen")) {
+            return false;
+        }
+        boolean hasMotion =
+            dev.getMotionRange(MotionEvent.AXIS_X) != null ||
+            dev.getMotionRange(MotionEvent.AXIS_Z) != null ||
+            dev.getMotionRange(MotionEvent.AXIS_HAT_X) != null;
+        boolean[] keys = dev.hasKeys(
+            KeyEvent.KEYCODE_BUTTON_A,
+            KeyEvent.KEYCODE_BUTTON_B,
+            KeyEvent.KEYCODE_BUTTON_X,
+            KeyEvent.KEYCODE_BUTTON_Y,
+            KeyEvent.KEYCODE_BUTTON_START,
+            KeyEvent.KEYCODE_DPAD_UP
+        );
+        boolean hasAnyKey = false;
+        for (boolean k : keys) {
+            if (k) {
+                hasAnyKey = true;
+                break;
+            }
+        }
+        return hasMotion || hasAnyKey;
+    }
+
+    private boolean supportsDeviceVibration(InputDevice dev) {
+        if (dev == null) return false;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                VibratorManager vm = dev.getVibratorManager();
+                return vm != null && vm.getVibratorIds().length > 0;
+            }
+            @SuppressWarnings("deprecation")
+            Vibrator vib = dev.getVibrator();
+            return vib != null && vib.hasVibrator();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private String inferTransport(InputDevice dev) {
+        if (dev == null) return "unknown";
+        String name = dev.getName() != null ? dev.getName().toLowerCase(Locale.ROOT) : "";
+        String desc = dev.getDescriptor() != null ? dev.getDescriptor().toLowerCase(Locale.ROOT) : "";
+        if (desc.contains("usb") || name.contains("usb")) {
+            return "usb";
+        }
+        if (
+            desc.contains("bluetooth") ||
+            desc.contains("bt") ||
+            name.contains("wireless controller") ||
+            name.contains("bluetooth")
+        ) {
+            return "bluetooth";
+        }
+        return "unknown";
+    }
+
+    private NativeGamepadState upsertGamepadDevice(InputDevice dev) {
+        int id = dev.getId();
+        NativeGamepadState existing = nativeGamepads.get(id);
+        NativeGamepadState state = existing != null ? existing : new NativeGamepadState();
+        state.deviceId = id;
+        state.controllerNumber = dev.getControllerNumber();
+        state.name = dev.getName() != null ? dev.getName() : "Game Controller";
+        state.descriptor = dev.getDescriptor() != null ? dev.getDescriptor() : "";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            state.vendorId = dev.getVendorId();
+            state.productId = dev.getProductId();
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            state.isExternal = dev.isExternal();
+        } else {
+            state.isExternal = true;
+        }
+        state.transport = inferTransport(dev);
+        state.supportsVibration = supportsDeviceVibration(dev);
+        nativeGamepads.put(id, state);
+        return state;
+    }
+
+    private void refreshAllConnectedGamepads(boolean pushToWeb) {
+        int[] ids = InputDevice.getDeviceIds();
+        Map<Integer, NativeGamepadState> active = new ConcurrentHashMap<>();
+        for (int id : ids) {
+            InputDevice dev = InputDevice.getDevice(id);
+            if (isGamepadDevice(dev)) {
+                NativeGamepadState prev = nativeGamepads.get(id);
+                NativeGamepadState updated = upsertGamepadDevice(dev);
+                if (prev != null) {
+                    System.arraycopy(prev.buttons, 0, updated.buttons, 0, updated.buttons.length);
+                    System.arraycopy(prev.axes, 0, updated.axes, 0, updated.axes.length);
+                }
+                active.put(id, updated);
+            }
+        }
+        nativeGamepads.clear();
+        nativeGamepads.putAll(active);
+        if (pushToWeb) {
+            pushControllersSnapshotToWeb(true);
+        }
+    }
+
+    private void triggerDeviceVibration(int deviceId, int durationMs, double strong, double weak) {
+        try {
+            InputDevice dev = InputDevice.getDevice(deviceId);
+            if (dev == null) return;
+            long ms = Math.max(10L, Math.min(800L, durationMs));
+            int amp = Math.max(1, Math.min(255, (int) Math.round(Math.max(strong, weak * 0.8) * 255.0)));
+
+            Vibrator vibrator = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                VibratorManager vm = dev.getVibratorManager();
+                if (vm != null && vm.getVibratorIds().length > 0) {
+                    vibrator = vm.getDefaultVibrator();
+                }
+            } else {
+                @SuppressWarnings("deprecation")
+                Vibrator legacyVib = dev.getVibrator();
+                vibrator = legacyVib;
+            }
+            if (vibrator == null || !vibrator.hasVibrator()) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(ms, amp));
+            } else {
+                @SuppressWarnings("deprecation")
+                long legacyMs = ms;
+                vibrator.vibrate(legacyMs);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String buildControllersSnapshotJson() {
+        try {
+            JSONArray arr = new JSONArray();
+            for (NativeGamepadState s : nativeGamepads.values()) {
+                JSONObject obj = new JSONObject();
+                obj.put("deviceId", s.deviceId);
+                obj.put("controllerNumber", s.controllerNumber);
+                obj.put("name", s.name);
+                obj.put("descriptor", s.descriptor);
+                obj.put("vendorId", s.vendorId);
+                obj.put("productId", s.productId);
+                obj.put("isExternal", s.isExternal);
+                obj.put("transport", s.transport);
+                obj.put("supportsVibration", s.supportsVibration);
+
+                JSONArray btns = new JSONArray();
+                for (float b : s.buttons) {
+                    btns.put(Math.round(b * 1000.0) / 1000.0);
+                }
+                obj.put("buttons", btns);
+
+                JSONArray axs = new JSONArray();
+                for (float a : s.axes) {
+                    axs.put(Math.round(a * 1000.0) / 1000.0);
+                }
+                obj.put("axes", axs);
+                arr.put(obj);
+            }
+            return arr.toString();
+        } catch (Exception ignored) {
+            return "[]";
+        }
+    }
+
+    private void pushControllersSnapshotToWeb(boolean immediate) {
+        if (getBridge() == null) return;
+        long now = System.currentTimeMillis();
+        if (!immediate && now - lastControllerDispatchMs < 14L) {
+            if (!controllerPushScheduled) {
+                controllerPushScheduled = true;
+                mainHandler.postDelayed(() -> {
+                    controllerPushScheduled = false;
+                    pushControllersSnapshotToWeb(true);
+                }, 16L);
+            }
+            return;
+        }
+        lastControllerDispatchMs = now;
+        final String payload = buildControllersSnapshotJson();
+        runOnUiThread(() -> {
+            if (getBridge() != null) {
+                getBridge().eval(
+                    "window.__onAndroidControllerUpdate && window.__onAndroidControllerUpdate(" +
+                    JSONObject.quote(payload) +
+                    ");",
+                    null
+                );
+            }
+        });
+    }
+
+    private int mapKeyCodeToStandardIndex(int keyCode, int sources) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_BUTTON_A:
+                return 0;
+            case KeyEvent.KEYCODE_BUTTON_B:
+                return 1;
+            case KeyEvent.KEYCODE_BUTTON_X:
+                return 2;
+            case KeyEvent.KEYCODE_BUTTON_Y:
+                return 3;
+            case KeyEvent.KEYCODE_BUTTON_L1:
+                return 4;
+            case KeyEvent.KEYCODE_BUTTON_R1:
+                return 5;
+            case KeyEvent.KEYCODE_BUTTON_L2:
+                return 6;
+            case KeyEvent.KEYCODE_BUTTON_R2:
+                return 7;
+            case KeyEvent.KEYCODE_BUTTON_SELECT:
+                return 8;
+            case KeyEvent.KEYCODE_BUTTON_START:
+                return 9;
+            case KeyEvent.KEYCODE_BUTTON_THUMBL:
+                return 10;
+            case KeyEvent.KEYCODE_BUTTON_THUMBR:
+                return 11;
+            case KeyEvent.KEYCODE_DPAD_UP:
+                return 12;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                return 13;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+                return 14;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                return 15;
+            case KeyEvent.KEYCODE_BUTTON_MODE:
+                return 16;
+            case KeyEvent.KEYCODE_BACK:
+                return (sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ? 1 : -1;
+            default:
+                return -1;
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event != null) {
+            int sources = event.getSource();
+            boolean fromController =
+                (sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+                (sources & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+            if (fromController && event.getDeviceId() > 0) {
+                int idx = mapKeyCodeToStandardIndex(event.getKeyCode(), sources);
+                if (idx >= 0) {
+                    InputDevice dev = event.getDevice();
+                    if (isGamepadDevice(dev)) {
+                        NativeGamepadState state = upsertGamepadDevice(dev);
+                        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+                        if (event.getAction() == KeyEvent.ACTION_DOWN || event.getAction() == KeyEvent.ACTION_UP) {
+                            float val = down ? 1.0f : 0.0f;
+                            state.buttons[idx] = val;
+                            if (idx == 6) state.keyL2Down = down;
+                            if (idx == 7) state.keyR2Down = down;
+                            if (idx == 12) state.dpadKeyUp = down;
+                            if (idx == 13) state.dpadKeyDown = down;
+                            if (idx == 14) state.dpadKeyLeft = down;
+                            if (idx == 15) state.dpadKeyRight = down;
+                            pushControllersSnapshotToWeb(false);
+                        }
+                        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    private float readCenteredAxis(MotionEvent event, InputDevice dev, int axis, int historyPos) {
+        InputDevice.MotionRange range = dev.getMotionRange(axis, event.getSource());
+        if (range == null) return 0f;
+        float val = historyPos < 0 ? event.getAxisValue(axis) : event.getHistoricalAxisValue(axis, historyPos);
+        if (Math.abs(val) > range.getFlat()) {
+            return Math.max(-1f, Math.min(1f, val));
+        }
+        return 0f;
+    }
+
+    private float readTriggerAxis(MotionEvent event, InputDevice dev, int axis) {
+        InputDevice.MotionRange range = dev.getMotionRange(axis, event.getSource());
+        if (range == null) return 0f;
+        float val = event.getAxisValue(axis);
+        if (val < 0f && range.getMin() < 0f) {
+            val = (val - range.getMin()) / Math.max(0.0001f, range.getMax() - range.getMin());
+        }
+        return Math.max(0f, Math.min(1f, val));
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (
+            event != null &&
+            (event.getSource() & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK &&
+            event.getAction() == MotionEvent.ACTION_MOVE
+        ) {
+            InputDevice dev = event.getDevice();
+            if (isGamepadDevice(dev)) {
+                NativeGamepadState state = upsertGamepadDevice(dev);
+                state.axes[0] = readCenteredAxis(event, dev, MotionEvent.AXIS_X, -1);
+                state.axes[1] = readCenteredAxis(event, dev, MotionEvent.AXIS_Y, -1);
+
+                float rx = dev.getMotionRange(MotionEvent.AXIS_Z, event.getSource()) != null
+                    ? readCenteredAxis(event, dev, MotionEvent.AXIS_Z, -1)
+                    : readCenteredAxis(event, dev, MotionEvent.AXIS_RX, -1);
+                float ry = dev.getMotionRange(MotionEvent.AXIS_RZ, event.getSource()) != null
+                    ? readCenteredAxis(event, dev, MotionEvent.AXIS_RZ, -1)
+                    : readCenteredAxis(event, dev, MotionEvent.AXIS_RY, -1);
+                state.axes[2] = rx;
+                state.axes[3] = ry;
+
+                float lTrig = Math.max(
+                    readTriggerAxis(event, dev, MotionEvent.AXIS_LTRIGGER),
+                    readTriggerAxis(event, dev, MotionEvent.AXIS_BRAKE)
+                );
+                float rTrig = Math.max(
+                    readTriggerAxis(event, dev, MotionEvent.AXIS_RTRIGGER),
+                    readTriggerAxis(event, dev, MotionEvent.AXIS_GAS)
+                );
+                state.axes[4] = lTrig;
+                state.axes[5] = rTrig;
+                state.buttons[6] = state.keyL2Down ? 1.0f : lTrig;
+                state.buttons[7] = state.keyR2Down ? 1.0f : rTrig;
+
+                float hatX = readCenteredAxis(event, dev, MotionEvent.AXIS_HAT_X, -1);
+                float hatY = readCenteredAxis(event, dev, MotionEvent.AXIS_HAT_Y, -1);
+                state.buttons[12] = state.dpadKeyUp ? 1.0f : (hatY < -0.5f ? 1.0f : 0.0f);
+                state.buttons[13] = state.dpadKeyDown ? 1.0f : (hatY > 0.5f ? 1.0f : 0.0f);
+                state.buttons[14] = state.dpadKeyLeft ? 1.0f : (hatX < -0.5f ? 1.0f : 0.0f);
+                state.buttons[15] = state.dpadKeyRight ? 1.0f : (hatX > 0.5f ? 1.0f : 0.0f);
+
+                pushControllersSnapshotToWeb(false);
+            }
+        }
+        return super.dispatchGenericMotionEvent(event);
     }
 }

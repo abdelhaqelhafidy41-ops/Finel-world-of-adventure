@@ -2,8 +2,7 @@ import * as THREE from 'three';
 import type { BuildingBlueprint } from './buildingTypes';
 import type { ProceduralTextureSet } from '../world/textures';
 import {
-  buildGroupFromWoa3dModel,
-  resolveExternalWoa3dModel,
+  buildGroupFromModelPath,
 } from '../mods/Woa3dModelBuilder';
 
 export interface BuiltStructureMeshRefs {
@@ -872,12 +871,11 @@ export class BuildingMeshFactory {
       }
 
       default: {
-        const woa3d = bp.modelPath ? resolveExternalWoa3dModel(bp.modelPath) : undefined;
-        if (woa3d) {
-          const built = buildGroupFromWoa3dModel(woa3d, {
-            categoryHint:
-              bp.category === 'furniture' || bp.isDecorative ? 'decorations' : 'buildings',
-          });
+        const built = buildGroupFromModelPath(bp.modelPath, {
+          categoryHint:
+            bp.category === 'furniture' || bp.isDecorative ? 'decorations' : 'buildings',
+        });
+        if (built) {
           group.add(built.group);
           this.disposables.push(...built.disposables);
         } else {

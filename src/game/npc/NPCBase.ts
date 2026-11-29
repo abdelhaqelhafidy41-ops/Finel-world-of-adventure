@@ -94,6 +94,9 @@ export interface NpcConfig {
   isModSpawn?: boolean;
   modSpawnId?: string;
   modId?: string;
+  modelPath?: string;
+  texturePath?: string;
+  sounds?: Record<string, string | undefined>;
 }
 
 export interface NpcTickContext {
@@ -690,6 +693,9 @@ export abstract class NPCBase {
   public readonly initialRotation: { x: number; y: number; z: number };
   public readonly initialScale: { x: number; y: number; z: number };
   public readonly customDialogueTree?: DialogueTree;
+  public readonly modelPath?: string;
+  public readonly texturePath?: string;
+  public readonly customSounds?: Record<string, string | undefined>;
 
   private yaw = 0;
   private readonly walkSpeed: number;
@@ -727,6 +733,9 @@ export abstract class NPCBase {
     this.isModSpawn = Boolean(config.isModSpawn);
     this.modSpawnId = config.modSpawnId;
     this.modId = config.modId;
+    this.modelPath = config.modelPath;
+    this.texturePath = config.texturePath;
+    this.customSounds = config.sounds;
     this.stationary = Boolean(config.stationary);
     this.initialRotation = config.initialRotation
       ? { ...config.initialRotation }
@@ -777,6 +786,13 @@ export abstract class NPCBase {
       config.role,
       assets,
       this.rand() * Math.PI * 2,
+      config.modelPath
+        ? {
+            modelPath: config.modelPath,
+            texturePath: config.texturePath,
+            modId: config.modId,
+          }
+        : undefined,
     );
     this.rig.root.position.copy(this.position);
     this.rig.root.rotation.set(this.initialRotation.x, this.yaw, this.initialRotation.z);

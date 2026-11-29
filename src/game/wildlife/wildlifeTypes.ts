@@ -104,6 +104,9 @@ export interface AnimalConfig {
   modId?: string;
   modContentId?: string;
   modSpawnId?: string;
+  modelPath?: string;
+  texturePath?: string;
+  sounds?: Record<string, string | undefined>;
   seed: number;
   variant?: number;
   dead?: boolean;

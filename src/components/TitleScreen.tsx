@@ -15,6 +15,7 @@ import type {
   AudioSettings,
   ExtendedGameSettings,
 } from '../game/settings/GameSettingsStore';
+import type { ControllerSettings } from '../game/input/ControllerTypes';
 import { MainMenu } from './menu/MainMenu';
 import { CreateWorldScreen } from './menu/CreateWorldScreen';
 import { WorldSelectionScreen } from './menu/WorldSelectionScreen';
@@ -58,6 +59,7 @@ interface TitleScreenProps {
   extendedSettings: ExtendedGameSettings;
   gameSettings: GameSettings;
   mobileSettings: MobileControlSettings;
+  controllerSettings?: ControllerSettings;
   onChangeSubScreen: (next: TitleSubScreen) => void;
   onToggleLanguage: () => void;
   onToggleMute: () => void;
@@ -73,6 +75,7 @@ interface TitleScreenProps {
     extended: ExtendedGameSettings;
     game: GameSettings;
     mobile: MobileControlSettings;
+    controller?: ControllerSettings;
   }) => void;
   onPreviewAudio?: (audio: AudioSettings) => void;
   onResetAllSettings: () => void;
@@ -101,6 +104,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   extendedSettings,
   gameSettings,
   mobileSettings,
+  controllerSettings,
   onChangeSubScreen,
   onToggleLanguage,
   onToggleMute,
@@ -239,6 +243,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           extendedSettings={extendedSettings}
           gameSettings={gameSettings}
           mobileSettings={mobileSettings}
+          controllerSettings={controllerSettings}
           showMobileControls={showMobileControls}
           onApply={onApplySettings}
           onPreviewAudio={onPreviewAudio}

@@ -89,10 +89,13 @@ public final class AndroidExternalStorageManager {
 
     private static final List<String> STANDARD_MOD_FOLDERS = Arrays.asList(
         "assets",
+        "data",
         "models",
         "textures",
         "sounds",
         "music",
+        "animations",
+        "effects",
         "items",
         "weapons",
         "armor",
@@ -106,9 +109,14 @@ public final class AndroidExternalStorageManager {
         "monsters",
         "npcs",
         "buildings",
+        "structures",
         "decorations",
+        "blocks",
+        "biomes",
         "quests",
+        "dialogues",
         "loot_tables",
+        "world_rules",
         "localization",
         "spawns",
         "events"
@@ -128,14 +136,27 @@ public final class AndroidExternalStorageManager {
         "monsters",
         "npcs",
         "buildings",
+        "structures",
         "decorations",
+        "blocks",
+        "biomes",
         "quests",
         "dialogues",
         "dialogue",
         "loot_tables",
+        "world_rules",
+        "animations",
+        "effects",
         "localization",
         "spawns",
         "events"
+    ));
+
+    private static final Set<String> MOD_CONTAINER_FOLDERS = new HashSet<>(Arrays.asList(
+        "data",
+        "content",
+        "definitions",
+        "registry"
     ));
 
     private static final Set<String> MOD_ASSET_FOLDERS = new HashSet<>(Arrays.asList(
@@ -315,6 +336,7 @@ public final class AndroidExternalStorageManager {
         if ("graphics".equals(settingKey)) return "graphics-settings.json";
         if ("audio".equals(settingKey)) return "audio-settings.json";
         if ("controls".equals(settingKey)) return "controls-settings.json";
+        if ("controller".equals(settingKey)) return "controller-settings.json";
         if ("language".equals(settingKey)) return "language-settings.json";
         if ("mods".equals(settingKey)) return FILE_MODS_CONFIG;
         return null;
@@ -1247,7 +1269,7 @@ public final class AndroidExternalStorageManager {
             try {
                 JSONObject settingsObj = new JSONObject();
                 boolean hasAny = false;
-                String[] keys = new String[] { "game", "graphics", "audio", "controls", "language" };
+                String[] keys = new String[] { "game", "graphics", "audio", "controls", "controller", "language" };
 
                 if (externalWritableVerified) {
                     String mode = getActiveExternalModeLocked();
@@ -1593,7 +1615,7 @@ public final class AndroidExternalStorageManager {
                 String[] parts = rel.split("/");
                 String rawTop = parts[0];
                 String topFolder = normalizeModFolderCategory(rawTop);
-                String rawSecond = "assets".equals(rawTop.toLowerCase(Locale.ROOT)) && parts.length > 1 ? parts[1] : null;
+                String rawSecond = ("assets".equals(rawTop.toLowerCase(Locale.ROOT)) || (MOD_CONTAINER_FOLDERS.contains(topFolder) && parts.length > 2)) && parts.length > 1 ? parts[1] : null;
                 String secondFolder = rawSecond != null ? normalizeModFolderCategory(rawSecond) : null;
                 boolean isDirEntry = dirEntries.contains(rawName);
                 if (STANDARD_MOD_FOLDERS.contains(topFolder) && (isDirEntry || parts.length > 1)) {
@@ -1625,11 +1647,13 @@ public final class AndroidExternalStorageManager {
                     ? topFolder
                     : (secondFolder != null && MOD_CONTENT_FOLDERS.contains(secondFolder)
                         ? secondFolder
-                        : (".json".equals(ext) && secondFolder != null && !"models".equals(secondFolder)
-                            ? secondFolder
-                            : (".json".equals(ext) && parts.length > 1 && !"assets".equals(rawTop.toLowerCase(Locale.ROOT)) && !"models".equals(topFolder)
-                                ? topFolder
-                                : null)));
+                        : (".json".equals(ext) && MOD_CONTAINER_FOLDERS.contains(topFolder)
+                            ? topFolder
+                            : (".json".equals(ext) && secondFolder != null && !"models".equals(secondFolder)
+                                ? secondFolder
+                                : (".json".equals(ext) && parts.length > 1 && !"assets".equals(rawTop.toLowerCase(Locale.ROOT)) && !"models".equals(topFolder)
+                                    ? topFolder
+                                    : null))));
                 if (contentCat != null && ".json".equals(ext)) {
                     byte[] cBytes = jsonFiles.get(rawName);
                     JSONObject item = new JSONObject();
@@ -1730,17 +1754,19 @@ public final class AndroidExternalStorageManager {
             String[] parts = rel.split("/");
             String rawTop = parts[0];
             String topFolder = normalizeModFolderCategory(rawTop);
-            String rawSecond = "assets".equals(rawTop.toLowerCase(Locale.ROOT)) && parts.length > 1 ? parts[1] : null;
+            String rawSecond = ("assets".equals(rawTop.toLowerCase(Locale.ROOT)) || (MOD_CONTAINER_FOLDERS.contains(topFolder) && parts.length > 2)) && parts.length > 1 ? parts[1] : null;
             String secondFolder = rawSecond != null ? normalizeModFolderCategory(rawSecond) : null;
             String contentCat = MOD_CONTENT_FOLDERS.contains(topFolder)
                 ? topFolder
                 : (secondFolder != null && MOD_CONTENT_FOLDERS.contains(secondFolder)
                     ? secondFolder
-                    : (".json".equals(ext) && secondFolder != null && !"models".equals(secondFolder)
-                        ? secondFolder
-                        : (".json".equals(ext) && parts.length > 1 && !"assets".equals(rawTop.toLowerCase(Locale.ROOT)) && !"models".equals(topFolder)
-                            ? topFolder
-                            : null)));
+                    : (".json".equals(ext) && MOD_CONTAINER_FOLDERS.contains(topFolder)
+                        ? topFolder
+                        : (".json".equals(ext) && secondFolder != null && !"models".equals(secondFolder)
+                            ? secondFolder
+                            : (".json".equals(ext) && parts.length > 1 && !"assets".equals(rawTop.toLowerCase(Locale.ROOT)) && !"models".equals(topFolder)
+                                ? topFolder
+                                : null))));
             try {
                 if (contentCat != null && ".json".equals(ext)) {
                     JSONObject item = new JSONObject();
@@ -1929,17 +1955,19 @@ public final class AndroidExternalStorageManager {
                 String[] parts = rel.split("/");
                 String rawTop = parts[0];
                 String topFolder = normalizeModFolderCategory(rawTop);
-                String rawSecond = "assets".equals(rawTop.toLowerCase(Locale.ROOT)) && parts.length > 1 ? parts[1] : null;
+                String rawSecond = ("assets".equals(rawTop.toLowerCase(Locale.ROOT)) || (MOD_CONTAINER_FOLDERS.contains(topFolder) && parts.length > 2)) && parts.length > 1 ? parts[1] : null;
                 String secondFolder = rawSecond != null ? normalizeModFolderCategory(rawSecond) : null;
                 String contentCat = MOD_CONTENT_FOLDERS.contains(topFolder)
                     ? topFolder
                     : (secondFolder != null && MOD_CONTENT_FOLDERS.contains(secondFolder)
                         ? secondFolder
-                        : (".json".equals(ext) && secondFolder != null && !"models".equals(secondFolder)
-                            ? secondFolder
-                            : (".json".equals(ext) && parts.length > 1 && !"assets".equals(rawTop.toLowerCase(Locale.ROOT)) && !"models".equals(topFolder)
-                                ? topFolder
-                                : null)));
+                        : (".json".equals(ext) && MOD_CONTAINER_FOLDERS.contains(topFolder)
+                            ? topFolder
+                            : (".json".equals(ext) && secondFolder != null && !"models".equals(secondFolder)
+                                ? secondFolder
+                                : (".json".equals(ext) && parts.length > 1 && !"assets".equals(rawTop.toLowerCase(Locale.ROOT)) && !"models".equals(topFolder)
+                                    ? topFolder
+                                    : null))));
                 try {
                     if (contentCat != null && ".json".equals(ext)) {
                         JSONObject item = new JSONObject();

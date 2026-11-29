@@ -59,10 +59,13 @@ interface HitSpark {
   scale: number;
   life: number;
   maxLife: number;
+  colorHex: number;
 }
 
 const MAX_SPARK_INSTANCES = 20;
+const DEFAULT_SPARK_COLOR = 0xffb347;
 const _sparkDummy = new THREE.Object3D();
+const _sparkColor = new THREE.Color();
 const _animalFwdDir = new THREE.Vector3();
 
 export interface CombatManagerOptions {
@@ -76,6 +79,8 @@ export interface CombatManagerOptions {
   isVillageClearance: (x: number, z: number) => boolean;
   onPlayerDamaged: (result: DamageResult, packet: DamagePacket) => void;
   onPlayerDefeated: () => void;
+  onPlayerHeal?: (amount: number) => void;
+  onWeaponModSound?: (soundRefOrId: string, x: number, y: number, z: number) => void;
   onEnemyHit?: (enemy: EnemyController, result: DamageResult) => void;
   onEnemyDefeated?: (
     enemy: EnemyController,
@@ -133,6 +138,9 @@ export interface EnemyBlueprintRecord {
   modId?: string;
   modContentId?: string;
   modSpawnId?: string;
+  modelPath?: string;
+  texturePath?: string;
+  sounds?: Record<string, string | undefined>;
 }
 
 export class CombatManager {
@@ -183,7 +191,13 @@ export class CombatManager {
   private readonly sparkMat: THREE.MeshBasicMaterial;
   private readonly weaponAttackCtx: WeaponAttackContext;
   private readonly enemyUpdateCtx: EnemyUpdateContext;
-  private readonly spawnHitSparksCb: (x: number, y: number, z: number, count: number) => void;
+  private readonly spawnHitSparksCb: (
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    colorHex?: number,
+  ) => void;
   private readonly onWeaponEnemyHitCb: (enemy: EnemyController, result: DamageResult) => void;
   private readonly onEnemyAttackHitCb: () => void;
   private sparkScale = 1.0;
@@ -211,7 +225,8 @@ export class CombatManager {
     this.weaponMount = options.weaponMount ?? null;
     this.assets = createEnemySharedAssets(options.contactShadowMap);
 
-    this.spawnHitSparksCb = (x, y, z, count) => this.spawnHitSparks(x, y, z, count);
+    this.spawnHitSparksCb = (x, y, z, count, colorHex) =>
+      this.spawnHitSparks(x, y, z, count, colorHex);
     this.onWeaponEnemyHitCb = (enemy, result) => {
       this.recentTarget = enemy;
       this.recentTargetTimer = 5.5;
@@ -254,6 +269,9 @@ export class CombatManager {
       wildlife: null,
       spawnHitSparks: this.spawnHitSparksCb,
       onEnemyHit: this.onWeaponEnemyHitCb,
+      onPlayerHeal: (amount) => this.options.onPlayerHeal?.(amount),
+      onWeaponModSound: (soundRefOrId, x, y, z) =>
+        this.options.onWeaponModSound?.(soundRefOrId, x, y, z),
       onPlayerWeaponHit: undefined,
     };
 
@@ -294,7 +312,7 @@ export class CombatManager {
     // Hit spark InstancedMesh (1 draw call instead of 20)
     this.sparkGeo = new THREE.OctahedronGeometry(0.085, 0);
     this.sparkMat = new THREE.MeshBasicMaterial({
-      color: 0xffb347,
+      color: 0xffffff,
       transparent: true,
       opacity: 0.92,
       depthWrite: false,
@@ -308,17 +326,22 @@ export class CombatManager {
     this.sparkMesh.visible = false;
     this.sparkMesh.frustumCulled = false;
     this.sparkMesh.matrixAutoUpdate = false;
-    this.scene.add(this.sparkMesh);
-
+    _sparkColor.setHex(DEFAULT_SPARK_COLOR);
     for (let i = 0; i < MAX_SPARK_INSTANCES; i++) {
+      this.sparkMesh.setColorAt(i, _sparkColor);
       this.sparkPool.push({
         pos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
         scale: 1,
         life: 0,
         maxLife: 0.25,
+        colorHex: DEFAULT_SPARK_COLOR,
       });
     }
+    if (this.sparkMesh.instanceColor) {
+      this.sparkMesh.instanceColor.needsUpdate = true;
+    }
+    this.scene.add(this.sparkMesh);
 
     this.spawnEnemies(options.seed, options.isSoftwareGl, options.isVillageClearance);
   }
@@ -715,6 +738,14 @@ export class CombatManager {
     this.activeWeapon = next;
     if (this.weaponMount) {
       next.onEquip(this.weaponMount);
+    }
+    if (next.stats.sounds?.equipSound) {
+      this.options.onWeaponModSound?.(
+        next.stats.sounds.equipSound,
+        this.playerTarget.position.x,
+        this.playerTarget.position.y + 1.0,
+        this.playerTarget.position.z,
+      );
     }
     return true;
   }
@@ -1759,6 +1790,9 @@ export class CombatManager {
     modId?: string;
     modContentId?: string;
     modSpawnId?: string;
+    modelPath?: string;
+    texturePath?: string;
+    sounds?: Record<string, string | undefined>;
     materializeNow?: boolean;
   }): EnemyBlueprintRecord {
     this.unregisterModEnemyBlueprint(opts.id);
@@ -1787,6 +1821,9 @@ export class CombatManager {
       modId: opts.modId,
       modContentId: opts.modContentId,
       modSpawnId: opts.modSpawnId,
+      modelPath: opts.modelPath,
+      texturePath: opts.texturePath,
+      sounds: opts.sounds,
     };
     this.enemyBlueprints.push(bp);
     if (opts.materializeNow !== false && !bp.defeated) {
@@ -1868,6 +1905,9 @@ export class CombatManager {
         respawnDelaySeconds: bp.respawnDelaySeconds,
         ...(bp.modId ? { modId: bp.modId } : {}),
         ...(bp.modContentId ? { modContentId: bp.modContentId } : {}),
+        ...(bp.modelPath ? { modelPath: bp.modelPath } : {}),
+        ...(bp.texturePath ? { texturePath: bp.texturePath } : {}),
+        ...(bp.sounds ? { sounds: bp.sounds } : {}),
         onDefeated: (defeated, killMeta) => {
           bp.defeated = true;
           if (bp.questTarget) {
@@ -2179,8 +2219,18 @@ export class CombatManager {
     return this.sparkMesh.visible ? this.sparkMesh.count : 0;
   }
 
-  public spawnHitSparks(x: number, y: number, z: number, count: number): void {
+  public spawnHitSparks(
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    colorHex: number = DEFAULT_SPARK_COLOR,
+  ): void {
     const targetCount = Math.max(1, Math.round(count * this.sparkScale));
+    const safeColor =
+      typeof colorHex === 'number' && Number.isFinite(colorHex)
+        ? colorHex
+        : DEFAULT_SPARK_COLOR;
     let spawned = 0;
     for (let i = 0; i < this.sparkPool.length; i++) {
       const s = this.sparkPool[i];
@@ -2196,6 +2246,7 @@ export class CombatManager {
         );
         s.maxLife = 0.22 + Math.random() * 0.14;
         s.life = s.maxLife;
+        s.colorHex = safeColor;
         spawned++;
         if (spawned >= targetCount) break;
       }
@@ -2214,6 +2265,8 @@ export class CombatManager {
         _sparkDummy.scale.setScalar(s.scale);
         _sparkDummy.updateMatrix();
         this.sparkMesh.setMatrixAt(activeCount, _sparkDummy.matrix);
+        _sparkColor.setHex(s.colorHex);
+        this.sparkMesh.setColorAt(activeCount, _sparkColor);
         activeCount++;
       }
     }
@@ -2221,6 +2274,9 @@ export class CombatManager {
     this.sparkMesh.visible = activeCount > 0;
     if (activeCount > 0) {
       this.sparkMesh.instanceMatrix.needsUpdate = true;
+      if (this.sparkMesh.instanceColor) {
+        this.sparkMesh.instanceColor.needsUpdate = true;
+      }
     }
   }
 

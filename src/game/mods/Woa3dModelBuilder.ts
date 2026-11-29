@@ -1,14 +1,21 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import type { ModAssetReadResult } from '../../utils/platformExit';
 import type { Woa3dModelDescriptor } from './modTypes';
 import { normalizeModAssetPath } from './ModAssetResolver';
 
 type Woa3dModelLookup = (modelRefOrId: string) => Woa3dModelDescriptor | undefined;
 type ModTextureUrlProvider = (canonicalRef: string) => Promise<string | null>;
+type ModModelAssetReadProvider = (canonicalRef: string) => Promise<ModAssetReadResult | null>;
 type Woa3dAssetLogger = (message: string, modId?: string) => void;
 
 let externalModelResolver: Woa3dModelLookup | null = null;
 let externalTextureUrlProvider: ModTextureUrlProvider | null = null;
+let externalModelAssetReadProvider: ModModelAssetReadProvider | null = null;
 let externalAssetLogger: Woa3dAssetLogger | null = null;
+
+const externalParsedModelCache = new Map<string, Promise<THREE.Group | null>>();
 
 export function setExternalWoa3dModelProvider(provider: Woa3dModelLookup | null): void {
   externalModelResolver = provider;
@@ -18,8 +25,16 @@ export function setExternalModTextureUrlProvider(provider: ModTextureUrlProvider
   externalTextureUrlProvider = provider;
 }
 
+export function setExternalModModelAssetProvider(provider: ModModelAssetReadProvider | null): void {
+  externalModelAssetReadProvider = provider;
+}
+
 export function setExternalWoa3dAssetLogger(logger: Woa3dAssetLogger | null): void {
   externalAssetLogger = logger;
+}
+
+export function clearExternalModelCache(): void {
+  externalParsedModelCache.clear();
 }
 
 export function resolveExternalWoa3dModel(
@@ -27,6 +42,251 @@ export function resolveExternalWoa3dModel(
 ): Woa3dModelDescriptor | undefined {
   if (!modelRefOrId || !externalModelResolver) return undefined;
   return externalModelResolver(modelRefOrId);
+}
+
+export function isExternalMeshModelPath(modelPath: string | undefined): boolean {
+  if (!modelPath) return false;
+  return /\.(glb|gltf|obj)(?:[?#].*)?$/i.test(modelPath.trim());
+}
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const clean = base64.replace(/\s+/g, '');
+  if (typeof atob === 'function') {
+    const bin = atob(clean);
+    const len = bin.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  }
+  const buf = (globalThis as { Buffer?: { from: (s: string, enc: string) => Uint8Array } }).Buffer?.from(clean, 'base64');
+  return buf ? new Uint8Array(buf) : new Uint8Array(0);
+}
+
+function uint8ToUtf8String(bytes: Uint8Array): string {
+  if (typeof TextDecoder !== 'undefined') {
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += String.fromCharCode(bytes[i]);
+  }
+  return out;
+}
+
+function extractModIdFromRef(ref: string): string {
+  const idx = ref.indexOf('://');
+  if (idx > 0) return ref.slice(0, idx);
+  return '';
+}
+
+async function loadAndParseExternalMeshTemplate(canonicalRef: string): Promise<THREE.Group | null> {
+  if (!externalModelAssetReadProvider) return null;
+  const modId = extractModIdFromRef(canonicalRef);
+  try {
+    const res = await externalModelAssetReadProvider(canonicalRef);
+    if (!res || !res.ok || !res.base64) {
+      externalAssetLogger?.(
+        `[ModAsset] Failed reading 3D model "${canonicalRef}": ${res?.error ?? 'ASSET_READ_FAILED'}.`,
+        modId || undefined,
+      );
+      return null;
+    }
+
+    const bytes = base64ToUint8Array(res.base64);
+    const lower = canonicalRef.toLowerCase();
+
+    if (lower.endsWith('.obj')) {
+      const loader = new OBJLoader();
+      const objGroup = loader.parse(uint8ToUtf8String(bytes));
+      return objGroup;
+    }
+
+    if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
+      const loader = new GLTFLoader();
+      const arrayBuf = bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength,
+      ) as ArrayBuffer;
+      const gltf = await loader.parseAsync(arrayBuf, '');
+      const root = gltf.scene || new THREE.Group();
+      return root;
+    }
+  } catch (err) {
+    externalAssetLogger?.(
+      `[ModAsset] Failed parsing 3D model "${canonicalRef}": ${err instanceof Error ? err.message : 'PARSE_ERROR'}.`,
+      modId || undefined,
+    );
+  }
+  return null;
+}
+
+function getCachedExternalModelTemplate(canonicalRef: string): Promise<THREE.Group | null> {
+  const key = canonicalRef.trim();
+  let promise = externalParsedModelCache.get(key);
+  if (!promise) {
+    promise = loadAndParseExternalMeshTemplate(key);
+    externalParsedModelCache.set(key, promise);
+  }
+  return promise;
+}
+
+function applyTextureToObject3D(
+  root: THREE.Object3D,
+  textureRef: string,
+  modId: string,
+  disposables: Array<{ dispose: () => void }>,
+): void {
+  if (!modId || !externalTextureUrlProvider || typeof Image === 'undefined') return;
+  const norm = normalizeModAssetPath(modId, textureRef);
+  if (!norm.ok) return;
+  let cancelled = false;
+  let tex: THREE.Texture | null = null;
+  disposables.push({
+    dispose: () => {
+      cancelled = true;
+      tex?.dispose();
+      tex = null;
+    },
+  });
+  void externalTextureUrlProvider(norm.canonicalRef)
+    .then((dataUrl) => {
+      if (cancelled || !dataUrl || typeof Image === 'undefined') return;
+      new THREE.TextureLoader().load(
+        dataUrl,
+        (loaded) => {
+          if (cancelled) {
+            loaded.dispose();
+            return;
+          }
+          loaded.colorSpace = THREE.SRGBColorSpace;
+          loaded.needsUpdate = true;
+          tex = loaded;
+          root.traverse((child) => {
+            if ((child as THREE.Mesh).isMesh) {
+              const mesh = child as THREE.Mesh;
+              const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+              for (const m of mats) {
+                if (m && 'map' in m) {
+                  (m as THREE.MeshStandardMaterial).map = loaded;
+                  m.needsUpdate = true;
+                }
+              }
+            }
+          });
+        },
+        undefined,
+        () => {},
+      );
+    })
+    .catch(() => {});
+}
+
+export interface AttachExternalModelOptions {
+  categoryHint?: string;
+  fallbackColor?: number;
+  texturePath?: string;
+  modId?: string;
+  fallbackNodesToHide?: THREE.Object3D[];
+  castShadow?: boolean;
+  receiveShadow?: boolean;
+  targetMaxDimension?: number;
+}
+
+/**
+ * Resolves either a `.woa3d` descriptor (synchronously) or `.glb` / `.gltf` / `.obj`
+ * asset (asynchronously) and attaches the resulting model into `targetGroup`.
+ * Returns true if a valid mod model path was recognized and scheduled/attached.
+ */
+export function attachExternalModelByPath(
+  targetGroup: THREE.Group,
+  modelPath: string | undefined,
+  disposables: Array<{ dispose: () => void }>,
+  options?: AttachExternalModelOptions,
+): boolean {
+  if (!modelPath || typeof modelPath !== 'string' || !modelPath.trim()) {
+    return false;
+  }
+
+  const woaModel = resolveExternalWoa3dModel(modelPath);
+  if (woaModel) {
+    const built = buildGroupFromWoa3dModel(woaModel, {
+      categoryHint: options?.categoryHint,
+      fallbackColor: options?.fallbackColor,
+    });
+    if (options?.texturePath) {
+      applyTextureToObject3D(
+        built.group,
+        options.texturePath,
+        options.modId ?? woaModel.modId,
+        disposables,
+      );
+    }
+    if (options?.fallbackNodesToHide) {
+      for (const node of options.fallbackNodesToHide) {
+        node.visible = false;
+      }
+    }
+    targetGroup.add(built.group);
+    disposables.push(...built.disposables);
+    return true;
+  }
+
+  if (!isExternalMeshModelPath(modelPath)) {
+    return false;
+  }
+
+  const modId = options?.modId ?? extractModIdFromRef(modelPath);
+  let canonicalRef = modelPath.trim();
+  if (modId) {
+    const norm = normalizeModAssetPath(modId, canonicalRef);
+    if (!norm.ok) return false;
+    canonicalRef = norm.canonicalRef;
+  }
+
+  let cancelled = false;
+  disposables.push({
+    dispose: () => {
+      cancelled = true;
+    },
+  });
+
+  void getCachedExternalModelTemplate(canonicalRef)
+    .then((template) => {
+      if (cancelled || !template) return;
+      const cloned = template.clone(true);
+      cloned.name = `modmodel:${canonicalRef}`;
+      cloned.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh) {
+          const m = child as THREE.Mesh;
+          if (options?.castShadow !== undefined) m.castShadow = options.castShadow;
+          if (options?.receiveShadow !== undefined) m.receiveShadow = options.receiveShadow;
+        }
+      });
+      if (options?.targetMaxDimension && options.targetMaxDimension > 0) {
+        const box = new THREE.Box3().setFromObject(cloned);
+        const size = new THREE.Vector3();
+        box.getSize(size);
+        const maxAxis = Math.max(size.x, size.y, size.z);
+        if (maxAxis > 0.001) {
+          const factor = options.targetMaxDimension / maxAxis;
+          cloned.scale.multiplyScalar(factor);
+        }
+      }
+      if (options?.texturePath && modId) {
+        applyTextureToObject3D(cloned, options.texturePath, modId, disposables);
+      }
+      if (options?.fallbackNodesToHide) {
+        for (const node of options.fallbackNodesToHide) {
+          node.visible = false;
+        }
+      }
+      targetGroup.add(cloned);
+    })
+    .catch(() => {});
+
+  return true;
 }
 
 function attachAsyncWoa3dTexture(
@@ -506,4 +766,33 @@ export function buildGroupFromWoa3dModel(
   group.add(crystal);
   disposables.push(crystalMat, crystalGeo);
   return { group, disposables };
+}
+
+export function buildGroupFromModelPath(
+  modelRefOrId: string | undefined,
+  options?: AttachExternalModelOptions,
+): BuiltWoa3dModelResult | null {
+  if (!modelRefOrId || typeof modelRefOrId !== 'string' || !modelRefOrId.trim()) {
+    return null;
+  }
+  const woaModel = resolveExternalWoa3dModel(modelRefOrId);
+  if (woaModel) {
+    return buildGroupFromWoa3dModel(woaModel, {
+      categoryHint: options?.categoryHint,
+      fallbackColor: options?.fallbackColor,
+    });
+  }
+  if (!isExternalMeshModelPath(modelRefOrId)) {
+    return null;
+  }
+  const placeholder = buildGroupFromWoa3dModel(undefined, {
+    categoryHint: options?.categoryHint,
+    fallbackColor: options?.fallbackColor,
+  });
+  const fallbackNodes = [...placeholder.group.children];
+  attachExternalModelByPath(placeholder.group, modelRefOrId, placeholder.disposables, {
+    ...options,
+    fallbackNodesToHide: fallbackNodes,
+  });
+  return placeholder;
 }

@@ -1,3 +1,5 @@
+import type { ModSoundCueMap } from '../inventory/inventoryTypes';
+
 export const CURRENT_GAME_VERSION = '1.1.25';
 export const MINIMUM_SUPPORTED_GAME_VERSION = '1.1.24';
 export const MOD_API_VERSION = 1;
@@ -8,40 +10,16 @@ export const MOD_PACKAGE_EXTENSION = '.woamod';
 export type ModInstallKind = 'development' | 'woamod';
 export type ModMultiplayerCompatibility = 'required' | 'optional' | 'client_only';
 
-export const MOD_CONTENT_TYPES = [
-  'items',
-  'weapons',
-  'armor',
-  'tools',
-  'consumables',
-  'resources',
-  'recipes',
-  'characters',
-  'animals',
-  'monsters',
-  'npcs',
-  'buildings',
-  'decorations',
-  'quests',
-  'dialogues',
-  'loot_tables',
-  'sounds',
-  'music',
-  'textures',
-  'models',
-  'localization',
-  'spawns',
-  'events',
+export const CONTAINER_MOD_FOLDERS = [
+  'data',
+  'content',
+  'definitions',
+  'registry',
 ] as const;
 
-export type ModContentType = (typeof MOD_CONTENT_TYPES)[number];
+export type ContainerModFolder = (typeof CONTAINER_MOD_FOLDERS)[number];
 
-export const STANDARD_MOD_FOLDERS = [
-  'assets',
-  'models',
-  'textures',
-  'sounds',
-  'music',
+export const MOD_CONTENT_TYPES = [
   'items',
   'weapons',
   'armor',
@@ -55,10 +33,57 @@ export const STANDARD_MOD_FOLDERS = [
   'monsters',
   'npcs',
   'buildings',
+  'structures',
   'decorations',
+  'blocks',
+  'biomes',
   'quests',
   'dialogues',
   'loot_tables',
+  'world_rules',
+  'sounds',
+  'music',
+  'textures',
+  'models',
+  'animations',
+  'effects',
+  'localization',
+  'spawns',
+  'events',
+] as const;
+
+export type ModContentType = (typeof MOD_CONTENT_TYPES)[number];
+
+export const STANDARD_MOD_FOLDERS = [
+  'assets',
+  'data',
+  'models',
+  'textures',
+  'sounds',
+  'music',
+  'animations',
+  'effects',
+  'items',
+  'weapons',
+  'armor',
+  'tools',
+  'consumables',
+  'resources',
+  'recipes',
+  'characters',
+  'animals',
+  'creatures',
+  'monsters',
+  'npcs',
+  'buildings',
+  'structures',
+  'decorations',
+  'blocks',
+  'biomes',
+  'quests',
+  'dialogues',
+  'loot_tables',
+  'world_rules',
   'localization',
   'spawns',
   'events',
@@ -150,6 +175,24 @@ export interface ParsedModContentFile {
   data: unknown;
 }
 
+export interface ModStructuredError {
+  contentId?: string;
+  contentType?: string;
+  dataFile?: string;
+  assetPath?: string;
+  errorCode: string;
+  message: string;
+}
+
+export interface ModContentResolutionTrace {
+  dataFile: string;
+  semanticContentType: string;
+  handler: string;
+  status: 'registered' | 'skipped' | 'error';
+  entryCount: number;
+  error?: ModStructuredError;
+}
+
 export interface ModRecord {
   /** Deterministic key for UI rendering (unique even across duplicate modIds) */
   entryKey: string;
@@ -178,6 +221,8 @@ export interface ModRecord {
   effectivePriority: number;
   status: ModValidationStatus;
   diagnostics: ModDiagnostic[];
+  resolutionTraces?: ModContentResolutionTrace[];
+  structuredErrors?: ModStructuredError[];
   loadOrderIndex: number | null;
 }
 
@@ -411,6 +456,7 @@ export interface ModGenericEntityDescriptor {
   nameAr: string;
   texturePath?: string;
   modelPath?: string;
+  sounds?: ModSoundCueMap;
   lootTableId?: string;
   raw: Record<string, unknown>;
 }

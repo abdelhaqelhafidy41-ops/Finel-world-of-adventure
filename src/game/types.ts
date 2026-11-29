@@ -603,6 +603,7 @@ export interface UnifiedPlayerInput {
   lookY: number;
   jump: boolean;
   sprint: boolean;
+  crouch?: boolean;
   attack: boolean;
   attackHeld: boolean;
   attackReleased: boolean;

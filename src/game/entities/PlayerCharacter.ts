@@ -32,6 +32,7 @@ export class PlayerCharacter {
   private animRightArmRotX = 0;
   private fpPitchFollow = 0;
   private fpFirstPersonApplied = false;
+  private localCrouchBlend = 0;
 
   constructor(contactShadowMap: THREE.Texture) {
     // Materials with calibrated PBR roughness/metalness contrast
@@ -372,6 +373,19 @@ export class PlayerCharacter {
 
     this.animLeftArmRotX = this.leftArmPivot.rotation.x;
     this.animRightArmRotX = this.rightArmPivot.rotation.x;
+  }
+
+  public setLocalCrouch(crouching: boolean, dt: number): void {
+    const target = crouching ? 1 : 0;
+    this.localCrouchBlend = THREE.MathUtils.damp(
+      this.localCrouchBlend,
+      target,
+      14,
+      Math.max(0.001, dt),
+    );
+    if (this.localCrouchBlend > 0.01) {
+      this.bodyPivot.position.y -= this.localCrouchBlend * 0.22;
+    }
   }
 
   public setFirstPersonMode(enabled: boolean, cameraPitch = 0): void {

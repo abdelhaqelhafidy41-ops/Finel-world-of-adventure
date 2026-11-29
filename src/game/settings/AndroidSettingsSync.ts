@@ -10,6 +10,7 @@ import type { ExtendedGameSettings } from './GameSettingsStore';
 const EXTENDED_SETTINGS_KEY = 'woa_extended_settings_v1';
 const GRAPHICS_SETTINGS_KEY = 'woa_graphics_settings_v1';
 const MOBILE_SETTINGS_KEY = 'woa_mobile_controls_v2';
+const CONTROLLER_SETTINGS_KEY = 'woa_controller_settings_v1';
 const LANGUAGE_SETTINGS_KEY = 'woa_language_v1';
 const LOCAL_PROFILE_KEY = 'woa_local_profile_v1';
 const SETTINGS_TS_KEY = 'woa_android_settings_ts_v1';
@@ -19,6 +20,7 @@ interface SettingsTimestampMap {
   graphics?: number;
   audio?: number;
   controls?: number;
+  controller?: number;
   language?: number;
 }
 
@@ -212,6 +214,29 @@ export function syncMobileSettingsToAndroid(
   }
 }
 
+export function syncControllerSettingsToAndroid(settings: unknown): void {
+  if (typeof localStorage === 'undefined' || !isRecord(settings)) return;
+  const now = Date.now();
+  writeLocalTimestamp('controller', now);
+  if (
+    detectRuntimePlatform() !== 'android' ||
+    !window.AndroidNativeBridge?.writeSettingFile
+  ) {
+    return;
+  }
+  try {
+    window.AndroidNativeBridge.writeSettingFile(
+      'controller',
+      JSON.stringify({
+        savedAtMs: now,
+        ...settings,
+      }),
+    );
+  } catch {
+    // Non-fatal
+  }
+}
+
 export function syncProfileToAndroid(profileJson: string | null): void {
   if (
     detectRuntimePlatform() !== 'android' ||
@@ -393,6 +418,33 @@ export function hydrateAndroidSettingsFromNative(force = false): {
       try {
         const localCtrl = JSON.parse(localCtrlRaw) as MobileControlSettings;
         syncMobileSettingsToAndroid(localCtrl);
+      } catch {
+        // Ignore malformed local entry
+      }
+    }
+
+    // 4b. Controller settings
+    const diskController = isRecord(diskSettings.controller)
+      ? diskSettings.controller
+      : null;
+    const diskControllerTs =
+      diskController && typeof diskController.savedAtMs === 'number'
+        ? diskController.savedAtMs
+        : 0;
+    const localControllerRaw = localStorage.getItem(CONTROLLER_SETTINGS_KEY);
+    if (
+      diskController &&
+      (!localControllerRaw ||
+        !(localTs.controller && localTs.controller > diskControllerTs))
+    ) {
+      const cleanCtrlr = { ...diskController };
+      delete cleanCtrlr.savedAtMs;
+      localStorage.setItem(CONTROLLER_SETTINGS_KEY, JSON.stringify(cleanCtrlr));
+      if (diskControllerTs > 0) writeLocalTimestamp('controller', diskControllerTs);
+      changed = true;
+    } else if (localControllerRaw) {
+      try {
+        syncControllerSettingsToAndroid(JSON.parse(localControllerRaw));
       } catch {
         // Ignore malformed local entry
       }

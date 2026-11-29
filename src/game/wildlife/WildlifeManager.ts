@@ -1269,6 +1269,15 @@ export class WildlifeManager {
       const a = this.nearCandidates[i];
       if (!a.rig) {
         a.rig = this.rigPool.claim(a.species, a.variant);
+        if (a.modelPath) {
+          a.rig.attachCustomModel({
+            modelPath: a.modelPath,
+            texturePath: a.texturePath,
+            modId: a.modId,
+          });
+        } else if (a.rig.hasCustomModel) {
+          a.rig.clearCustomModel();
+        }
       }
       a.rig.setShadowCasting(
         this.shadowsEnabled && !a.isDead && a.distSqToPlayer <= this.shadowDistSq,
@@ -1333,7 +1342,7 @@ export class WildlifeManager {
 
         const idx = this.lodCounts[a.species];
         const mesh = this.lodMeshes[a.species];
-        if (idx < SPECIES_LOD_CAPACITY[a.species]) {
+        if (!a.modelPath && idx < SPECIES_LOD_CAPACITY[a.species]) {
           _dummy.position.set(
             a.position.x,
             a.position.y + a.altitude,

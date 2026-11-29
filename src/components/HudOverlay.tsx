@@ -11,6 +11,7 @@ import {
   CloudRain,
   Coins,
   Crown,
+  Gamepad2,
   Hammer,
   Map as MapIcon,
   MessageSquare,
@@ -41,6 +42,14 @@ import {
   computeControlBox,
   measureSafeAreaRect,
 } from '../game/input/MobileLayoutStore';
+import {
+  formatActionHint,
+  formatInteractPromptParts,
+} from '../game/input/ControllerPromptHelper';
+import type {
+  ControllerManagerSnapshot,
+  ControllerSettings,
+} from '../game/input/ControllerTypes';
 import {
   DAY_PHASE_LABELS,
   type TimePreset,
@@ -110,6 +119,11 @@ interface HudOverlayProps {
   onOpenParty?: () => void;
   onToggleBuildMode?: () => void;
   onOpenStructureManage?: () => void;
+  controllerSnapshot?: ControllerManagerSnapshot;
+  controllerSettings?: ControllerSettings;
+  canToggleTouchControlsWithController?: boolean;
+  hideTouchWithController?: boolean;
+  onToggleHideTouchWithController?: () => void;
 }
 
 function getCardinalDirection(deg: number, lang: Language): string {
@@ -160,6 +174,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onOpenParty,
   onToggleBuildMode,
   onOpenStructureManage,
+  controllerSnapshot,
+  controllerSettings,
+  canToggleTouchControlsWithController = false,
+  hideTouchWithController = false,
+  onToggleHideTouchWithController,
 }) => {
   const { isPortrait, orientation, width: vpWidth, height: vpHeight } = useOrientation();
   const isPortraitMobile = showMobileControls && isPortrait;
@@ -845,6 +864,27 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           )}
         </div>
       )}
+
+      {/* Compact Controller <-> Touch Controls Quick Toggle on Mobile HUD */}
+      {showMobileControls &&
+        controllerSnapshot?.anyControllerConnected &&
+        onToggleHideTouchWithController && (
+          <button
+            type="button"
+            data-testid="hud-toggle-touch-controls"
+            onPointerDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onClick={onToggleHideTouchWithController}
+            className="pointer-events-auto self-start px-2.5 py-1.5 rounded-xl bg-[#0d1712]/88 hover:bg-[#192a21] border border-[#e5a93c]/50 text-[#f3f7f0] inline-flex items-center gap-1.5 shadow-lg cursor-pointer"
+            aria-label={t.hideTouchControlsBtn}
+            title={t.hideTouchControlsBtn}
+          >
+            <Gamepad2 className="w-3.5 h-3.5 text-[#e5a93c] shrink-0" />
+            <span className="text-[11px] font-semibold whitespace-nowrap">
+              {t.hideTouchControlsBtn}
+            </span>
+          </button>
+        )}
       </div>
 
       {/* Top-Right Portrait Mini-Map + Biome/Clock/Weather Card */}
@@ -1181,6 +1221,34 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 </span>
               </button>
             )}
+
+            {controllerSnapshot?.anyControllerConnected &&
+              canToggleTouchControlsWithController &&
+              onToggleHideTouchWithController && (
+                <button
+                  type="button"
+                  data-testid="hud-toggle-touch-controls"
+                  onClick={onToggleHideTouchWithController}
+                  className="pointer-events-auto px-2.5 py-2.5 rounded-xl bg-[#0d1712]/82 border border-[#e5a93c]/45 text-[#e8efe5] hover:bg-[#192a21] transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                  aria-label={
+                    hideTouchWithController
+                      ? t.showTouchControlsBtn
+                      : t.hideTouchControlsBtn
+                  }
+                  title={
+                    hideTouchWithController
+                      ? t.showTouchControlsBtn
+                      : t.hideTouchControlsBtn
+                  }
+                >
+                  <Gamepad2 className="w-4 h-4 text-[#e5a93c]" />
+                  <span className="text-[11px] font-semibold hidden xl:inline whitespace-nowrap">
+                    {hideTouchWithController
+                      ? t.showTouchControlsBtn
+                      : t.hideTouchControlsBtn}
+                  </span>
+                </button>
+              )}
 
             <button
               type="button"
@@ -1754,8 +1822,18 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   </strong>
                 </span>
                 {!showMobileControls && (
-                  <span className="truncate max-w-[100px] text-[#8aa18e]">
-                    {t.bowCancelHint}
+                  <span className="truncate max-w-[115px] text-[#8aa18e]">
+                    {controllerSnapshot?.activeInputDevice === 'controller'
+                      ? formatActionHint({
+                          action: 'crouch',
+                          verbEn: 'Cancel',
+                          verbAr: 'إلغاء',
+                          lang,
+                          activeInputDevice: controllerSnapshot.activeInputDevice,
+                          controllerProfile: controllerSnapshot.activeProfile,
+                          customMappings: controllerSettings?.customMappings,
+                        })
+                      : t.bowCancelHint}
                   </span>
                 )}
               </div>
@@ -1764,19 +1842,30 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         })()}
       </div>
 
-      {/* Desktop Contextual Interaction Prompt */}
-      {!showMobileControls && !hud.buildMode?.active && hud.nearbyInteractable && (
-        <div
-          dir={isRtl ? 'rtl' : 'ltr'}
-          className="absolute bottom-14 left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#0d1712]/88 border border-[#e5a93c]/50 text-xs sm:text-sm font-medium text-[#f5f8f2] whitespace-nowrap shadow-md"
-        >
-          {t.pressEPrefix}{' '}
-          <span className="font-mono-num font-bold text-[#e5a93c]">E</span>{' '}
-          {t.pressEMiddle}{' '}
-          {translateInteractableVerb(hud.nearbyInteractable.actionVerb, lang)}{' '}
-          {hud.nearbyInteractable.label}
-        </div>
-      )}
+      {/* Contextual Interaction Prompt (adapts dynamically to Controller / Keyboard / Touch) */}
+      {!showMobileControls && !hud.buildMode?.active && hud.nearbyInteractable && (() => {
+        const promptParts = formatInteractPromptParts({
+          actionVerb: translateInteractableVerb(hud.nearbyInteractable.actionVerb, lang),
+          targetLabel: hud.nearbyInteractable.label,
+          lang,
+          activeInputDevice: controllerSnapshot?.activeInputDevice ?? 'keyboard_mouse',
+          controllerProfile: controllerSnapshot?.activeProfile ?? 'generic',
+          customMappings: controllerSettings?.customMappings,
+        });
+        return (
+          <div
+            dir={isRtl ? 'rtl' : 'ltr'}
+            data-testid="hud-interact-prompt"
+            className="absolute bottom-14 left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#0d1712]/88 border border-[#e5a93c]/50 text-xs sm:text-sm font-medium text-[#f5f8f2] whitespace-nowrap shadow-md"
+          >
+            {promptParts.prefix}{' '}
+            <span className="font-mono-num font-bold text-[#e5a93c]">
+              {promptParts.glyph}
+            </span>{' '}
+            {promptParts.middle} {promptParts.actionText}
+          </div>
+        );
+      })()}
 
 
 

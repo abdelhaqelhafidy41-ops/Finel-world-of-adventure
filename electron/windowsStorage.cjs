@@ -23,10 +23,13 @@ const FILE_MODS_CONFIG = 'mods-config.json';
 
 const STANDARD_MOD_FOLDERS = Object.freeze([
   'assets',
+  'data',
   'models',
   'textures',
   'sounds',
   'music',
+  'animations',
+  'effects',
   'items',
   'weapons',
   'armor',
@@ -40,9 +43,14 @@ const STANDARD_MOD_FOLDERS = Object.freeze([
   'monsters',
   'npcs',
   'buildings',
+  'structures',
   'decorations',
+  'blocks',
+  'biomes',
   'quests',
+  'dialogues',
   'loot_tables',
+  'world_rules',
   'localization',
   'spawns',
   'events',
@@ -62,14 +70,27 @@ const MOD_CONTENT_FOLDERS = new Set([
   'monsters',
   'npcs',
   'buildings',
+  'structures',
   'decorations',
+  'blocks',
+  'biomes',
   'quests',
   'dialogues',
   'dialogue',
   'loot_tables',
+  'world_rules',
+  'animations',
+  'effects',
   'localization',
   'spawns',
   'events',
+]);
+
+const MOD_CONTAINER_FOLDERS = new Set([
+  'data',
+  'content',
+  'definitions',
+  'registry',
 ]);
 
 const MOD_ASSET_FOLDERS = new Set([
@@ -175,6 +196,7 @@ const SETTINGS_FILE_MAP = Object.freeze({
   graphics: 'graphics-settings.json',
   audio: 'audio-settings.json',
   controls: 'controls-settings.json',
+  controller: 'controller-settings.json',
   language: 'language-settings.json',
   mods: 'mods-config.json',
 });
@@ -1064,20 +1086,27 @@ function createDesktopStorageManager({ getDocumentsPath, getUserDataPath, platfo
         const relParts = rel.split('/');
         const rawTop = relParts[0] || '';
         const topFolder = normalizeModContentFolderName(rawTop);
-        const rawSecond = rawTop.toLowerCase() === 'assets' ? relParts[1] : null;
+        const rawSecond =
+          (rawTop.toLowerCase() === 'assets' || MOD_CONTAINER_FOLDERS.has(topFolder)) && relParts.length > 2
+            ? relParts[1]
+            : rawTop.toLowerCase() === 'assets'
+              ? relParts[1]
+              : null;
         const secondFolder = rawSecond ? normalizeModContentFolderName(rawSecond) : null;
         const contentCat = MOD_CONTENT_FOLDERS.has(topFolder)
           ? topFolder
           : secondFolder && MOD_CONTENT_FOLDERS.has(secondFolder)
             ? secondFolder
-            : ext === '.json' && secondFolder && secondFolder !== 'models'
-              ? secondFolder
-              : ext === '.json' &&
-                  relParts.length > 1 &&
-                  rawTop.toLowerCase() !== 'assets' &&
-                  topFolder !== 'models'
-                ? topFolder
-                : null;
+            : ext === '.json' && MOD_CONTAINER_FOLDERS.has(topFolder)
+              ? topFolder
+              : ext === '.json' && secondFolder && secondFolder !== 'models'
+                ? secondFolder
+                : ext === '.json' &&
+                    relParts.length > 1 &&
+                    rawTop.toLowerCase() !== 'assets' &&
+                    topFolder !== 'models'
+                  ? topFolder
+                  : null;
         const category = contentCat
           ? contentCat
           : secondFolder && MOD_ASSET_FOLDERS.has(secondFolder)
@@ -1213,7 +1242,12 @@ function createDesktopStorageManager({ getDocumentsPath, getUserDataPath, platfo
         const parts = rel.split('/');
         const rawTop = parts[0] || '';
         const topFolder = normalizeModContentFolderName(rawTop);
-        const rawSecond = rawTop.toLowerCase() === 'assets' && parts.length > 1 ? parts[1] : null;
+        const rawSecond =
+          (rawTop.toLowerCase() === 'assets' || MOD_CONTAINER_FOLDERS.has(topFolder)) && parts.length > 2
+            ? parts[1]
+            : rawTop.toLowerCase() === 'assets' && parts.length > 1
+              ? parts[1]
+              : null;
         const secondFolder = rawSecond ? normalizeModContentFolderName(rawSecond) : null;
         if (STANDARD_MOD_FOLDERS.includes(topFolder) && (entry.isDir || parts.length > 1)) {
           presentFoldersSet.add(topFolder);
@@ -1249,14 +1283,16 @@ function createDesktopStorageManager({ getDocumentsPath, getUserDataPath, platfo
           ? topFolder
           : secondFolder && MOD_CONTENT_FOLDERS.has(secondFolder)
             ? secondFolder
-            : ext === '.json' && secondFolder && secondFolder !== 'models'
-              ? secondFolder
-              : ext === '.json' &&
-                  parts.length > 1 &&
-                  rawTop.toLowerCase() !== 'assets' &&
-                  topFolder !== 'models'
-                ? topFolder
-                : null;
+            : ext === '.json' && MOD_CONTAINER_FOLDERS.has(topFolder)
+              ? topFolder
+              : ext === '.json' && secondFolder && secondFolder !== 'models'
+                ? secondFolder
+                : ext === '.json' &&
+                    parts.length > 1 &&
+                    rawTop.toLowerCase() !== 'assets' &&
+                    topFolder !== 'models'
+                  ? topFolder
+                  : null;
         if (contentCat && ext === '.json') {
           if (entry.uncompressedSize > MAX_JSON_ENTRY_BYTES) {
             contentFiles.push({
@@ -1747,12 +1783,12 @@ function createDesktopStorageManager({ getDocumentsPath, getUserDataPath, platfo
           const relParts = item.rel.split('/');
           const relTop = normalizeModContentFolderName(relParts[0]);
           const relSecond =
-            (relParts[0] || '').toLowerCase() === 'assets' && relParts[1]
+            ((relParts[0] || '').toLowerCase() === 'assets' || MOD_CONTAINER_FOLDERS.has(relTop)) && relParts[1]
               ? normalizeModContentFolderName(relParts[1])
               : null;
           const relExt = path.extname(item.rel).toLowerCase();
           if (
-            ((MOD_CONTENT_FOLDERS.has(relTop) || (relSecond && MOD_CONTENT_FOLDERS.has(relSecond))) &&
+            ((MOD_CONTENT_FOLDERS.has(relTop) || MOD_CONTAINER_FOLDERS.has(relTop) || (relSecond && MOD_CONTENT_FOLDERS.has(relSecond))) &&
               relExt === '.json') ||
             relExt === '.woa3d'
           ) {

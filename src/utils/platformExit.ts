@@ -39,7 +39,7 @@ export interface DesktopSettingsStorageApi {
     error?: string;
   }>;
   writeSetting: (
-    settingKey: 'game' | 'graphics' | 'audio' | 'controls' | 'language',
+    settingKey: 'game' | 'graphics' | 'audio' | 'controls' | 'controller' | 'language',
     payload: Record<string, unknown>,
   ) => Promise<{ ok: boolean; error?: string }>;
   readProfile: () => Promise<{
@@ -216,6 +216,13 @@ interface AndroidNativeBridgeApi {
   requestImportModPackage?: () => void;
   setOrientation?: (mode: string) => void;
   getOrientation?: () => string;
+  getControllersSnapshotJson?: () => string;
+  vibrateController?: (
+    deviceId: number,
+    durationMs: number,
+    strongMagnitude: number,
+    weakMagnitude: number,
+  ) => boolean;
 }
 
 interface CapacitorGlobal {
@@ -231,6 +238,7 @@ declare global {
     __onAndroidStorageStatusChanged?: (statusJson: string) => void;
     __onAndroidModImported?: (resultJson: string) => void;
     __onAndroidModInstallProgress?: (progressJson: string) => void;
+    __onAndroidControllerUpdate?: (payloadJson: string) => void;
   }
 }
 

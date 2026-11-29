@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import {
-  buildGroupFromWoa3dModel,
-  resolveExternalWoa3dModel,
+  buildGroupFromModelPath,
 } from '../../mods/Woa3dModelBuilder';
 import { AxeWeapon } from './AxeWeapon';
 import { BowWeapon } from './BowWeapon';
@@ -89,9 +88,10 @@ export class ModDataWeapon extends Weapon {
   }
 
   protected buildViewMesh(): THREE.Group {
-    const model = resolveExternalWoa3dModel(this.stats.modelPath);
-    if (model) {
-      const built = buildGroupFromWoa3dModel(model, { categoryHint: 'weapons' });
+    const built = buildGroupFromModelPath(this.stats.modelPath, {
+      categoryHint: 'weapons',
+    });
+    if (built) {
       this.disposables.push(...built.disposables);
       return built.group;
     }

@@ -12,6 +12,7 @@ import type {
   BuildingPermissionScope,
   PlacementValidationReason,
 } from '../building/buildingTypes';
+import type { ControllerLogicalAction } from '../input/ControllerTypes';
 
 import { syncLanguageSettingToAndroid } from '../settings/AndroidSettingsSync';
 import { syncLanguageSettingToWindows } from '../settings/WindowsSettingsSync';
@@ -1612,6 +1613,14 @@ export interface UiStrings {
   modsAssetsFilesLabel: string;
   modsIncompatibleAssetsLabel: string;
   modsFoldersLabel: string;
+  modsResolutionPipelineTitle: string;
+  modsNoResolutionTraces: string;
+  modsResolutionEntriesCount: (count: number) => string;
+  modsStructuredDiagnosticsTitle: string;
+  modsDiagnosticContentLabel: string;
+  modsDiagnosticTypeLabel: string;
+  modsDiagnosticFileLabel: string;
+  modsDiagnosticAssetLabel: string;
   modsCloseDetailsBtn: string;
   modsClearSummaryInvalidMod: string;
   modsClearSummaryUnsupportedVersion: (required: string, current: string) => string;
@@ -1740,6 +1749,52 @@ export interface UiStrings {
   modsEventExecutionsLabel: string;
   modsEventMenuPreviewHint: string;
   modsEventStatusLabel: (status: string) => string;
+  // Physical Game Controller Support
+  controllerConnectedNotice: (name: string) => string;
+  controllerDisconnectedNotice: (name: string) => string;
+  hideTouchControlsBtn: string;
+  showTouchControlsBtn: string;
+  hideTouchControlsToggleLabel: string;
+  controllersSectionTitle: string;
+  controllersSectionSubtitle: string;
+  controllerConnectedLabel: string;
+  controllerNoDeviceTitle: string;
+  controllerNoDeviceHint: string;
+  controllerFamilyAuto: string;
+  controllerFamilyPs3: string;
+  controllerFamilyPs4: string;
+  controllerFamilyXbox: string;
+  controllerFamilyGeneric: string;
+  controllerTransportUsb: string;
+  controllerTransportBluetooth: string;
+  controllerTransportUnknown: string;
+  controllerProfileLabel: string;
+  controllerSlotLabel: string;
+  controllerSlotN: (slotNum: number) => string;
+  controllerVibrationSupported: string;
+  controllerVibrationUnsupported: string;
+  controllerDiagramTitle: string;
+  controllerDiagramHint: string;
+  controllerCustomRemappedBadge: string;
+  controllerBindingsTitle: string;
+  controllerChangeBtn: string;
+  controllerCancelCaptureBtn: string;
+  controllerPressDesiredPrompt: (actionName: string) => string;
+  controllerConflictSwappedNotice: (btnLabel: string, swappedAction: string) => string;
+  controllerEssentialWarningNotice: string;
+  controllerResetDefaultsBtn: string;
+  controllerResetDoneNotice: string;
+  controllerDeadZoneLabel: string;
+  controllerMoveSensitivityLabel: string;
+  controllerCameraSensitivityLabel: string;
+  controllerInvertYLabel: string;
+  controllerInvertXLabel: string;
+  controllerVibrationLabel: string;
+  controllerVibrationIntensityLabel: string;
+  controllerTestRumbleBtn: string;
+  controllerVibrationOn: string;
+  controllerVibrationOff: string;
+  controllerActionLabels: Record<ControllerLogicalAction, string>;
 }
 
 export const UI_TEXT: Record<Language, UiStrings> = {
@@ -2995,6 +3050,14 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     modsAssetsFilesLabel: 'Compatible Assets',
     modsIncompatibleAssetsLabel: 'Incompatible Assets (Skipped)',
     modsFoldersLabel: 'Standard Mod Folders',
+    modsResolutionPipelineTitle: 'Content Resolution Pipeline',
+    modsNoResolutionTraces: 'No data files parsed in this mod package.',
+    modsResolutionEntriesCount: (count) => `${count} ${count === 1 ? 'entry' : 'entries'}`,
+    modsStructuredDiagnosticsTitle: 'Structured Content & Asset Diagnostics',
+    modsDiagnosticContentLabel: 'Content',
+    modsDiagnosticTypeLabel: 'Type',
+    modsDiagnosticFileLabel: 'Data File',
+    modsDiagnosticAssetLabel: 'Asset',
     modsCloseDetailsBtn: 'Close',
     modsClearSummaryInvalidMod: 'Invalid mod: missing or malformed mod.json or required metadata.',
     modsClearSummaryUnsupportedVersion: (required, current) =>
@@ -3161,6 +3224,73 @@ export const UI_TEXT: Record<Language, UiStrings> = {
         default:
           return status;
       }
+    },
+    controllerConnectedNotice: (name) => `Controller connected: ${name}`,
+    controllerDisconnectedNotice: (name) => `Controller disconnected: ${name}`,
+    hideTouchControlsBtn: 'Hide Touch Controls',
+    showTouchControlsBtn: 'Show Touch Controls',
+    hideTouchControlsToggleLabel: 'Hide Touch Controls While Controller Connected',
+    controllersSectionTitle: 'Controllers & Gamepad',
+    controllersSectionSubtitle:
+      'Bluetooth, USB, and OTG physical gamepads with live button mapping & vibration.',
+    controllerConnectedLabel: 'Connected Controller',
+    controllerNoDeviceTitle: 'No physical controller detected',
+    controllerNoDeviceHint:
+      'Connect a PS3, PS4, Xbox, XInput, or Bluetooth/USB controller and press any button.',
+    controllerFamilyAuto: 'Auto Detect',
+    controllerFamilyPs3: 'PS3',
+    controllerFamilyPs4: 'PS4',
+    controllerFamilyXbox: 'Xbox',
+    controllerFamilyGeneric: 'Generic',
+    controllerTransportUsb: 'USB',
+    controllerTransportBluetooth: 'Bluetooth',
+    controllerTransportUnknown: 'Wired / Wireless',
+    controllerProfileLabel: 'Controller Layout Profile',
+    controllerSlotLabel: 'Active Player Slot',
+    controllerSlotN: (slotNum) => `Slot ${slotNum}`,
+    controllerVibrationSupported: 'Vibration supported',
+    controllerVibrationUnsupported: 'Vibration not reported by device/driver',
+    controllerDiagramTitle: 'Interactive Controller Diagram',
+    controllerDiagramHint:
+      'Tap a button on the controller diagram or in the list below to highlight and remap it.',
+    controllerCustomRemappedBadge: 'Custom',
+    controllerBindingsTitle: 'Button Mapping',
+    controllerChangeBtn: 'Change',
+    controllerCancelCaptureBtn: 'Cancel',
+    controllerPressDesiredPrompt: (actionName) =>
+      `Press desired controller button for ${actionName}...`,
+    controllerConflictSwappedNotice: (btnLabel, swappedAction) =>
+      `${btnLabel} swapped with ${swappedAction}.`,
+    controllerEssentialWarningNotice:
+      'Essential actions (Jump, Attack, Interact, Pause) cannot be left unbound.',
+    controllerResetDefaultsBtn: 'Reset to Default',
+    controllerResetDoneNotice: 'Controller bindings and tuning reset to defaults.',
+    controllerDeadZoneLabel: 'Analog Dead Zone',
+    controllerMoveSensitivityLabel: 'Movement Sensitivity',
+    controllerCameraSensitivityLabel: 'Camera Sensitivity',
+    controllerInvertYLabel: 'Invert Controller Y-Axis',
+    controllerInvertXLabel: 'Invert Controller X-Axis',
+    controllerVibrationLabel: 'Controller Vibration',
+    controllerVibrationIntensityLabel: 'Vibration Intensity',
+    controllerTestRumbleBtn: 'Test Vibration',
+    controllerVibrationOn: 'On',
+    controllerVibrationOff: 'Off',
+    controllerActionLabels: {
+      jump: 'Jump',
+      attack: 'Attack / Shoot',
+      aim: 'Aim / Focus',
+      interact: 'Interact / Confirm',
+      crouch: 'Crouch / Back',
+      sprint: 'Sprint',
+      useItem: 'Use Item',
+      prevItem: 'Previous Item',
+      nextItem: 'Next Item',
+      inventory: 'Inventory / Pack',
+      map: 'World Map',
+      questJournal: 'Quest Journal',
+      cameraMode: 'Camera Perspective',
+      buildMode: 'Build Mode',
+      pause: 'Pause / Menu',
     },
   },
   ar: {
@@ -4414,6 +4544,14 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     modsAssetsFilesLabel: 'الأصول المتوافقة',
     modsIncompatibleAssetsLabel: 'أصول غير متوافقة (تم تجاوزها)',
     modsFoldersLabel: 'مجلدات المود القياسية',
+    modsResolutionPipelineTitle: 'مسار معالجة وتصنيف المحتوى',
+    modsNoResolutionTraces: 'لم يتم تحليل أي ملفات بيانات في حزمة المود هذه.',
+    modsResolutionEntriesCount: (count) => (count === 1 ? 'عنصر واحد' : `${count} عناصر`),
+    modsStructuredDiagnosticsTitle: 'التشخيص الهيكلي للمحتوى والأصول',
+    modsDiagnosticContentLabel: 'المحتوى',
+    modsDiagnosticTypeLabel: 'النوع',
+    modsDiagnosticFileLabel: 'ملف البيانات',
+    modsDiagnosticAssetLabel: 'الأصل',
     modsCloseDetailsBtn: 'إغلاق',
     modsClearSummaryInvalidMod: 'مود غير صالح: ملف mod.json مفقود أو غير مكتمل أو يفتقد البيانات المطلوبة.',
     modsClearSummaryUnsupportedVersion: (required, current) =>
@@ -4580,6 +4718,73 @@ export const UI_TEXT: Record<Language, UiStrings> = {
         default:
           return status;
       }
+    },
+    controllerConnectedNotice: (name) => `تم توصيل يد التحكم: ${name}`,
+    controllerDisconnectedNotice: (name) => `تم فصل يد التحكم: ${name}`,
+    hideTouchControlsBtn: 'إخفاء أزرار اللمس',
+    showTouchControlsBtn: 'إظهار أزرار اللمس',
+    hideTouchControlsToggleLabel: 'إخفاء أزرار اللمس أثناء توصيل يد التحكم',
+    controllersSectionTitle: 'أيادي التحكم والغيم باد',
+    controllersSectionSubtitle:
+      'دعم بلوتوث وUSB وOTG لأيادي التحكم مع تخصيص الأزرار والاهتزاز.',
+    controllerConnectedLabel: 'يد التحكم المتصلة',
+    controllerNoDeviceTitle: 'لم يتم اكتشاف يد تحكم',
+    controllerNoDeviceHint:
+      'وصّل يد تحكم PS3 أو PS4 أو Xbox أو XInput عبر بلوتوث أو USB واضغط أي زر.',
+    controllerFamilyAuto: 'تلقائي',
+    controllerFamilyPs3: 'PS3',
+    controllerFamilyPs4: 'PS4',
+    controllerFamilyXbox: 'Xbox',
+    controllerFamilyGeneric: 'عامة',
+    controllerTransportUsb: 'USB',
+    controllerTransportBluetooth: 'بلوتوث',
+    controllerTransportUnknown: 'سلكي / لاسلكي',
+    controllerProfileLabel: 'ملف تخطيط يد التحكم',
+    controllerSlotLabel: 'منفذ اللاعب النشط',
+    controllerSlotN: (slotNum) => `منفذ ${slotNum}`,
+    controllerVibrationSupported: 'الاهتزاز مدعوم',
+    controllerVibrationUnsupported: 'الاهتزاز غير مدعوم أو غير متاح من النظام',
+    controllerDiagramTitle: 'مخطط يد التحكم التفاعلي',
+    controllerDiagramHint:
+      'اضغط على أي زر في المخطط أو القائمة لإبرازه وإعادة تعيين وظيفته.',
+    controllerCustomRemappedBadge: 'مخصص',
+    controllerBindingsTitle: 'تعيين الأزرار',
+    controllerChangeBtn: 'تغيير',
+    controllerCancelCaptureBtn: 'إلغاء',
+    controllerPressDesiredPrompt: (actionName) =>
+      `اضغط الزر المطلوب في يد التحكم لـ ${actionName}...`,
+    controllerConflictSwappedNotice: (btnLabel, swappedAction) =>
+      `تم تبديل ${btnLabel} مع ${swappedAction}.`,
+    controllerEssentialWarningNotice:
+      'لا يمكن ترك الأزرار الأساسية (القفز، الهجوم، التفاعل، الإيقاف) دون تعيين.',
+    controllerResetDefaultsBtn: 'استعادة الافتراضي',
+    controllerResetDoneNotice: 'تمت استعادة إعدادات وتعيينات يد التحكم الافتراضية.',
+    controllerDeadZoneLabel: 'المنطقة الميتة للعصا (Dead Zone)',
+    controllerMoveSensitivityLabel: 'حساسية الحركة',
+    controllerCameraSensitivityLabel: 'حساسية الكاميرا',
+    controllerInvertYLabel: 'عكس المحور العمودي Y',
+    controllerInvertXLabel: 'عكس المحور الأفقي X',
+    controllerVibrationLabel: 'اهتزاز يد التحكم',
+    controllerVibrationIntensityLabel: 'قوة الاهتزاز',
+    controllerTestRumbleBtn: 'اختبار الاهتزاز',
+    controllerVibrationOn: 'تشغيل',
+    controllerVibrationOff: 'إيقاف',
+    controllerActionLabels: {
+      jump: 'القفز',
+      attack: 'الهجوم / إطلاق السهم',
+      aim: 'التصويب / التركيز',
+      interact: 'التفاعل / التأكيد',
+      crouch: 'الانحناء / رجوع',
+      sprint: 'الجري السريع',
+      useItem: 'استخدام عنصر',
+      prevItem: 'السلاح السابق',
+      nextItem: 'السلاح التالي',
+      inventory: 'الحقيبة',
+      map: 'خريطة العالم',
+      questJournal: 'سجل المهام',
+      cameraMode: 'تغيير زاوية الكاميرا',
+      buildMode: 'وضع البناء',
+      pause: 'الإيقاف / القائمة',
     },
   },
 };

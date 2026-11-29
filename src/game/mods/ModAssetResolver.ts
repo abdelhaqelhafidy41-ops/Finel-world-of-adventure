@@ -89,11 +89,14 @@ export function normalizeModAssetPath(
   }
 
   let relInput = trimmed;
+  let hadGenericModScheme = false;
   const schemeSep = trimmed.indexOf('://');
   if (schemeSep >= 0) {
     const schemeMod = trimmed.slice(0, schemeSep).trim();
     relInput = trimmed.slice(schemeSep + 3);
-    if (schemeMod.toLowerCase() !== 'mod' && schemeMod !== modId) {
+    if (schemeMod.toLowerCase() === 'mod') {
+      hadGenericModScheme = true;
+    } else if (schemeMod.toLowerCase() !== modId.toLowerCase()) {
       return {
         ok: false,
         code: 'CROSS_MOD_ASSET_FORBIDDEN',
@@ -102,13 +105,30 @@ export function normalizeModAssetPath(
     }
   }
 
-  const relativePath = sanitizeRelativeSegments(relInput);
+  let relativePath = sanitizeRelativeSegments(relInput);
   if (!relativePath) {
     return {
       ok: false,
       code: 'UNSAFE_ASSET_PATH',
       message: `Unsafe or invalid mod asset path "${trimmed}" (path traversal and absolute paths are forbidden).`,
     };
+  }
+
+  if (hadGenericModScheme) {
+    const segs = relativePath.split('/');
+    if (segs.length > 1 && segs[0].toLowerCase() === modId.toLowerCase()) {
+      relativePath = segs.slice(1).join('/');
+    } else if (
+      segs.length > 1 &&
+      /^[a-z0-9][a-z0-9._-]*\.[a-z0-9._-]+$/i.test(segs[0]) &&
+      segs[0].toLowerCase() !== modId.toLowerCase()
+    ) {
+      return {
+        ok: false,
+        code: 'CROSS_MOD_ASSET_FORBIDDEN',
+        message: `Mod "${modId}" cannot reference asset path belonging to "${segs[0]}" ("${trimmed}").`,
+      };
+    }
   }
 
   const ext = getExtLower(relativePath);
@@ -276,14 +296,11 @@ export class ModAssetResolver {
     return refs ? Array.from(refs) : [];
   }
 
-  public async resolveDataUrl(canonicalRef: string): Promise<string | null> {
-    const cached = this.dataUrlCache.get(canonicalRef);
-    if (cached) return cached;
-
+  public async resolveAssetRead(canonicalRef: string): Promise<ModAssetReadResult | null> {
     const entry = this.lookupEntry(canonicalRef);
     const parsed = parseCanonicalAssetRef(canonicalRef);
-    if (!entry && (!parsed || !this.reader)) return null;
     if (!this.reader) return null;
+    if (!entry && !parsed) return null;
 
     const targetModId = entry?.modId ?? parsed?.modId;
     const sourceId =
@@ -293,8 +310,16 @@ export class ModAssetResolver {
     const readRelPath = entry?.relativePath ?? parsed?.relativePath;
     if (!readRelPath) return null;
 
-    const result = await this.reader(sourceId, readRelPath);
-    if (!result.ok || !result.base64) {
+    return this.reader(sourceId, readRelPath);
+  }
+
+  public async resolveDataUrl(canonicalRef: string): Promise<string | null> {
+    const cached = this.dataUrlCache.get(canonicalRef);
+    if (cached) return cached;
+
+    const entry = this.lookupEntry(canonicalRef);
+    const result = await this.resolveAssetRead(canonicalRef);
+    if (!result || !result.ok || !result.base64) {
       return null;
     }
 

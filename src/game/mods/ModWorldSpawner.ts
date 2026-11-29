@@ -39,7 +39,10 @@ import type {
   ModSpawnDiagnosticEntry,
   ModSpawnVec3,
 } from './ModSpawnConfig';
-import { resolveExternalWoa3dModel } from './Woa3dModelBuilder';
+import {
+  isExternalMeshModelPath,
+  resolveExternalWoa3dModel,
+} from './Woa3dModelBuilder';
 import type { ModGenericEntityDescriptor } from './modTypes';
 
 export interface ModWorldSpawnerDeps {
@@ -795,7 +798,11 @@ export class ModWorldSpawner {
 
     if (content.modelPath) {
       const model = resolveExternalWoa3dModel(content.modelPath);
-      if (!model) {
+      const hasExternalMesh =
+        !model &&
+        isExternalMeshModelPath(content.modelPath) &&
+        this.deps.modManager.hasAssetReference(content.modelPath);
+      if (!model && !hasExternalMesh) {
         state.errorCode = 'SPAWN_MODEL_MISSING';
         state.errorMessage = `Model "${content.modelPath}" for "${rule.contentId}" could not be loaded.`;
         state.lastDiagnosticStatus = 'failed';
@@ -1576,6 +1583,9 @@ export class ModWorldSpawner {
         modId: rule.modId,
         modContentId: rule.contentId,
         modSpawnId: rule.spawnId,
+        modelPath: content.modelPath ?? content.entity?.modelPath,
+        texturePath: content.entity?.texturePath,
+        sounds: content.entity?.sounds,
         materializeNow: true,
       });
     } else if (type === 'animal') {
@@ -1600,6 +1610,9 @@ export class ModWorldSpawner {
         modId: rule.modId,
         modContentId: rule.contentId,
         modSpawnId: rule.spawnId,
+        modelPath: content.modelPath ?? content.entity?.modelPath,
+        texturePath: content.entity?.texturePath,
+        sounds: content.entity?.sounds,
         seed: hashSeed(inst.instanceId, this.worldSeed),
         variant: inst.index % 3,
       });
@@ -1874,6 +1887,9 @@ export class ModWorldSpawner {
       isModSpawn: true,
       modSpawnId: inst.rule.spawnId,
       modId: inst.rule.modId,
+      ...(ent?.modelPath ? { modelPath: ent.modelPath } : {}),
+      ...(ent?.texturePath ? { texturePath: ent.texturePath } : {}),
+      ...(ent?.sounds ? { sounds: ent.sounds } : {}),
       chunkKey: inst.chunkKey,
       seed: hashSeed(inst.instanceId, this.worldSeed),
     };
@@ -2322,6 +2338,9 @@ export class ModWorldSpawner {
             respawnDelaySeconds: 0,
             modId: opts.modId,
             modContentId: cid,
+            ...(ent.modelPath ? { modelPath: ent.modelPath } : {}),
+            ...(ent.texturePath ? { texturePath: ent.texturePath } : {}),
+            ...(ent.sounds ? { sounds: ent.sounds } : {}),
             materializeNow: true,
           });
           return true;
@@ -2373,6 +2392,9 @@ export class ModWorldSpawner {
             stationary: opts.behavior === 'stationary' || raw.stationary === true,
             modId: opts.modId,
             seed: hashSeed(instanceId, this.worldSeed),
+            ...(ent.modelPath ? { modelPath: ent.modelPath } : {}),
+            ...(ent.texturePath ? { texturePath: ent.texturePath } : {}),
+            ...(ent.sounds ? { sounds: ent.sounds } : {}),
           });
           return true;
         }

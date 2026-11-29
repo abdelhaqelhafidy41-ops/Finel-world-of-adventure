@@ -329,6 +329,12 @@ export function normalizeModSpawnContentType(
     case 'decor':
     case 'furniture':
     case 'prop':
+    case 'block':
+    case 'blocks':
+    case 'tile':
+    case 'tiles':
+    case 'voxel':
+    case 'voxels':
       return 'decoration';
     default:
       return null;
@@ -417,7 +423,13 @@ function parseConditions(
       ? triggersObj.onNewWorld
       : typeof condObj.onNewWorld === 'boolean'
         ? condObj.onNewWorld
-        : true;
+        : typeof triggersObj.spawnOnWorldCreation === 'boolean'
+          ? triggersObj.spawnOnWorldCreation
+          : typeof condObj.spawnOnWorldCreation === 'boolean'
+            ? condObj.spawnOnWorldCreation
+            : typeof raw.spawnOnWorldCreation === 'boolean'
+              ? raw.spawnOnWorldCreation
+              : true;
   const onWorldLoad =
     typeof triggersObj.onWorldLoad === 'boolean'
       ? triggersObj.onWorldLoad

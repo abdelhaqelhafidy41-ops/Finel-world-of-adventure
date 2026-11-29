@@ -77,6 +77,9 @@ export class AudioManager {
   private static externalModSoundProvider:
     | ((soundId: string) => ModSoundDescriptor | undefined)
     | null = null;
+  private static externalModAssetUrlProvider:
+    | ((canonicalRef: string) => Promise<string | null>)
+    | null = null;
 
   public readonly sfx: SoundEngine;
   public readonly music: MenuMusicManager;
@@ -89,6 +92,12 @@ export class AudioManager {
     provider: ((soundId: string) => ModSoundDescriptor | undefined) | null,
   ): void {
     AudioManager.externalModSoundProvider = provider;
+  }
+
+  public static setExternalModAssetUrlProvider(
+    provider: ((canonicalRef: string) => Promise<string | null>) | null,
+  ): void {
+    AudioManager.externalModAssetUrlProvider = provider;
   }
 
   constructor(initialAudio?: Partial<AudioSettings>) {
@@ -107,6 +116,60 @@ export class AudioManager {
       return undefined;
     }
     return AudioManager.externalModSoundProvider?.(soundId);
+  }
+
+  public playModSoundRefOrId(
+    soundRefOrId: string | undefined,
+    opts: PlayCueOptions = {},
+  ): boolean {
+    if (this.disposed || !soundRefOrId || typeof soundRefOrId !== 'string') {
+      return false;
+    }
+    const trimmed = soundRefOrId.trim();
+    if (!trimmed) return false;
+
+    if (trimmed in AUDIO_CUE_REGISTRY && this.sfx.playCue(trimmed, opts)) {
+      return true;
+    }
+
+    const desc = this.getModSoundDescriptor(trimmed);
+    const assetPath =
+      desc?.audioPath ??
+      (trimmed.startsWith('mod://') ||
+      /^[a-z0-9._-]+:\/\//i.test(trimmed) ||
+      /\.(wav|mp3|ogg|webm|flac|m4a|aac)$/i.test(trimmed)
+        ? trimmed
+        : undefined);
+    if (!assetPath) {
+      return false;
+    }
+
+    const levels = this.getEffectiveCategoryLevels();
+    const busKey =
+      desc?.bus === 'ambient'
+        ? 'ambient'
+        : desc?.bus === 'ui'
+          ? 'ui'
+          : desc?.bus === 'music'
+            ? 'music'
+            : 'sfx';
+    const baseVolume = desc?.volume ?? 0.8;
+    const effectiveVol = Math.max(0, Math.min(1, baseVolume * (levels[busKey] ?? 1)));
+    if (effectiveVol <= 0.005 || typeof Audio === 'undefined') {
+      return true;
+    }
+
+    const resolver = AudioManager.externalModAssetUrlProvider;
+    if (!resolver) return false;
+    void resolver(assetPath)
+      .then((url) => {
+        if (!url || this.disposed) return;
+        const audio = new Audio(url);
+        audio.volume = effectiveVol;
+        void audio.play().catch(() => {});
+      })
+      .catch(() => {});
+    return true;
   }
 
   public getSceneMode(): AudioSceneMode {

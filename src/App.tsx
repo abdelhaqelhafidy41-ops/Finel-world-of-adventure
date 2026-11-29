@@ -9,6 +9,15 @@ import {
   saveMobileSettings,
   shouldShowMobileControls,
 } from './game/input/MobileLayoutStore';
+import { getControllerManager } from './game/input/ControllerManager';
+import {
+  createDefaultControllerSettings,
+  shouldShowTouchControlsWithController,
+} from './game/input/ControllerSettingsStore';
+import type {
+  ControllerManagerSnapshot,
+  ControllerSettings,
+} from './game/input/ControllerTypes';
 import {
   DEFAULT_MOBILE_SETTINGS,
   type ActiveModal,
@@ -330,10 +339,23 @@ export default function App() {
     useState<DebugPerformanceSnapshot | null>(null);
   const [liveFps, setLiveFps] = useState(60);
 
-  const showMobileControls = shouldShowMobileControls(
+  const [controllerSettings, setControllerSettings] =
+    useState<ControllerSettings>(() => getControllerManager().getSettings());
+  const [controllerSnapshot, setControllerSnapshot] =
+    useState<ControllerManagerSnapshot>(() =>
+      getControllerManager().getSnapshot(),
+    );
+
+  const baseShowMobileControls = shouldShowMobileControls(
     mobileSettings,
     isTouchHardware,
   );
+  const showMobileControls = shouldShowTouchControlsWithController({
+    baseShowMobileControls,
+    anyControllerConnected: controllerSnapshot.anyControllerConnected,
+    controllerSettings,
+    customizeMode: activeModal === 'customizeControls',
+  });
   const settingsRef = useRef<GameSettings>(settings);
   settingsRef.current = settings;
   const graphicsSettingsRef = useRef<GraphicsSettings>(graphicsSettings);
@@ -462,6 +484,7 @@ export default function App() {
         setGraphicsSettings(nextGfx);
         setExtendedSettings(nextExt);
         setMobileSettings(nextMobile);
+        setControllerSettings(getControllerManager().reloadSettings());
         setSettings({
           mouseSensitivity: nextExt.camera.sensitivity,
           muted: nextExt.audio.muted,
@@ -493,6 +516,7 @@ export default function App() {
           setGraphicsSettings(nextGfx);
           setExtendedSettings(nextExt);
           setMobileSettings(nextMobile);
+          setControllerSettings(getControllerManager().reloadSettings());
           setSettings({
             mouseSensitivity: nextExt.camera.sensitivity,
             muted: nextExt.audio.muted,
@@ -528,8 +552,31 @@ export default function App() {
       }
     };
 
+    const ctrlMgr = getControllerManager();
+    ctrlMgr.init();
+    setControllerSnapshot(ctrlMgr.getSnapshot());
+    setControllerSettings(ctrlMgr.getSettings());
+    const unsubCtrlSnap = ctrlMgr.subscribe((snap) => {
+      if (!cancelled) setControllerSnapshot(snap);
+    });
+    const unsubCtrlSettings = ctrlMgr.subscribeSettings((next) => {
+      if (!cancelled) setControllerSettings(next);
+    });
+    const unsubCtrlNotice = ctrlMgr.subscribeNotices((evt) => {
+      if (cancelled) return;
+      const t = UI_TEXT[languageRef.current];
+      showNotice(
+        evt.kind === 'connected'
+          ? t.controllerConnectedNotice(evt.controller.displayName)
+          : t.controllerDisconnectedNotice(evt.controller.displayName),
+      );
+    });
+
     return () => {
       cancelled = true;
+      unsubCtrlSnap();
+      unsubCtrlSettings();
+      unsubCtrlNotice();
       delete window.__onAndroidStorageStatusChanged;
       window.clearTimeout(noticeTimerRef.current);
       void ProfileManager.flushStatsDelta();
@@ -539,7 +586,7 @@ export default function App() {
       audioManagerRef.current?.dispose();
       audioManagerRef.current = null;
     };
-  }, [refreshSaveSlots]);
+  }, [refreshSaveSlots, showNotice]);
 
   // Persist active world silently when mobile/desktop app goes to background or closes
   useEffect(() => {
@@ -792,9 +839,9 @@ export default function App() {
 
   // Sync mobile touch mode, mobile settings, and modal pause state with engine
   useEffect(() => {
-    engineRef.current?.setTouchMode(showMobileControls);
+    engineRef.current?.setTouchMode(baseShowMobileControls);
     engineRef.current?.updateMobileSettings(mobileSettings);
-  }, [showMobileControls, mobileSettings, phase]);
+  }, [baseShowMobileControls, mobileSettings, phase]);
 
   useEffect(() => {
     engineRef.current?.setModalOpen(activeModal !== 'none');
@@ -807,15 +854,11 @@ export default function App() {
     engineRef.current?.setDebugOverlayEnabled(debugOverlayOpen);
   }, [debugOverlayOpen]);
 
-  // Gamepad Start button toggles Pause during gameplay/paused states
+  // Gamepad Start button resumes when paused with no modal open (gameplay pause is handled by InputManager)
   useGamepadPauseButton(
-    (phase === 'playing' || phase === 'paused') && activeModal === 'none',
+    phase === 'paused' && activeModal === 'none',
     () => {
-      if (phase === 'playing') {
-        engineRef.current?.pauseGame();
-      } else if (phase === 'paused') {
-        engineRef.current?.resumeGame();
-      }
+      engineRef.current?.resumeGame();
     },
   );
 
@@ -1448,6 +1491,7 @@ export default function App() {
       extended: ExtendedGameSettings;
       game: GameSettings;
       mobile: MobileControlSettings;
+      controller?: ControllerSettings;
     }) => {
       playUiClick();
 
@@ -1472,6 +1516,13 @@ export default function App() {
       setMobileSettings(payload.mobile);
       saveMobileSettings(payload.mobile);
 
+      if (payload.controller) {
+        const savedCtrl = getControllerManager().updateSettings(
+          payload.controller,
+        );
+        setControllerSettings(savedCtrl);
+      }
+
       showNotice(UI_TEXT[payload.lang].settingsAppliedNotice);
     },
     [handleUpdateGraphicsSettings, playUiClick, showNotice],
@@ -1486,6 +1537,7 @@ export default function App() {
       invertY: false,
     };
     const defMobile: MobileControlSettings = { ...DEFAULT_MOBILE_SETTINGS };
+    const defCtrl = createDefaultControllerSettings();
 
     if (engineRef.current) {
       const nextProfile = engineRef.current.resetGraphicsSettings();
@@ -1508,6 +1560,20 @@ export default function App() {
 
     setMobileSettings(defMobile);
     saveMobileSettings(defMobile);
+
+    const savedCtrl = getControllerManager().updateSettings(defCtrl);
+    setControllerSettings(savedCtrl);
+  }, [playUiClick]);
+
+  const handleToggleHideTouchWithController = useCallback(() => {
+    playUiClick();
+    const curr = getControllerManager().getSettings();
+    const next = getControllerManager().updateSettings({
+      ...curr,
+      hideTouchControlsWhenControllerConnected:
+        !curr.hideTouchControlsWhenControllerConnected,
+    });
+    setControllerSettings(next);
   }, [playUiClick]);
 
   const handleUpdateMobileSettings = useCallback((next: MobileControlSettings) => {
@@ -1700,6 +1766,7 @@ export default function App() {
           extendedSettings={extendedSettings}
           gameSettings={settings}
           mobileSettings={mobileSettings}
+          controllerSettings={controllerSettings}
           onChangeSubScreen={(next) => {
             playUiClick();
             refreshSaveSlots();
@@ -1815,6 +1882,11 @@ export default function App() {
             }}
             onToggleBuildMode={() => engineRef.current?.toggleBuildMode()}
             onOpenStructureManage={() => engineRef.current?.openStructureManageModal()}
+            controllerSnapshot={controllerSnapshot}
+            controllerSettings={controllerSettings}
+            canToggleTouchControlsWithController={baseShowMobileControls}
+            hideTouchWithController={controllerSettings.hideTouchControlsWhenControllerConnected}
+            onToggleHideTouchWithController={handleToggleHideTouchWithController}
           />
 
           {((showMobileControls && activeModal === 'none') ||
@@ -2300,6 +2372,7 @@ export default function App() {
           extendedSettings={extendedSettings}
           gameSettings={settings}
           mobileSettings={mobileSettings}
+          controllerSettings={controllerSettings}
           showMobileControls={showMobileControls}
           onApply={handleApplyExtendedSettings}
           onPreviewAudio={handlePreviewAudio}

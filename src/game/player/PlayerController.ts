@@ -143,6 +143,7 @@ export class PlayerController {
   private swimUpBoostTimer = 0;
   private onSteepSlope = false;
   private sprinting = false;
+  private crouching = false;
   private sprintExhausted = false;
   private movementState: PlayerMovementState = 'idle';
 
@@ -387,6 +388,10 @@ export class PlayerController {
 
   public isSprinting(): boolean {
     return this.sprinting;
+  }
+
+  public isCrouching(): boolean {
+    return this.crouching;
   }
 
   public getMovementState(): PlayerMovementState {
@@ -749,8 +754,10 @@ export class PlayerController {
         ? this.config.waterRunSpeed
         : this.config.runSpeed;
     const aimSpeedFactor = isAimingBow ? 0.68 : 1.0;
+    this.crouching = Boolean(input.crouch) && !isSprinting && !isSwimmingNow && this.grounded;
+    const crouchSpeedFactor = this.crouching ? 0.62 : 1.0;
     const targetSpeed =
-      (isSprinting && !isAimingBow ? runSpd : walkSpd * aimSpeedFactor) *
+      (isSprinting && !isAimingBow ? runSpd : walkSpd * aimSpeedFactor * crouchSpeedFactor) *
       analogStrength *
       this.externalSpeedMultiplier;
 
@@ -1059,8 +1066,9 @@ export class PlayerController {
       const stepSign = Math.sign(this.character.getStepCycleValue()) || 1;
       if (stepSign !== this.lastStepSign) {
         this.lastStepSign = stepSign;
-        const stepMode =
-          this.movementState === 'running'
+        const stepMode = this.crouching
+          ? 'crouching'
+          : this.movementState === 'running'
             ? this.sprinting
               ? 'sprinting'
               : 'running'

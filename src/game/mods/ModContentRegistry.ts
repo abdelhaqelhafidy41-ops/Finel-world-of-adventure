@@ -4,14 +4,18 @@ import type {
   ModDiagnostic,
   ModLoadContext,
 } from './modTypes';
+import { resolveParsedModContentFiles } from './ModContentTypeResolver';
 
 const CATEGORY_LOAD_PRIORITY: ReadonlyArray<string> = [
   'textures',
   'sounds',
   'music',
+  'animations',
+  'effects',
   'localization',
   'items',
   'resources',
+  'blocks',
   'weapons',
   'armor',
   'tools',
@@ -27,7 +31,11 @@ const CATEGORY_LOAD_PRIORITY: ReadonlyArray<string> = [
   'dialogue',
   'npcs',
   'buildings',
+  'structures',
   'decorations',
+  'biomes',
+  'world_rules',
+  'worldrules',
   'quests',
   'assets',
   'models',
@@ -81,12 +89,23 @@ export class ModContentRegistry {
     // Index declared binary/static assets for this mod
     this.assetsByModId.set(context.modId, [...context.assets]);
 
-    // Group parsed JSON files by category and load in deterministic dependency order
+    // Defensively resolve any container-folder or multi-category files before dispatch
+    const resolvedBuckets = resolveParsedModContentFiles(context.files);
+
+    // Group parsed JSON files by semantic category and load in deterministic dependency order
     const filesByCategory = new Map<string, ModLoadContext['files']>();
-    for (const file of context.files) {
-      const cat = file.category.toLowerCase();
+    for (const bucket of resolvedBuckets) {
+      if (bucket.error) {
+        diagnostics.push({
+          code: bucket.error.errorCode,
+          severity: 'warning',
+          message: bucket.error.message,
+        });
+        continue;
+      }
+      const cat = bucket.file.category.toLowerCase();
       const list = filesByCategory.get(cat) ?? [];
-      list.push(file);
+      list.push(bucket.file);
       filesByCategory.set(cat, list);
     }
 

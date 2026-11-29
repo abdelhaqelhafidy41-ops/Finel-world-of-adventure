@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 import type { AnimalBehaviorState, AnimalSpecies } from './wildlifeTypes';
+import { attachExternalModelByPath } from '../mods/Woa3dModelBuilder';
 
 export interface WildlifeSharedAssets {
   shadowGeo: THREE.PlaneGeometry;
@@ -513,6 +514,10 @@ export class AnimalRig {
   private baseBodyY = 0;
   private baseHeadRotX = 0;
   private readonly shadowCasters: THREE.Mesh[] = [];
+  private readonly customModelPivot = new THREE.Group();
+  private readonly customDisposables: Array<{ dispose: () => void }> = [];
+  private readonly vanillaParts: THREE.Object3D[] = [];
+  public hasCustomModel = false;
   private lastCastShadow: boolean;
 
   constructor(
@@ -523,6 +528,7 @@ export class AnimalRig {
     this.species = species;
     this.lastCastShadow = !isSoftwareGl;
     this.root.add(this.bodyPivot);
+    this.bodyPivot.add(this.customModelPivot);
 
     this.shadowMesh = new THREE.Mesh(assets.shadowGeo, assets.shadowMat);
     this.shadowMesh.position.y = 0.03;
@@ -546,12 +552,55 @@ export class AnimalRig {
       this.buildBird(assets, isSoftwareGl);
     }
 
+    for (let i = 0; i < this.bodyPivot.children.length; i++) {
+      const ch = this.bodyPivot.children[i];
+      if (ch !== this.customModelPivot) {
+        this.vanillaParts.push(ch);
+      }
+    }
+
     if (!isSoftwareGl) {
       this.bodyPivot.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh && (obj as THREE.Mesh).castShadow) {
           this.shadowCasters.push(obj as THREE.Mesh);
         }
       });
+    }
+  }
+
+  public attachCustomModel(opts: {
+    modelPath?: string;
+    texturePath?: string;
+    modId?: string;
+  }): void {
+    this.clearCustomModel();
+    if (!opts.modelPath) return;
+    this.hasCustomModel = true;
+    attachExternalModelByPath(
+      this.customModelPivot,
+      opts.modelPath,
+      this.customDisposables,
+      {
+        categoryHint: 'animals',
+        texturePath: opts.texturePath,
+        modId: opts.modId,
+        targetMaxDimension: 1.0,
+        fallbackNodesToHide: this.vanillaParts,
+      },
+    );
+  }
+
+  public clearCustomModel(): void {
+    this.hasCustomModel = false;
+    while (this.customModelPivot.children.length > 0) {
+      this.customModelPivot.remove(this.customModelPivot.children[0]);
+    }
+    for (let i = 0; i < this.customDisposables.length; i++) {
+      this.customDisposables[i].dispose();
+    }
+    this.customDisposables.length = 0;
+    for (let i = 0; i < this.vanillaParts.length; i++) {
+      this.vanillaParts[i].visible = true;
     }
   }
 
@@ -1340,6 +1389,7 @@ export class AnimalRig {
   }
 
   public dispose(): void {
+    this.clearCustomModel();
     this.root.removeFromParent();
   }
 }
@@ -1382,6 +1432,9 @@ export class AnimalRigPool {
   }
 
   public release(rig: AnimalRig): void {
+    if (rig.hasCustomModel) {
+      rig.clearCustomModel();
+    }
     rig.root.visible = false;
     this.pools[rig.species].push(rig);
   }

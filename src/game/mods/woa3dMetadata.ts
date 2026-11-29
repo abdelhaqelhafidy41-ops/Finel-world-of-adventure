@@ -8,6 +8,8 @@ export type CanonicalWoa3dCategory =
   | 'weapons'
   | 'decorations'
   | 'buildings'
+  | 'structures'
+  | 'blocks'
   | 'items'
   | 'armor'
   | 'tools'
@@ -28,6 +30,7 @@ const MOD_CATEGORY_ALIAS_MAP: Record<string, CanonicalWoa3dCategory> = {
   spear: 'weapons',
   crossbow: 'weapons',
   knife: 'weapons',
+  staff: 'weapons',
   decoration: 'decorations',
   decorations: 'decorations',
   decor: 'decorations',
@@ -37,8 +40,17 @@ const MOD_CATEGORY_ALIAS_MAP: Record<string, CanonicalWoa3dCategory> = {
   ornament: 'decorations',
   building: 'buildings',
   buildings: 'buildings',
-  structure: 'buildings',
-  structures: 'buildings',
+  structure: 'structures',
+  structures: 'structures',
+  ruin: 'structures',
+  ruins: 'structures',
+  monument: 'structures',
+  shrine: 'structures',
+  block: 'blocks',
+  blocks: 'blocks',
+  tile: 'blocks',
+  tiles: 'blocks',
+  voxel: 'blocks',
   item: 'items',
   items: 'items',
   relic: 'items',
@@ -70,8 +82,10 @@ const MOD_CATEGORY_ALIAS_MAP: Record<string, CanonicalWoa3dCategory> = {
   monsters: 'monsters',
   enemy: 'monsters',
   enemies: 'monsters',
+  boss: 'monsters',
   npc: 'npcs',
   npcs: 'npcs',
+  villager: 'npcs',
   '3d-model': 'models',
   model: 'models',
   models: 'models',
@@ -218,17 +232,26 @@ export function isWoa3dCompatibleWithContent(
   if (modelCat === contentCat) return true;
 
   if (contentCat === 'creatures' && modelCat === 'animals') return true;
-  if (contentCat === 'buildings' && modelCat === 'decorations') {
+  if (
+    (contentCat === 'buildings' && modelCat === 'structures') ||
+    (contentCat === 'structures' && modelCat === 'buildings')
+  ) {
+    return true;
+  }
+  if ((contentCat === 'buildings' || contentCat === 'structures') && modelCat === 'decorations') {
     return (
       contentEntry.isDecorative === true ||
       String(contentEntry.category ?? '').trim().toLowerCase() === 'furniture'
     );
   }
-  if (contentCat === 'decorations' && modelCat === 'buildings') {
+  if (contentCat === 'decorations' && (modelCat === 'buildings' || modelCat === 'structures')) {
     return (
       contentEntry.isDecorative === true ||
       String(contentEntry.category ?? '').trim().toLowerCase() === 'furniture'
     );
+  }
+  if (contentCat === 'blocks' && (modelCat === 'decorations' || modelCat === 'resources' || modelCat === 'items')) {
+    return true;
   }
 
   if (contentCat === 'items') {
@@ -289,8 +312,9 @@ export function normalizeModRelativeAssetPathForLookup(
   if (typeof rawRef !== 'string' || !rawRef.trim()) return null;
   let cleaned = rawRef.trim().replace(/\\/g, '/');
   const sep = cleaned.indexOf('://');
+  let scheme = '';
   if (sep >= 0) {
-    const scheme = cleaned.slice(0, sep).trim().toLowerCase();
+    scheme = cleaned.slice(0, sep).trim().toLowerCase();
     if (scheme !== 'mod' && (!modId || scheme !== modId.toLowerCase())) {
       return null;
     }
@@ -301,6 +325,9 @@ export function normalizeModRelativeAssetPathForLookup(
     if (!seg || seg === '.') continue;
     if (seg === '..') return null;
     parts.push(seg);
+  }
+  if (scheme === 'mod' && modId && parts.length > 1 && parts[0].toLowerCase() === modId.toLowerCase()) {
+    parts.shift();
   }
   if (parts.length === 0) return null;
   return parts.join('/').toLowerCase();

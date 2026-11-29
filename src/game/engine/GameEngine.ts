@@ -69,6 +69,7 @@ import { PlayerCharacter } from '../entities/PlayerCharacter';
 import { PlayerController } from '../player/PlayerController';
 import { ThirdPersonCamera } from '../player/ThirdPersonCamera';
 import { InputManager } from '../input/InputManager';
+import { getControllerManager } from '../input/ControllerManager';
 import { OrientationManager } from '../input/OrientationManager';
 import type { MobileInputManager } from '../input/MobileInputManager';
 import { getAudioManager } from '../audio/AudioManager';
@@ -785,11 +786,27 @@ export class GameEngine {
     return this.playerLevel * 100;
   }
 
+  private getActiveModWorldRuleMultiplier(key: 'xpMultiplier' | 'coinMultiplier'): number {
+    let mult = 1;
+    const rules = getModManager().getContentStore().getAllModWorldRules();
+    for (const rule of rules) {
+      const rawVal = rule.raw?.[key];
+      if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal > 0) {
+        mult *= Math.min(20, Math.max(0.05, rawVal));
+      }
+    }
+    return mult;
+  }
+
   private awardXpAndCoins(xpGain: number, coinsGain: number, questTitle?: string): boolean {
     const t = UI_TEXT[this.language];
+    const scaledXp =
+      xpGain > 0 ? Math.max(0, Math.round(xpGain * this.getActiveModWorldRuleMultiplier('xpMultiplier'))) : 0;
+    const scaledCoins =
+      coinsGain > 0 ? Math.max(0, Math.round(coinsGain * this.getActiveModWorldRuleMultiplier('coinMultiplier'))) : 0;
     const parts: string[] = [];
-    if (xpGain > 0) parts.push(`+${xpGain} ${t.xpShort}`);
-    if (coinsGain > 0) parts.push(`+${coinsGain} ${t.coinsLabel}`);
+    if (scaledXp > 0) parts.push(`+${scaledXp} ${t.xpShort}`);
+    if (scaledCoins > 0) parts.push(`+${scaledCoins} ${t.coinsLabel}`);
 
     if (this.multiplayerSessionActive) {
       if (questTitle) {
@@ -799,8 +816,8 @@ export class GameEngine {
       return false;
     }
 
-    this.playerCoins += coinsGain;
-    this.playerXp += xpGain;
+    this.playerCoins += scaledCoins;
+    this.playerXp += scaledXp;
 
     let leveledUp = false;
     while (this.playerXp >= this.getXpToNextLevel()) {
@@ -1956,8 +1973,17 @@ export class GameEngine {
         },
         onAttack: (pos, yaw) => {
           if (this.isSleeping) return;
-          const weaponId = this.combat?.getEquippedWeapon()?.stats.id ?? null;
-          if (
+          const equippedWeaponStats = this.combat?.getEquippedWeapon()?.stats;
+          const weaponId = equippedWeaponStats?.id ?? null;
+          const customSwingSound = equippedWeaponStats?.sounds?.swingSound;
+          if (customSwingSound) {
+            const played = getAudioManager().playModSoundRefOrId(customSwingSound, {
+              position: pos,
+            });
+            if (!played) {
+              this.sound.playWeaponSwing(weaponId);
+            }
+          } else if (
             (weaponId === 'steel-sword' ||
               weaponId === 'iron-sword' ||
               weaponId === 'ranger-sword') &&
@@ -2058,7 +2084,22 @@ export class GameEngine {
         },
         onWeaponCycle: () => {
           if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
-            this.cycleOwnedWeapon();
+            this.cycleOwnedWeapon(1);
+          }
+        },
+        onPrevItem: () => {
+          if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
+            this.cycleOwnedWeapon(-1);
+          }
+        },
+        onNextItem: () => {
+          if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
+            this.cycleOwnedWeapon(1);
+          }
+        },
+        onUseItem: () => {
+          if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
+            this.useQuickConsumable();
           }
         },
         onWeaponUnequip: () => {
@@ -3070,15 +3111,53 @@ export class GameEngine {
     }
   }
 
-  public cycleOwnedWeapon(): void {
+  public cycleOwnedWeapon(direction: 1 | -1 = 1): void {
     const owned = this.inventoryManager.getOwnedWeaponSlots();
     if (owned.length === 0) return;
 
     const currentIdx = owned.findIndex((s) => s.equipped);
-    const nextIdx = currentIdx === -1 ? 0 : (currentIdx + 1) % owned.length;
+    const nextIdx =
+      currentIdx === -1
+        ? direction > 0
+          ? 0
+          : owned.length - 1
+        : (currentIdx + direction + owned.length) % owned.length;
     const nextSlot = owned[nextIdx];
     if (!nextSlot.equipped) {
       this.useInventorySlot(nextSlot.slotIndex);
+    }
+  }
+
+  public useQuickConsumable(): void {
+    if (!this.controller || !this.inventoryManager) return;
+    const snap = this.inventoryManager.getSnapshot();
+    const needsHealth =
+      this.controller.getHealth() < this.controller.getMaxHealth();
+    const needsStamina =
+      this.controller.getStamina() < this.controller.getMaxStamina();
+
+    let bestSlotIndex = -1;
+    let bestScore = -1;
+    for (let i = 0; i < snap.slots.length; i++) {
+      const slot = snap.slots[i];
+      if (!slot) continue;
+      const def = slot.definition;
+      if (!def.usable || def.category !== 'consumable' || !def.consumeEffect) {
+        continue;
+      }
+      const hGain = def.consumeEffect.health ?? 0;
+      const sGain = def.consumeEffect.stamina ?? 0;
+      let score = 1;
+      if (needsHealth && hGain > 0) score += 10 + hGain * 0.05;
+      if (needsStamina && sGain > 0) score += 6 + sGain * 0.05;
+      if (score > bestScore) {
+        bestScore = score;
+        bestSlotIndex = slot.slotIndex;
+      }
+    }
+
+    if (bestSlotIndex >= 0) {
+      this.useInventorySlot(bestSlotIndex);
     }
   }
 
@@ -4689,6 +4768,17 @@ export class GameEngine {
       playerPosition: this.controller.position,
       weaponMount: this.player.getWeaponMount(),
       isVillageClearance: (x, z) => this.world.isInsideVillageClearance(x, z),
+      onPlayerHeal: (amount) => {
+        if (this.controller && amount > 0) {
+          this.controller.heal(amount);
+          this.emitHud();
+        }
+      },
+      onWeaponModSound: (soundRefOrId, x, y, z) => {
+        getAudioManager().playModSoundRefOrId(soundRefOrId, {
+          position: { x, y, z },
+        });
+      },
       onPlayerDamaged: (result, packet) => {
         const dx = this.controller.position.x - packet.sourcePosition.x;
         const dz = this.controller.position.z - packet.sourcePosition.z;
@@ -4702,6 +4792,12 @@ export class GameEngine {
         const hasArmor = this.inventoryManager.getDamageReductionBonus() > 0;
         this.lastCombatEventElapsed = this.elapsed;
         this.sound.playPlayerHurt(hasArmor);
+        if (result.finalAmount > 0) {
+          getControllerManager().triggerHaptic(
+            'player_damaged',
+            Math.min(1, Math.max(0.28, result.finalAmount / 35)),
+          );
+        }
         if (this.multiplayerSessionActive && this.multiplayerService && result.finalAmount > 0) {
           this.multiplayerService.sendGameEvent('player:damage-taken', {
             amount: Math.max(1, Math.round(result.finalAmount)),
@@ -4738,6 +4834,9 @@ export class GameEngine {
         this.lastCombatEventElapsed = this.elapsed;
         const armored = enemy.archetype.damageReduction >= 0.2;
         const equippedWeapon = this.combat?.getEquippedWeapon()?.stats;
+        getControllerManager().triggerHaptic(
+          result.isCrit ? 'heavy_hit' : 'light_hit',
+        );
         if (equippedWeapon?.isRanged) {
           this.sound.playArrowImpact(
             armored ? 'armor' : 'enemy',
@@ -4751,10 +4850,20 @@ export class GameEngine {
             position: enemy.position,
           });
         }
+        if (enemy.customSounds?.hurtSound) {
+          getAudioManager().playModSoundRefOrId(enemy.customSounds.hurtSound, {
+            position: enemy.position,
+          });
+        }
         this.emitHud();
       },
       onEnemyDefeated: (enemy, killMeta) => {
         this.sound.playEnemyDefeat(enemy.position);
+        if (enemy.customSounds?.deathSound) {
+          getAudioManager().playModSoundRefOrId(enemy.customSounds.deathSound, {
+            position: enemy.position,
+          });
+        }
         const causedByPlayer = killMeta?.causedByPlayer ?? true;
         const isEnv = Boolean(killMeta?.isEnvironmentalDeath);
         const weaponId =
@@ -4842,6 +4951,11 @@ export class GameEngine {
         }
       },
       onEnemySwing: (enemy) => {
+        if (enemy?.customSounds?.attackSound) {
+          getAudioManager().playModSoundRefOrId(enemy.customSounds.attackSound, {
+            position: enemy.position,
+          });
+        }
         const enemyWeapon =
           enemy?.archetype?.id === 'stone_sentinel' ? 'battle-axe' : 'ranger-sword';
         this.sound.playWeaponSwing(enemyWeapon, enemy?.position);
@@ -5238,6 +5352,12 @@ export class GameEngine {
         if (!this.world || !this.controller) return false;
         const profile = this.world.npcs.engageForDialogue(npcId, this.controller.position);
         if (!profile) return false;
+        const modNpc = this.world.npcs.getModNpc(npcId);
+        if (modNpc?.customSounds?.interactSound) {
+          getAudioManager().playModSoundRefOrId(modNpc.customSounds.interactSound, {
+            position: modNpc.position,
+          });
+        }
         this.activeDialogueNpcId = npcId;
         const customTree = this.world.npcs.getCustomDialogueTree(npcId);
         const resolvedTree = customTree && treeId ? { ...customTree, id: treeId } : customTree;
@@ -5569,6 +5689,12 @@ export class GameEngine {
         if (!res.applied) return;
         this.controller.applyCombatDamage(res.finalAmount, 0, 0, 0.22);
         this.sound.playPlayerHurt(this.inventoryManager.getDamageReductionBonus() > 0);
+        if (res.finalAmount > 0) {
+          getControllerManager().triggerHaptic(
+            'player_damaged',
+            Math.min(1, Math.max(0.28, res.finalAmount / 35)),
+          );
+        }
         if (this.multiplayerSessionActive && this.multiplayerService && res.finalAmount > 0) {
           this.multiplayerService.sendGameEvent('player:damage-taken', {
             amount: Math.max(1, Math.round(res.finalAmount)),
@@ -9142,6 +9268,7 @@ export class GameEngine {
     }
     this.sound.unlock();
     this.weatherManager.triggerLightningStrike();
+    getControllerManager().triggerHaptic('explosion', 0.9);
     if (
       this.multiplayerSessionActive &&
       this.multiplayerService &&
@@ -9887,6 +10014,7 @@ export class GameEngine {
       this.cameraRig.getPerspective() === 'second-person',
     );
     this.controller.update(dt, input);
+    this.player.setLocalCrouch(this.controller.isCrouching(), dt);
     if (this.buildModeActive) {
       this.updateBuildPreview();
     }
@@ -10524,6 +10652,10 @@ export class GameEngine {
           const animSpec = this.combat.getAttackAnimationSpec();
           this.player.triggerAttack(animSpec.duration, animSpec.type);
           this.sound.playBowRelease(chargeBeforeRelease);
+          getControllerManager().triggerHaptic(
+            'bow_release',
+            Math.max(0.3, chargeBeforeRelease),
+          );
           if (this.multiplayerSessionActive && this.multiplayerService) {
             const weaponId = this.combat.getEquippedWeapon()?.stats.id ?? null;
             this.mpPendingShootFlag = true;
@@ -10681,6 +10813,7 @@ export class GameEngine {
   private executeInteraction(target: WorldInteractable): void {
     const t = UI_TEXT[this.language];
     this.player.triggerInteractGesture();
+    getControllerManager().triggerHaptic('interact_confirm', 0.45);
 
     if (target.kind === 'crafting_station') {
       if (target.id.startsWith('pstation_')) {
@@ -10704,6 +10837,12 @@ export class GameEngine {
         this.controller.position,
       );
       if (profile) {
+        const modNpc = this.world.npcs.getModNpc(target.id);
+        if (modNpc?.customSounds?.interactSound) {
+          getAudioManager().playModSoundRefOrId(modNpc.customSounds.interactSound, {
+            position: modNpc.position,
+          });
+        }
         this.activeDialogueNpcId = target.id;
         this.emitModEvent('npc_interaction', {
           npcId: target.id,
@@ -11730,7 +11869,7 @@ export class GameEngine {
     const grounded = this.controller.isGrounded();
     const sprinting = this.controller.isSprinting();
     const jumping = !grounded && vel.y > 0.2;
-    const crouching = false;
+    const crouching = this.controller.isCrouching();
     const weaponId = this.combat.getEquippedWeapon()?.stats.id ?? null;
     const bowCharging = this.combat.isChargingBow();
     const bowCharge = bowCharging ? Math.round(this.combat.getBowChargeProgress() * 100) / 100 : 0;
@@ -11757,7 +11896,7 @@ export class GameEngine {
       this.mpSyncTimer >= activeSendInterval ||
       this.mpKeepaliveTimer >= idleKeepaliveInterval
     ) {
-      const digest = `${Math.round(pos.x * 100)}|${Math.round(pos.y * 100)}|${Math.round(pos.z * 100)}|${Math.round(yaw * 100)}|${Math.round(aimYaw * 100)}|${Math.round(pitch * 100)}|${movementState}|${sprinting ? 1 : 0}|${jumping ? 1 : 0}|${grounded ? 1 : 0}|${weaponId ?? ''}|${bowCharging ? 1 : 0}|${Math.round(bowCharge * 25)}|${reloading ? 1 : 0}`;
+      const digest = `${Math.round(pos.x * 100)}|${Math.round(pos.y * 100)}|${Math.round(pos.z * 100)}|${Math.round(yaw * 100)}|${Math.round(aimYaw * 100)}|${Math.round(pitch * 100)}|${movementState}|${sprinting ? 1 : 0}|${jumping ? 1 : 0}|${crouching ? 1 : 0}|${grounded ? 1 : 0}|${weaponId ?? ''}|${bowCharging ? 1 : 0}|${Math.round(bowCharge * 25)}|${reloading ? 1 : 0}`;
       const changed = digest !== this.mpLastSentDigest;
       const shouldSend =
         urgent ||

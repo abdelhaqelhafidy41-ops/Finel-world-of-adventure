@@ -14,6 +14,9 @@ import type {
   EquipSlot,
   ItemDefinition,
   ItemIconKey,
+  ModAbilityEffect,
+  ModParticleConfig,
+  ModSoundCueMap,
   ToolKind,
 } from '../../inventory/inventoryTypes';
 import type { QuestDefinition } from '../../quest/questTypes';
@@ -251,6 +254,126 @@ function resolveOptionalAssetField(
   return { ok: true };
 }
 
+function parseColorOrHex(val: unknown): string | number | undefined {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && val.trim()) return val.trim();
+  return undefined;
+}
+
+function sanitizeAbilitiesField(raw: Record<string, unknown>): ModAbilityEffect[] | undefined {
+  const source = Array.isArray(raw.abilities)
+    ? raw.abilities
+    : Array.isArray(raw.statusEffects)
+      ? raw.statusEffects
+      : Array.isArray(raw.effects)
+        ? raw.effects
+        : null;
+  if (!source || source.length === 0) return undefined;
+  const out: ModAbilityEffect[] = [];
+  for (const entry of source) {
+    if (typeof entry === 'string' && entry.trim()) {
+      out.push({ type: entry.trim().toLowerCase() });
+      continue;
+    }
+    if (!isRecord(entry)) continue;
+    const rawType = String(entry.type ?? entry.ability ?? entry.effect ?? entry.kind ?? entry.id ?? '')
+      .trim()
+      .toLowerCase();
+    if (!rawType) continue;
+    const resolvedAmount =
+      typeof entry.amount === 'number' && Number.isFinite(entry.amount)
+        ? entry.amount
+        : typeof entry.value === 'number' && Number.isFinite(entry.value)
+          ? entry.value
+          : typeof entry.power === 'number' && Number.isFinite(entry.power)
+            ? entry.power
+            : undefined;
+    const resolvedDurationSec =
+      typeof entry.durationSec === 'number' && Number.isFinite(entry.durationSec)
+        ? entry.durationSec
+        : typeof entry.durationSeconds === 'number' && Number.isFinite(entry.durationSeconds)
+          ? entry.durationSeconds
+          : typeof entry.duration === 'number' && Number.isFinite(entry.duration)
+            ? entry.duration
+            : undefined;
+    out.push({
+      ...(typeof entry.id === 'string' && entry.id.trim() ? { id: entry.id.trim() } : {}),
+      type: rawType,
+      ...(resolvedAmount !== undefined ? { amount: resolvedAmount } : {}),
+      ...(typeof entry.damage === 'number' && Number.isFinite(entry.damage) ? { damage: entry.damage } : {}),
+      ...(resolvedDurationSec !== undefined ? { durationSec: resolvedDurationSec } : {}),
+      ...(typeof entry.chance === 'number' && Number.isFinite(entry.chance) ? { chance: entry.chance } : {}),
+      ...(typeof entry.radius === 'number' && Number.isFinite(entry.radius) ? { radius: entry.radius } : {}),
+      ...(typeof entry.multiplier === 'number' && Number.isFinite(entry.multiplier)
+        ? { multiplier: entry.multiplier }
+        : {}),
+      ...(typeof entry.element === 'string' && entry.element.trim()
+        ? { element: entry.element.trim().toLowerCase() }
+        : {}),
+      ...(typeof entry.sound === 'string' && entry.sound.trim() ? { sound: entry.sound.trim() } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function sanitizeParticlesField(raw: Record<string, unknown>): ModParticleConfig | undefined {
+  const p = isRecord(raw.particles)
+    ? raw.particles
+    : isRecord(raw.particle)
+      ? raw.particle
+      : isRecord(raw.vfx)
+        ? raw.vfx
+        : null;
+  if (!p) return undefined;
+  const hitColor = parseColorOrHex(p.hitColor ?? p.color ?? p.sparkColor);
+  const swingColor = parseColorOrHex(p.swingColor ?? p.trailColor);
+  const count = typeof p.count === 'number' && p.count > 0 ? Math.trunc(p.count) : undefined;
+  const effectId = typeof p.effectId === 'string' && p.effectId.trim() ? p.effectId.trim() : undefined;
+  if (hitColor === undefined && swingColor === undefined && count === undefined && !effectId) {
+    return undefined;
+  }
+  return {
+    ...(hitColor !== undefined ? { hitColor } : {}),
+    ...(swingColor !== undefined ? { swingColor } : {}),
+    ...(count !== undefined ? { count } : {}),
+    ...(effectId ? { effectId } : {}),
+  };
+}
+
+function resolveSoundRefOrId(modId: string, val: unknown): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.includes('/') || trimmed.includes('://') || /\.(ogg|mp3|wav)$/i.test(trimmed)) {
+    const norm = normalizeModAssetPath(modId, trimmed);
+    return norm.ok ? norm.canonicalRef : undefined;
+  }
+  return resolveModCrossReference(modId, trimmed);
+}
+
+function sanitizeSoundCueMap(modId: string, raw: Record<string, unknown>): ModSoundCueMap | undefined {
+  const src = isRecord(raw.sounds) ? raw.sounds : isRecord(raw.audio) ? raw.audio : null;
+  const swingSound = resolveSoundRefOrId(modId, src?.swing ?? src?.swingSound ?? src?.attack ?? raw.swingSound);
+  const hitSound = resolveSoundRefOrId(modId, src?.hit ?? src?.hitSound ?? src?.impact ?? raw.hitSound);
+  const equipSound = resolveSoundRefOrId(modId, src?.equip ?? src?.equipSound ?? raw.equipSound);
+  const useSound = resolveSoundRefOrId(modId, src?.use ?? src?.useSound ?? raw.useSound);
+  const hurtSound = resolveSoundRefOrId(modId, src?.hurt ?? src?.hurtSound ?? raw.hurtSound);
+  const deathSound = resolveSoundRefOrId(modId, src?.death ?? src?.deathSound ?? raw.deathSound);
+  const interactSound = resolveSoundRefOrId(modId, src?.interact ?? src?.interactSound ?? raw.interactSound);
+  if (!swingSound && !hitSound && !equipSound && !useSound && !hurtSound && !deathSound && !interactSound) {
+    return undefined;
+  }
+  return {
+    ...(swingSound ? { swingSound } : {}),
+    ...(hitSound ? { hitSound } : {}),
+    ...(equipSound ? { equipSound } : {}),
+    ...(useSound ? { useSound } : {}),
+    ...(hurtSound ? { hurtSound } : {}),
+    ...(deathSound ? { deathSound } : {}),
+    ...(interactSound ? { interactSound } : {}),
+  };
+}
+
 type ItemFlavorMode =
   | 'items'
   | 'weapons'
@@ -406,9 +529,6 @@ function sanitizeItemLikeDefinition(
       : 'pickaxe';
     const tier = Number(raw.toolTier ?? raw.toolPower ?? raw.miningPower ?? 2);
     def.toolTier = Number.isFinite(tier) && tier > 0 ? Math.trunc(tier) : 2;
-    if (typeof raw.maxDurability === 'number' && Number.isFinite(raw.maxDurability) && raw.maxDurability > 0) {
-      def.maxDurability = Math.trunc(raw.maxDurability);
-    }
   } else if (typeof raw.toolKind === 'string' && VALID_TOOL_KINDS.has(raw.toolKind.trim())) {
     def.toolKind = raw.toolKind.trim() as ToolKind;
     const tier = Number(raw.toolTier ?? raw.toolPower ?? raw.miningPower);
@@ -416,6 +536,21 @@ function sanitizeItemLikeDefinition(
       def.toolTier = Math.trunc(tier);
     }
   }
+
+  // Support durability / maxDurability across weapons, tools, armor, and custom items
+  const rawMaxDurability = Number(raw.maxDurability ?? raw.durability ?? 0);
+  if (Number.isFinite(rawMaxDurability) && rawMaxDurability > 0) {
+    def.maxDurability = Math.trunc(rawMaxDurability);
+  }
+
+  const parsedAbilities = sanitizeAbilitiesField(raw);
+  const parsedParticles = sanitizeParticlesField(raw);
+  const parsedSounds = sanitizeSoundCueMap(modId, raw);
+  if (parsedAbilities) def.abilities = parsedAbilities;
+  if (parsedParticles) def.particles = parsedParticles;
+  if (parsedSounds) def.sounds = parsedSounds;
+  if (isRecord(raw.animations)) def.animations = raw.animations;
+  if (isRecord(raw.properties)) def.properties = raw.properties;
 
   const toDamageReduction = (rawRating: number): number => {
     if (!Number.isFinite(rawRating) || rawRating <= 0) return 0;
@@ -501,7 +636,16 @@ function sanitizeItemLikeDefinition(
   const dmg = Number(rawWStats?.damage ?? raw.damage ?? (mode === 'weapons' ? 25 : 0));
   if (mode === 'weapons' || (rawWStats && Number.isFinite(dmg) && dmg > 0)) {
     const isRanged = Boolean(rawWStats?.isRanged ?? raw.isRanged ?? false);
-    const cd = Number(rawWStats?.cooldown ?? raw.cooldown ?? 0.45);
+    const rawExplicitCooldown = rawWStats?.cooldown ?? raw.cooldown;
+    const rawAttackSpeed = Number(
+      rawWStats?.attackSpeed ?? raw.attackSpeed ?? rawWStats?.swingSpeed ?? raw.swingSpeed ?? 0,
+    );
+    const derivedCooldown =
+      typeof rawExplicitCooldown === 'number' && Number.isFinite(rawExplicitCooldown) && rawExplicitCooldown > 0
+        ? rawExplicitCooldown
+        : Number.isFinite(rawAttackSpeed) && rawAttackSpeed > 0
+          ? Number(Math.max(0.14, Math.min(2.5, 1 / rawAttackSpeed)).toFixed(3))
+          : 0.45;
     const rawRange = rawWStats?.range ?? raw.range;
     const rng = Number(rawRange ?? (isRanged ? 42 : 2.8));
     const staminaCost = Number(rawWStats?.staminaCost ?? raw.staminaCost ?? 5);
@@ -519,10 +663,22 @@ function sanitizeItemLikeDefinition(
           ? raw.requiresAmmo
           : undefined;
     const kind = inferWeaponKind(raw, icon);
+    const swingDuration = Number(
+      rawWStats?.swingDuration ?? raw.swingDuration ?? Math.max(0.18, Math.min(0.45, derivedCooldown * 0.62)),
+    );
+    const hitDelay = Number(
+      rawWStats?.hitDelay ?? raw.hitDelay ?? Math.max(0.05, Math.min(0.18, swingDuration * 0.34)),
+    );
+    const weaponAbilities =
+      (rawWStats ? sanitizeAbilitiesField(rawWStats) : undefined) ?? parsedAbilities;
+    const weaponParticles =
+      (rawWStats ? sanitizeParticlesField(rawWStats) : undefined) ?? parsedParticles;
+    const weaponSounds =
+      (rawWStats ? sanitizeSoundCueMap(modId, rawWStats) : undefined) ?? parsedSounds;
 
     def.weaponStats = {
       damage: Number.isFinite(dmg) && dmg > 0 ? dmg : 25,
-      cooldown: Number.isFinite(cd) && cd > 0 ? cd : 0.45,
+      cooldown: derivedCooldown,
       range: Number.isFinite(rng) && rng > 0 ? rng : (isRanged ? 42 : 2.8),
       isRanged,
       staminaCost: Number.isFinite(staminaCost) && staminaCost >= 0 ? staminaCost : 5,
@@ -530,6 +686,9 @@ function sanitizeItemLikeDefinition(
         Number.isFinite(critChance) && critChance >= 0 && critChance <= 1
           ? critChance
           : 0.16,
+      ...(weaponAbilities ? { abilities: weaponAbilities } : {}),
+      ...(weaponParticles ? { particles: weaponParticles } : {}),
+      ...(weaponSounds ? { sounds: weaponSounds } : {}),
     };
     def.equipSlot = 'weapon';
     const rawWeaponId =
@@ -548,8 +707,9 @@ function sanitizeItemLikeDefinition(
       critChance: def.weaponStats.critChance ?? 0.16,
       critMultiplier: Number.isFinite(critMultiplier) && critMultiplier >= 1 ? critMultiplier : 1.5,
       cooldown: def.weaponStats.cooldown,
-      hitDelay: 0.09,
-      swingDuration: 0.28,
+      ...(Number.isFinite(rawAttackSpeed) && rawAttackSpeed > 0 ? { attackSpeed: rawAttackSpeed } : {}),
+      hitDelay: Number.isFinite(hitDelay) && hitDelay > 0 ? hitDelay : 0.09,
+      swingDuration: Number.isFinite(swingDuration) && swingDuration > 0 ? swingDuration : 0.28,
       range: def.weaponStats.range,
       arcAngleRad: kind === 'spear' ? Math.PI * 0.42 : Math.PI * 0.76,
       knockback: Number.isFinite(knockback) && knockback >= 0 ? knockback : (isRanged ? 3.5 : 5.0),
@@ -565,6 +725,10 @@ function sanitizeItemLikeDefinition(
       ...(isRanged && Number.isFinite(gravity) && gravity >= 0 ? { gravity } : {}),
       ...(requiresAmmo !== undefined ? { requiresAmmo } : {}),
       ...(modelCheck.value ? { modelPath: modelCheck.value } : {}),
+      ...(weaponAbilities ? { abilities: weaponAbilities } : {}),
+      ...(weaponParticles ? { particles: weaponParticles } : {}),
+      ...(weaponSounds ? { sounds: weaponSounds } : {}),
+      ...(def.animations ? { animations: def.animations } : {}),
     };
   }
 
@@ -1191,11 +1355,18 @@ function sanitizeEntityDescriptor(
       ? raw.name.trim()
       : idRes.objectId;
 
+  const parsedSounds = sanitizeSoundCueMap(modId, raw);
+  const parsedAbilities = sanitizeAbilitiesField(raw);
+  const parsedParticles = sanitizeParticlesField(raw);
+
   const sanitizedRaw: Record<string, unknown> = {
     ...raw,
     id: idRes.fullId,
     ...(texCheck.value ? { texturePath: texCheck.value } : {}),
     ...(modelCheck.value ? { modelPath: modelCheck.value } : {}),
+    ...(parsedSounds ? { sounds: parsedSounds } : {}),
+    ...(parsedAbilities ? { abilities: parsedAbilities } : {}),
+    ...(parsedParticles ? { particles: parsedParticles } : {}),
   };
 
   const rawLootTableRef =
@@ -1220,6 +1391,7 @@ function sanitizeEntityDescriptor(
       typeof raw.nameAr === 'string' && raw.nameAr.trim() ? raw.nameAr.trim() : name,
     texturePath: texCheck.value,
     modelPath: modelCheck.value,
+    ...(parsedSounds ? { sounds: parsedSounds } : {}),
     lootTableId:
       typeof sanitizedRaw.lootTableId === 'string' ? sanitizedRaw.lootTableId : undefined,
     raw: sanitizedRaw,
@@ -1239,6 +1411,43 @@ export interface ModLocalizationEntry {
   value: string;
 }
 
+export interface ModBlockDescriptor {
+  id: string;
+  modId: string;
+  sourceFile: string;
+  name: string;
+  nameAr: string;
+  hardness: number;
+  harvestTool?: ToolKind;
+  dropItemId?: string;
+  dropCount: number;
+  modelPath?: string;
+  texturePath?: string;
+  blueprint?: BuildingBlueprint;
+  raw: Record<string, unknown>;
+}
+
+export interface ModBiomeDescriptor {
+  id: string;
+  modId: string;
+  sourceFile: string;
+  name: string;
+  nameAr: string;
+  temperature?: number;
+  humidity?: number;
+  skyColor?: string | number;
+  fogColor?: string | number;
+  musicTrackId?: string;
+  raw: Record<string, unknown>;
+}
+
+export interface ModWorldRuleDescriptor {
+  id: string;
+  modId: string;
+  sourceFile: string;
+  raw: Record<string, unknown>;
+}
+
 export interface ModContentRegistryMap {
   items: NamespacedContentRegistry<ItemDefinition>;
   weapons: NamespacedContentRegistry<ItemDefinition>;
@@ -1252,13 +1461,19 @@ export interface ModContentRegistryMap {
   monsters: NamespacedContentRegistry<ModGenericEntityDescriptor>;
   npcs: NamespacedContentRegistry<ModGenericEntityDescriptor>;
   buildings: NamespacedContentRegistry<BuildingBlueprint>;
+  structures: NamespacedContentRegistry<BuildingBlueprint>;
   decorations: NamespacedContentRegistry<BuildingBlueprint>;
+  blocks: NamespacedContentRegistry<ModBlockDescriptor>;
+  biomes: NamespacedContentRegistry<ModBiomeDescriptor>;
   quests: NamespacedContentRegistry<QuestDefinition>;
   loot_tables: NamespacedContentRegistry<ModLootTableDescriptor>;
+  world_rules: NamespacedContentRegistry<ModWorldRuleDescriptor>;
   sounds: NamespacedContentRegistry<ModSoundDescriptor>;
   music: NamespacedContentRegistry<ModMusicDescriptor>;
   textures: NamespacedContentRegistry<ModTextureDescriptor>;
   models: NamespacedContentRegistry<Woa3dModelDescriptor>;
+  animations: NamespacedContentRegistry<Record<string, unknown>>;
+  effects: NamespacedContentRegistry<Record<string, unknown>>;
   localization: NamespacedContentRegistry<ModLocalizationEntry>;
   dialogues: NamespacedContentRegistry<Record<string, unknown>>;
   spawns: NamespacedContentRegistry<ModSpawnDefinition>;
@@ -1279,13 +1494,19 @@ export class DefaultModContentStore {
     monsters: new NamespacedContentRegistry<ModGenericEntityDescriptor>('monsters'),
     npcs: new NamespacedContentRegistry<ModGenericEntityDescriptor>('npcs'),
     buildings: new NamespacedContentRegistry<BuildingBlueprint>('buildings'),
+    structures: new NamespacedContentRegistry<BuildingBlueprint>('structures'),
     decorations: new NamespacedContentRegistry<BuildingBlueprint>('decorations'),
+    blocks: new NamespacedContentRegistry<ModBlockDescriptor>('blocks'),
+    biomes: new NamespacedContentRegistry<ModBiomeDescriptor>('biomes'),
     quests: new NamespacedContentRegistry<QuestDefinition>('quests'),
     loot_tables: new NamespacedContentRegistry<ModLootTableDescriptor>('loot_tables'),
+    world_rules: new NamespacedContentRegistry<ModWorldRuleDescriptor>('world_rules'),
     sounds: new NamespacedContentRegistry<ModSoundDescriptor>('sounds'),
     music: new NamespacedContentRegistry<ModMusicDescriptor>('music'),
     textures: new NamespacedContentRegistry<ModTextureDescriptor>('textures'),
     models: new NamespacedContentRegistry<Woa3dModelDescriptor>('models'),
+    animations: new NamespacedContentRegistry<Record<string, unknown>>('animations'),
+    effects: new NamespacedContentRegistry<Record<string, unknown>>('effects'),
     localization: new NamespacedContentRegistry<ModLocalizationEntry>('localization'),
     dialogues: new NamespacedContentRegistry<Record<string, unknown>>('dialogues'),
     spawns: new NamespacedContentRegistry<ModSpawnDefinition>('spawns'),
@@ -1326,10 +1547,39 @@ export class DefaultModContentStore {
   }
 
   public getAllModBlueprints(): BuildingBlueprint[] {
-    return [
+    const out: BuildingBlueprint[] = [
       ...this.registries.buildings.getAll(),
+      ...this.registries.structures.getAll(),
       ...this.registries.decorations.getAll(),
     ];
+    for (const blk of this.registries.blocks.getAll()) {
+      if (blk.blueprint) out.push(blk.blueprint);
+    }
+    return out;
+  }
+
+  public getAllModBlocks(): ModBlockDescriptor[] {
+    return this.registries.blocks.getAll();
+  }
+
+  public getModBlock(id: string): ModBlockDescriptor | undefined {
+    return this.registries.blocks.get(id);
+  }
+
+  public getAllModBiomes(): ModBiomeDescriptor[] {
+    return this.registries.biomes.getAll();
+  }
+
+  public getAllModWorldRules(): ModWorldRuleDescriptor[] {
+    return this.registries.world_rules.getAll();
+  }
+
+  public getModAnimation(id: string): Record<string, unknown> | undefined {
+    return this.registries.animations.get(id);
+  }
+
+  public getModEffect(id: string): Record<string, unknown> | undefined {
+    return this.registries.effects.get(id);
   }
 
   public getModWeaponStats(weaponId: string): WeaponStats | undefined {
@@ -1462,7 +1712,9 @@ export class DefaultModContentStore {
   public getBlueprint(blueprintId: string): BuildingBlueprint | undefined {
     return (
       this.registries.buildings.get(blueprintId) ??
-      this.registries.decorations.get(blueprintId)
+      this.registries.structures.get(blueprintId) ??
+      this.registries.decorations.get(blueprintId) ??
+      this.registries.blocks.get(blueprintId)?.blueprint
     );
   }
 
@@ -1569,6 +1821,8 @@ export class DefaultModContentStore {
         return item ? { found: true, modelPath: item.modelPath, item } : { found: false };
       }
       case 'building':
+      case 'structure' as ModSpawnContentType:
+      case 'block' as ModSpawnContentType:
       case 'decoration': {
         const blueprint = this.getBlueprint(spawn.contentId);
         return blueprint
@@ -1597,7 +1851,8 @@ export class DefaultModContentStore {
           ? { found: true, modelPath: entity.modelPath, entity }
           : { found: false };
       }
-      case 'animal': {
+      case 'animal':
+      case 'creature' as ModSpawnContentType: {
         const entity = this.registries.animals.get(spawn.contentId);
         return entity
           ? { found: true, modelPath: entity.modelPath, entity }
@@ -1870,14 +2125,22 @@ export class DefaultModContentStore {
         payload: entry.data.raw,
       }));
     }
-    if (normalized === 'buildings' || normalized === 'decorations') {
+    if (normalized === 'buildings' || normalized === 'structures' || normalized === 'decorations') {
       return this.registries[normalized].getAllEntries().map((entry) => ({
         modId: entry.modId,
         id: entry.id,
         payload: entry.data as unknown as Record<string, unknown>,
       }));
     }
-    if (normalized === 'sounds' || normalized === 'music' || normalized === 'textures' || normalized === 'loot_tables') {
+    if (
+      normalized === 'sounds' ||
+      normalized === 'music' ||
+      normalized === 'textures' ||
+      normalized === 'loot_tables' ||
+      normalized === 'blocks' ||
+      normalized === 'biomes' ||
+      normalized === 'world_rules'
+    ) {
       return this.registries[normalized].getAllEntries().map((entry) => ({
         modId: entry.modId,
         id: entry.id,
@@ -1940,12 +2203,21 @@ export class DefaultModContentStore {
       this.createRecipesHandler(),
       this.createQuestsHandler(),
       this.createBlueprintsHandler('buildings', false, ['buildings', 'structures'], this.registries.buildings),
+      this.createBlueprintsHandler('structures', false, ['structures', 'buildings', 'ruins', 'shrines'], this.registries.structures),
       this.createBlueprintsHandler('decorations', true, ['decorations', 'furniture', 'buildings'], this.registries.decorations),
+      this.createBlocksHandler(),
+      this.createBiomesHandler(),
+      this.createWorldRulesHandler('world_rules'),
+      this.createWorldRulesHandler('worldrules'),
       this.createLootTablesHandler('loot_tables'),
       this.createLootTablesHandler('loottables'),
       this.createSoundsHandler(),
       this.createMusicHandler(),
       this.createTexturesHandler(),
+      this.createAnimationsHandler(),
+      this.createEffectsHandler('effects'),
+      this.createEffectsHandler('vfx'),
+      this.createEffectsHandler('particles'),
       this.createLocalizationHandler(),
       this.createDialoguesHandler('dialogues'),
       this.createDialoguesHandler('dialogue'),
@@ -1968,7 +2240,7 @@ export class DefaultModContentStore {
     diagnostics: ModDiagnostic[],
   ): void {
     if (!isRecord(raw)) return;
-    const unsupportedKeys = ['abilities', 'particles', 'aiScript', 'customShader'];
+    const unsupportedKeys = ['aiScript', 'customShader'];
     for (const key of unsupportedKeys) {
       const val = raw[key];
       const hasContent =
@@ -2264,7 +2536,7 @@ export class DefaultModContentStore {
   }
 
   private createBlueprintsHandler(
-    contentType: 'buildings' | 'decorations',
+    contentType: 'buildings' | 'structures' | 'decorations',
     isDecoration: boolean,
     containerKeys: string[],
     targetRegistry: NamespacedContentRegistry<BuildingBlueprint>,
@@ -2298,15 +2570,16 @@ export class DefaultModContentStore {
               continue;
             }
 
-            const other =
-              contentType === 'buildings'
-                ? this.registries.decorations
-                : this.registries.buildings;
-            if (other.has(bp.id)) {
+            const siblingRegs = [
+              this.registries.buildings,
+              this.registries.structures,
+              this.registries.decorations,
+            ].filter((r) => r !== targetRegistry);
+            if (siblingRegs.some((r) => r.has(bp.id))) {
               diagnostics.push({
                 code: 'DUPLICATE_OBJECT_ID',
                 severity: 'error',
-                message: `Duplicate blueprint ID "${bp.id}" across buildings/decorations in "${file.relativePath}".`,
+                message: `Duplicate blueprint ID "${bp.id}" across buildings/structures/decorations in "${file.relativePath}".`,
               });
               continue;
             }
@@ -2359,6 +2632,361 @@ export class DefaultModContentStore {
         targetRegistry.clear();
         this.inlineSpawnIdsByModAndCat.clear();
         this.inlineEventIdsByModAndCat.clear();
+      },
+    };
+  }
+
+  private createBlocksHandler(): ModContentHandler {
+    return {
+      contentType: 'blocks',
+      validateAndLoad: (ctx: ModLoadContext): ModContentHandlerResult => {
+        const diagnostics: ModDiagnostic[] = [];
+        this.registries.blocks.unloadMod(ctx.modId);
+        this.unloadInlineSpawns(ctx.modId, 'blocks');
+        this.unloadInlineEvents(ctx.modId, 'blocks');
+        let loadedCount = 0;
+
+        for (const file of ctx.files) {
+          const entries = extractEntriesList(file.data, ['blocks', 'tiles', 'voxels']);
+          const list = entries.length > 0 ? entries : isRecord(file.data) ? [file.data] : [];
+          for (const rawEntry of list) {
+            if (!isRecord(rawEntry)) continue;
+            const rawId = typeof rawEntry.id === 'string' ? rawEntry.id.trim() : '';
+            if (!rawId) continue;
+            const idRes = resolveModObjectIdentifier(ctx.modId, rawId, CORE_PROTECTED_IDS);
+            if (!idRes.ok) {
+              diagnostics.push({
+                code: idRes.code,
+                severity: 'error',
+                message: `${file.relativePath}: ${idRes.message}`,
+              });
+              continue;
+            }
+            const texCheck = resolveOptionalAssetField(
+              ctx.modId,
+              rawEntry,
+              ['texturePath', 'texture'],
+              diagnostics,
+              file.relativePath,
+            );
+            if (!texCheck.ok) continue;
+            const modelCheck = resolveOptionalAssetField(
+              ctx.modId,
+              rawEntry,
+              ['modelPath', 'model', 'modelAsset', 'woa3d', 'woa3dPath'],
+              diagnostics,
+              file.relativePath,
+            );
+            if (!modelCheck.ok) continue;
+
+            const name =
+              typeof rawEntry.name === 'string' && rawEntry.name.trim()
+                ? rawEntry.name.trim()
+                : typeof rawEntry.nameEn === 'string' && rawEntry.nameEn.trim()
+                  ? rawEntry.nameEn.trim()
+                  : idRes.objectId;
+            const nameAr =
+              typeof rawEntry.nameAr === 'string' && rawEntry.nameAr.trim()
+                ? rawEntry.nameAr.trim()
+                : name;
+            const rawTool = typeof rawEntry.harvestTool === 'string' ? rawEntry.harvestTool.trim() : '';
+            const harvestTool = VALID_TOOL_KINDS.has(rawTool) ? (rawTool as ToolKind) : undefined;
+            const dropItemId =
+              typeof rawEntry.dropItemId === 'string' && rawEntry.dropItemId.trim()
+                ? resolveModCrossReference(ctx.modId, rawEntry.dropItemId.trim())
+                : undefined;
+
+            const blueprint = sanitizeBlueprint(
+              ctx.modId,
+              {
+                ...rawEntry,
+                id: idRes.fullId,
+                nameEn: name,
+                nameAr,
+                width: typeof rawEntry.width === 'number' && rawEntry.width > 0 ? rawEntry.width : 1.0,
+                depth: typeof rawEntry.depth === 'number' && rawEntry.depth > 0 ? rawEntry.depth : 1.0,
+                height: typeof rawEntry.height === 'number' && rawEntry.height > 0 ? rawEntry.height : 1.0,
+                allowOnFloor: typeof rawEntry.allowOnFloor === 'boolean' ? rawEntry.allowOnFloor : true,
+                isDecorative: typeof rawEntry.isDecorative === 'boolean' ? rawEntry.isDecorative : true,
+              },
+              true,
+              file.relativePath,
+              diagnostics,
+            ) ?? undefined;
+
+            const blk: ModBlockDescriptor = {
+              id: idRes.fullId,
+              modId: ctx.modId,
+              sourceFile: file.relativePath,
+              name,
+              nameAr,
+              hardness:
+                typeof rawEntry.hardness === 'number' && Number.isFinite(rawEntry.hardness)
+                  ? Math.max(1, rawEntry.hardness)
+                  : 2,
+              ...(harvestTool ? { harvestTool } : {}),
+              ...(dropItemId ? { dropItemId } : {}),
+              dropCount:
+                typeof rawEntry.dropCount === 'number' && rawEntry.dropCount >= 1
+                  ? Math.trunc(rawEntry.dropCount)
+                  : 1,
+              ...(modelCheck.value ? { modelPath: modelCheck.value } : {}),
+              ...(texCheck.value ? { texturePath: texCheck.value } : {}),
+              ...(blueprint ? { blueprint } : {}),
+              raw: { ...rawEntry, id: idRes.fullId },
+            };
+
+            const regRes = this.registries.blocks.register(ctx.modId, blk.id, blk);
+            if (!regRes.ok) {
+              diagnostics.push({
+                code: regRes.code,
+                severity: 'error',
+                message: `${file.relativePath}: ${regRes.message}`,
+              });
+              continue;
+            }
+
+            const inlineSpawns = extractInlineSpawnDefinitions(
+              ctx.modId,
+              rawEntry,
+              blk.id,
+              'decoration',
+              file.relativePath,
+              diagnostics,
+            );
+            if (inlineSpawns.length > 0) {
+              this.registerInlineSpawns(ctx.modId, 'blocks', inlineSpawns, diagnostics);
+            }
+            const inlineEvents = this.extractContextualInlineEvents(
+              ctx.modId,
+              rawEntry,
+              file.relativePath,
+              diagnostics,
+              { buildingId: blk.id },
+            );
+            if (inlineEvents.length > 0) {
+              this.registerInlineEvents(ctx.modId, 'blocks', inlineEvents, diagnostics);
+            }
+            loadedCount += 1;
+          }
+        }
+        return { loadedCount, diagnostics };
+      },
+      unloadMod: (modId: string) => {
+        this.registries.blocks.unloadMod(modId);
+        this.unloadInlineSpawns(modId, 'blocks');
+        this.unloadInlineEvents(modId, 'blocks');
+      },
+      clearAll: () => {
+        this.registries.blocks.clear();
+        this.inlineSpawnIdsByModAndCat.clear();
+        this.inlineEventIdsByModAndCat.clear();
+      },
+    };
+  }
+
+  private createBiomesHandler(): ModContentHandler {
+    return {
+      contentType: 'biomes',
+      validateAndLoad: (ctx: ModLoadContext): ModContentHandlerResult => {
+        const diagnostics: ModDiagnostic[] = [];
+        this.registries.biomes.unloadMod(ctx.modId);
+        let loadedCount = 0;
+
+        for (const file of ctx.files) {
+          const entries = extractEntriesList(file.data, ['biomes']);
+          const list = entries.length > 0 ? entries : isRecord(file.data) ? [file.data] : [];
+          for (const rawEntry of list) {
+            if (!isRecord(rawEntry)) continue;
+            const rawId =
+              typeof rawEntry.id === 'string' && rawEntry.id.trim()
+                ? rawEntry.id.trim()
+                : typeof rawEntry.biomeId === 'string' && rawEntry.biomeId.trim()
+                  ? rawEntry.biomeId.trim()
+                  : '';
+            if (!rawId) continue;
+            const idRes = resolveModObjectIdentifier(ctx.modId, rawId, CORE_PROTECTED_IDS);
+            if (!idRes.ok) {
+              diagnostics.push({
+                code: idRes.code,
+                severity: 'error',
+                message: `${file.relativePath}: ${idRes.message}`,
+              });
+              continue;
+            }
+            const name =
+              typeof rawEntry.name === 'string' && rawEntry.name.trim()
+                ? rawEntry.name.trim()
+                : idRes.objectId;
+            const biome: ModBiomeDescriptor = {
+              id: idRes.fullId,
+              modId: ctx.modId,
+              sourceFile: file.relativePath,
+              name,
+              nameAr:
+                typeof rawEntry.nameAr === 'string' && rawEntry.nameAr.trim()
+                  ? rawEntry.nameAr.trim()
+                  : name,
+              ...(typeof rawEntry.temperature === 'number' ? { temperature: rawEntry.temperature } : {}),
+              ...(typeof rawEntry.humidity === 'number' ? { humidity: rawEntry.humidity } : {}),
+              ...(parseColorOrHex(rawEntry.skyColor) !== undefined
+                ? { skyColor: parseColorOrHex(rawEntry.skyColor) }
+                : {}),
+              ...(parseColorOrHex(rawEntry.fogColor) !== undefined
+                ? { fogColor: parseColorOrHex(rawEntry.fogColor) }
+                : {}),
+              ...(typeof rawEntry.musicTrackId === 'string' && rawEntry.musicTrackId.trim()
+                ? { musicTrackId: resolveModCrossReference(ctx.modId, rawEntry.musicTrackId.trim()) }
+                : {}),
+              raw: { ...rawEntry, id: idRes.fullId },
+            };
+            const regRes = this.registries.biomes.register(ctx.modId, biome.id, biome);
+            if (!regRes.ok) {
+              diagnostics.push({
+                code: regRes.code,
+                severity: 'error',
+                message: `${file.relativePath}: ${regRes.message}`,
+              });
+              continue;
+            }
+            loadedCount += 1;
+          }
+        }
+        return { loadedCount, diagnostics };
+      },
+      unloadMod: (modId: string) => {
+        this.registries.biomes.unloadMod(modId);
+      },
+      clearAll: () => {
+        this.registries.biomes.clear();
+      },
+    };
+  }
+
+  private createWorldRulesHandler(contentType: string): ModContentHandler {
+    return {
+      contentType,
+      validateAndLoad: (ctx: ModLoadContext): ModContentHandlerResult => {
+        const diagnostics: ModDiagnostic[] = [];
+        let loadedCount = 0;
+        for (const file of ctx.files) {
+          const entries = extractEntriesList(file.data, ['world_rules', 'worldRules', 'rules']);
+          const list = entries.length > 0 ? entries : isRecord(file.data) ? [file.data] : [];
+          for (let i = 0; i < list.length; i++) {
+            const rawEntry = list[i];
+            if (!isRecord(rawEntry)) continue;
+            const rawId =
+              typeof rawEntry.id === 'string' && rawEntry.id.trim()
+                ? rawEntry.id.trim()
+                : typeof rawEntry.ruleName === 'string' && rawEntry.ruleName.trim()
+                  ? rawEntry.ruleName.trim()
+                  : `rules_${file.relativePath.replace(/[^a-z0-9._-]+/gi, '_')}_${i}`;
+            const idRes = resolveModObjectIdentifier(ctx.modId, rawId, CORE_PROTECTED_IDS);
+            if (!idRes.ok) {
+              diagnostics.push({
+                code: idRes.code,
+                severity: 'error',
+                message: `${file.relativePath}: ${idRes.message}`,
+              });
+              continue;
+            }
+            const regRes = this.registries.world_rules.register(ctx.modId, idRes.fullId, {
+              id: idRes.fullId,
+              modId: ctx.modId,
+              sourceFile: file.relativePath,
+              raw: { ...rawEntry, id: idRes.fullId },
+            });
+            if (!regRes.ok) {
+              diagnostics.push({
+                code: regRes.code,
+                severity: 'warning',
+                message: `${file.relativePath}: ${regRes.message}`,
+              });
+              continue;
+            }
+            loadedCount += 1;
+          }
+        }
+        return { loadedCount, diagnostics };
+      },
+      unloadMod: (modId: string) => {
+        this.registries.world_rules.unloadMod(modId);
+      },
+      clearAll: () => {
+        this.registries.world_rules.clear();
+      },
+    };
+  }
+
+  private createAnimationsHandler(): ModContentHandler {
+    return {
+      contentType: 'animations',
+      validateAndLoad: (ctx: ModLoadContext): ModContentHandlerResult => {
+        const diagnostics: ModDiagnostic[] = [];
+        this.registries.animations.unloadMod(ctx.modId);
+        let loadedCount = 0;
+        for (const file of ctx.files) {
+          const entries = extractEntriesList(file.data, ['animations', 'anims']);
+          const list = entries.length > 0 ? entries : isRecord(file.data) ? [file.data] : [];
+          for (let i = 0; i < list.length; i++) {
+            const rawEntry = list[i];
+            if (!isRecord(rawEntry)) continue;
+            const rawId =
+              typeof rawEntry.id === 'string' && rawEntry.id.trim()
+                ? rawEntry.id.trim()
+                : `anim_${i}`;
+            const idRes = resolveModObjectIdentifier(ctx.modId, rawId, CORE_PROTECTED_IDS);
+            if (!idRes.ok) continue;
+            const regRes = this.registries.animations.register(ctx.modId, idRes.fullId, {
+              ...rawEntry,
+              id: idRes.fullId,
+            });
+            if (regRes.ok) loadedCount += 1;
+          }
+        }
+        return { loadedCount, diagnostics };
+      },
+      unloadMod: (modId: string) => {
+        this.registries.animations.unloadMod(modId);
+      },
+      clearAll: () => {
+        this.registries.animations.clear();
+      },
+    };
+  }
+
+  private createEffectsHandler(contentType: string): ModContentHandler {
+    return {
+      contentType,
+      validateAndLoad: (ctx: ModLoadContext): ModContentHandlerResult => {
+        const diagnostics: ModDiagnostic[] = [];
+        let loadedCount = 0;
+        for (const file of ctx.files) {
+          const entries = extractEntriesList(file.data, ['effects', 'particles', 'vfx']);
+          const list = entries.length > 0 ? entries : isRecord(file.data) ? [file.data] : [];
+          for (let i = 0; i < list.length; i++) {
+            const rawEntry = list[i];
+            if (!isRecord(rawEntry)) continue;
+            const rawId =
+              typeof rawEntry.id === 'string' && rawEntry.id.trim()
+                ? rawEntry.id.trim()
+                : `fx_${i}`;
+            const idRes = resolveModObjectIdentifier(ctx.modId, rawId, CORE_PROTECTED_IDS);
+            if (!idRes.ok) continue;
+            const regRes = this.registries.effects.register(ctx.modId, idRes.fullId, {
+              ...rawEntry,
+              id: idRes.fullId,
+            });
+            if (regRes.ok) loadedCount += 1;
+          }
+        }
+        return { loadedCount, diagnostics };
+      },
+      unloadMod: (modId: string) => {
+        this.registries.effects.unloadMod(modId);
+      },
+      clearAll: () => {
+        this.registries.effects.clear();
       },
     };
   }

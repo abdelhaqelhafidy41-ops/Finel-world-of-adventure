@@ -1292,17 +1292,76 @@ export const ModsPanel: React.FC<ModsPanelProps> = ({
                     dir="ltr"
                     className="max-h-28 overflow-y-auto space-y-1 font-mono-num text-[11px] text-[#bfd0c0]"
                   >
-                    {selectedModForDetails.parsedContentFiles.map((cf) => (
-                      <div key={cf.relativePath} className="truncate">
-                        [data:{cf.category}] {cf.relativePath}
-                      </div>
-                    ))}
+                    {selectedModForDetails.parsedContentFiles.map((cf) => {
+                      const matchedTraces = (selectedModForDetails.resolutionTraces ?? []).filter(
+                        (tr) => tr.dataFile === cf.relativePath,
+                      );
+                      const resolvedLabel =
+                        matchedTraces.length > 0
+                          ? Array.from(new Set(matchedTraces.map((tr) => tr.semanticContentType))).join('+')
+                          : cf.category;
+                      return (
+                        <div key={cf.relativePath} className="truncate">
+                          [{resolvedLabel}] {cf.relativePath}
+                        </div>
+                      );
+                    })}
                     {selectedModForDetails.assets.map((af) => (
                       <div key={af.relativePath} className="truncate text-[#9ab49e]">
                         [asset:{af.category}] {af.relativePath} (
                         {Math.max(1, Math.round(af.sizeBytes / 1024))} KB)
                       </div>
                     ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Content Resolution Pipeline */}
+              <div
+                data-testid="mods-resolution-pipeline-section"
+                className="p-3 rounded-xl bg-[#0c1712] border border-white/10 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-[#9eb4a0]">
+                  <span>{t.modsResolutionPipelineTitle}</span>
+                  <span dir="ltr" className="font-mono-num text-white">
+                    {(selectedModForDetails.resolutionTraces ?? []).length}
+                  </span>
+                </div>
+                {(selectedModForDetails.resolutionTraces ?? []).length === 0 ? (
+                  <div className="text-xs text-[#9eb4a0]">{t.modsNoResolutionTraces}</div>
+                ) : (
+                  <div
+                    dir="ltr"
+                    className="max-h-36 overflow-y-auto space-y-1 font-mono-num text-[11px]"
+                  >
+                    {(selectedModForDetails.resolutionTraces ?? []).map((tr, idx) => {
+                      const badgeCls =
+                        tr.status === 'registered'
+                          ? 'bg-[#387451]/40 text-[#8be39f]'
+                          : tr.status === 'error'
+                            ? 'bg-[#c85a53]/30 text-[#ffb8b3]'
+                            : 'bg-white/10 text-[#f3ca6e]';
+                      return (
+                        <div
+                          key={`${tr.dataFile}:${tr.semanticContentType}:${idx}`}
+                          className="p-1.5 rounded-lg bg-[#08100c] border border-white/8 space-y-0.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[#dce8dc] truncate">
+                              {tr.dataFile} → {tr.semanticContentType}
+                            </span>
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${badgeCls}`}>
+                              {tr.status} ({t.modsResolutionEntriesCount(tr.entryCount)})
+                            </span>
+                          </div>
+                          {tr.error && (
+                            <div className="text-[10px] text-[#ffb8b3] break-all">
+                              [{tr.error.errorCode}] {tr.error.message}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1581,19 +1640,65 @@ export const ModsPanel: React.FC<ModsPanelProps> = ({
                 </div>
               )}
 
-              {/* Errors & Warnings */}
-              <div className="p-3 rounded-xl bg-[#0c1712] border border-white/10 space-y-1.5">
+              {/* Structured Content & Asset Diagnostics + Errors & Warnings */}
+              <div
+                data-testid="mods-structured-diagnostics-section"
+                className="p-3 rounded-xl bg-[#0c1712] border border-white/10 space-y-2"
+              >
                 <div className="text-[11px] font-semibold text-[#9eb4a0]">
                   {t.modsErrorWarningTitle}
                 </div>
                 {selectedModForDetails.diagnostics.filter((d) => d.severity !== 'info')
-                  .length === 0 ? (
+                  .length === 0 &&
+                (selectedModForDetails.structuredErrors ?? []).length === 0 ? (
                   <div className="text-xs text-[#7fe094] flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4" />
                     <span>{t.modsNoErrorsOrWarnings}</span>
                   </div>
                 ) : (
                   <div className="space-y-1.5">
+                    {(selectedModForDetails.structuredErrors ?? []).length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="text-[10px] font-semibold text-[#f29b94]">
+                          {t.modsStructuredDiagnosticsTitle}
+                        </div>
+                        {(selectedModForDetails.structuredErrors ?? []).map((err, idx) => (
+                          <div
+                            key={`${err.errorCode}-${err.dataFile ?? ''}-${err.assetPath ?? ''}-${idx}`}
+                            className="text-[11px] p-2 rounded-lg border bg-[#341616] border-[#c85a53]/45 text-[#f4a5a0] space-y-0.5"
+                          >
+                            <div dir="ltr" className="font-mono-num font-bold text-[#ffb8b3]">
+                              [{err.errorCode}] {err.message}
+                            </div>
+                            <div
+                              dir="ltr"
+                              className="font-mono-num text-[10px] text-[#e7c2bf] flex flex-wrap gap-x-3 gap-y-0.5"
+                            >
+                              {err.contentId && (
+                                <span>
+                                  {t.modsDiagnosticContentLabel}: {err.contentId}
+                                </span>
+                              )}
+                              {err.contentType && (
+                                <span>
+                                  {t.modsDiagnosticTypeLabel}: {err.contentType}
+                                </span>
+                              )}
+                              {err.dataFile && (
+                                <span>
+                                  {t.modsDiagnosticFileLabel}: {err.dataFile}
+                                </span>
+                              )}
+                              {err.assetPath && (
+                                <span>
+                                  {t.modsDiagnosticAssetLabel}: {err.assetPath}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {selectedModForDetails.diagnostics
                       .filter((d) => d.severity !== 'info')
                       .map((diag, idx) => (

@@ -40,6 +40,7 @@ import {
   type ModRecord,
   type ModsSnapshot,
   type ModStateConfig,
+  type ModStructuredError,
   type WorldModInspectionResult,
   type WorldModMetadataSnapshot,
   type WorldModSelectionEntry,
@@ -51,6 +52,8 @@ import type {
 } from './ModEventConfig';
 import type { ModSpawnDefinition, ModSpawnDiagnosticEntry } from './ModSpawnConfig';
 import {
+  clearExternalModelCache,
+  setExternalModModelAssetProvider,
   setExternalModTextureUrlProvider,
   setExternalWoa3dAssetLogger,
   setExternalWoa3dModelProvider,
@@ -136,11 +139,17 @@ export class ModManager {
     AudioManager.setExternalModSoundProvider((soundId) =>
       this.contentStore.getModSound(soundId),
     );
+    AudioManager.setExternalModAssetUrlProvider((canonicalRef) =>
+      this.resolveAssetDataUrl(canonicalRef),
+    );
     setExternalWoa3dModelProvider((modelRef) =>
       this.contentStore.getModModel(modelRef),
     );
     setExternalModTextureUrlProvider((canonicalRef) =>
       this.resolveAssetDataUrl(canonicalRef),
+    );
+    setExternalModModelAssetProvider((canonicalRef) =>
+      this.assetResolver.resolveAssetRead(canonicalRef),
     );
     setExternalWoa3dAssetLogger((message, modId) => {
       this.appendLog('warn', message, modId);
@@ -336,6 +345,10 @@ export class ModManager {
 
   public resolveContentForSpawn(spawn: ModSpawnDefinition) {
     return this.contentStore.resolveContentForSpawn(spawn);
+  }
+
+  public hasAssetReference(canonicalRef: string): boolean {
+    return this.assetResolver.hasAsset(canonicalRef);
   }
 
   public setRuntimeSpawnDiagnostics(entries: ModSpawnDiagnosticEntry[]): void {
@@ -603,12 +616,18 @@ export class ModManager {
           }
 
           if (loadRes.ok) {
-            const assetDiags = this.validateModRuntimeAssets(modId, rec.assets);
-            if (assetDiags.length > 0) {
-              rec.diagnostics.push(...assetDiags);
-              for (const ad of assetDiags) {
+            const assetValidation = this.validateModRuntimeAssets(modId, rec.assets);
+            if (assetValidation.diagnostics.length > 0) {
+              rec.diagnostics.push(...assetValidation.diagnostics);
+              for (const ad of assetValidation.diagnostics) {
                 this.appendLog('warn', ad.message, modId, rec.sourceId);
               }
+            }
+            if (assetValidation.structuredErrors.length > 0) {
+              rec.structuredErrors = [
+                ...(rec.structuredErrors ?? []),
+                ...assetValidation.structuredErrors,
+              ];
             }
             const spawnDiags = this.contentStore.validateSpawnsForMod(modId, rec.assets);
             if (spawnDiags.length > 0) {
@@ -940,6 +959,7 @@ export class ModManager {
   }
 
   private unloadAllActiveModsInternal(emitAfter: boolean): void {
+    clearExternalModelCache();
     this.assetResolver.clear();
     this.registry.unloadAll();
     this.clearRuntimeSpawnDiagnostics();
@@ -957,8 +977,12 @@ export class ModManager {
   private validateModRuntimeAssets(
     modId: string,
     assets: ModRecord['assets'],
-  ): ModRecord['diagnostics'] {
+  ): {
+    diagnostics: ModRecord['diagnostics'];
+    structuredErrors: ModStructuredError[];
+  } {
     const diagnostics: ModRecord['diagnostics'] = [];
+    const structuredErrors: ModStructuredError[] = [];
     const assetRelSet = new Set<string>();
     for (const a of assets) {
       const rel = a.relativePath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
@@ -970,15 +994,44 @@ export class ModManager {
       }
     }
     const seenWarnings = new Set<string>();
-    const checkAssetExists = (rawRef: string, ownerLabel: string, expectModelExt: boolean) => {
+    const checkAssetExists = (
+      rawRef: string,
+      contentId: string,
+      contentType: string,
+      dataFile: string,
+      expectModelExt: boolean,
+    ) => {
       const norm = normalizeModAssetPath(modId, rawRef);
-      if (!norm.ok) return;
+      if (!norm.ok) {
+        const msg = `[ModAsset] Invalid asset reference "${rawRef}" on ${contentType} "${contentId}": ${norm.message}`;
+        if (!seenWarnings.has(msg)) {
+          seenWarnings.add(msg);
+          diagnostics.push({ code: norm.code, severity: 'warning', message: msg });
+          structuredErrors.push({
+            contentId,
+            contentType,
+            dataFile,
+            assetPath: rawRef,
+            errorCode: norm.code,
+            message: msg,
+          });
+        }
+        return;
+      }
       const relLower = norm.relativePath.toLowerCase();
-      if (expectModelExt && /\.(glb|gltf|obj|fbx)$/i.test(relLower)) {
-        const msg = `[ModAsset] Unsupported 3D model format "${norm.relativePath}" on ${ownerLabel} (runtime renders .woa3d descriptors).`;
+      if (expectModelExt && /\.(fbx|blend|dae)$/i.test(relLower)) {
+        const msg = `[ModAsset] Unsupported 3D model format "${norm.relativePath}" on ${contentType} "${contentId}" (supported formats: .woa3d, .glb, .gltf, .obj).`;
         if (!seenWarnings.has(msg)) {
           seenWarnings.add(msg);
           diagnostics.push({ code: 'UNSUPPORTED_3D_MODEL_FORMAT', severity: 'warning', message: msg });
+          structuredErrors.push({
+            contentId,
+            contentType,
+            dataFile,
+            assetPath: norm.canonicalRef,
+            errorCode: 'UNSUPPORTED_3D_MODEL_FORMAT',
+            message: msg,
+          });
         }
         return;
       }
@@ -986,28 +1039,76 @@ export class ModManager {
         ? relLower.slice('assets/'.length)
         : `assets/${relLower}`;
       if (!assetRelSet.has(relLower) && !assetRelSet.has(altLower)) {
-        const msg = `[ModAsset] Missing asset "${norm.canonicalRef}" referenced by ${ownerLabel}.`;
+        const msg = `[ModAsset] Missing asset "${norm.canonicalRef}" referenced by ${contentType} "${contentId}".`;
         if (!seenWarnings.has(msg)) {
           seenWarnings.add(msg);
           diagnostics.push({ code: 'MISSING_MOD_ASSET', severity: 'warning', message: msg });
+          structuredErrors.push({
+            contentId,
+            contentType,
+            dataFile,
+            assetPath: norm.canonicalRef,
+            errorCode: 'MISSING_MOD_ASSET',
+            message: msg,
+          });
+        }
+      }
+    };
+
+    const checkSoundMap = (
+      sounds: { [k: string]: string | undefined } | undefined,
+      contentId: string,
+      contentType: string,
+      dataFile: string,
+    ) => {
+      if (!sounds) return;
+      for (const sRef of Object.values(sounds)) {
+        if (typeof sRef === 'string' && sRef.includes('://')) {
+          checkAssetExists(sRef, contentId, contentType, dataFile, false);
         }
       }
     };
 
     for (const item of this.contentStore.getAllModItems()) {
       if (!item.id.startsWith(`${modId}:`)) continue;
-      if (item.modelPath) checkAssetExists(item.modelPath, `item "${item.id}"`, true);
-      if (item.iconTexture) checkAssetExists(item.iconTexture, `item "${item.id}"`, false);
+      if (item.modelPath) checkAssetExists(item.modelPath, item.id, item.category, 'items', true);
+      if (item.iconTexture) checkAssetExists(item.iconTexture, item.id, item.category, 'items', false);
+      checkSoundMap(item.sounds as { [k: string]: string | undefined } | undefined, item.id, item.category, 'items');
     }
     for (const bp of this.contentStore.getAllModBlueprints()) {
       if (!bp.id.startsWith(`${modId}:`)) continue;
-      if (bp.modelPath) checkAssetExists(bp.modelPath, `blueprint "${bp.id}"`, true);
+      if (bp.modelPath) checkAssetExists(bp.modelPath, bp.id, bp.isDecorative ? 'decorations' : 'buildings', 'buildings', true);
+    }
+    for (const blk of this.contentStore.getAllModBlocks()) {
+      if (blk.modId !== modId) continue;
+      if (blk.modelPath) checkAssetExists(blk.modelPath, blk.id, 'blocks', blk.sourceFile, true);
+      if (blk.texturePath) checkAssetExists(blk.texturePath, blk.id, 'blocks', blk.sourceFile, false);
+    }
+    for (const cat of ['npcs', 'monsters', 'animals', 'characters'] as const) {
+      for (const ent of this.contentStore.registries[cat].getAll()) {
+        if (ent.modId !== modId) continue;
+        if (ent.modelPath) checkAssetExists(ent.modelPath, ent.id, cat, ent.sourceFile, true);
+        if (ent.texturePath) checkAssetExists(ent.texturePath, ent.id, cat, ent.sourceFile, false);
+        checkSoundMap(ent.raw.sounds as { [k: string]: string | undefined } | undefined, ent.id, cat, ent.sourceFile);
+      }
+    }
+    for (const snd of this.contentStore.getAllModSounds()) {
+      if (snd.modId !== modId) continue;
+      checkAssetExists(snd.audioPath, snd.id, 'sounds', snd.sourceFile, false);
+    }
+    for (const mus of this.contentStore.getAllModMusic()) {
+      if (mus.modId !== modId) continue;
+      checkAssetExists(mus.audioPath, mus.id, 'music', mus.sourceFile, false);
+    }
+    for (const tex of this.contentStore.registries.textures.getAll()) {
+      if (tex.modId !== modId) continue;
+      checkAssetExists(tex.texturePath, tex.id, 'textures', tex.sourceFile, false);
     }
     for (const model of this.contentStore.getAllModModels()) {
       if (model.modId !== modId || !model.raw) continue;
       const rootTex = model.raw.texture ?? model.raw.texturePath ?? model.raw.map;
       if (typeof rootTex === 'string' && rootTex.trim()) {
-        checkAssetExists(rootTex, `model "${model.id}"`, false);
+        checkAssetExists(rootTex, model.id, 'models', model.relativePath, false);
       }
       const parts = Array.isArray(model.raw.parts)
         ? model.raw.parts
@@ -1019,12 +1120,12 @@ export class ModManager {
           const recP = p as Record<string, unknown>;
           const pTex = recP.texture ?? recP.texturePath ?? recP.map;
           if (typeof pTex === 'string' && pTex.trim()) {
-            checkAssetExists(pTex, `model "${model.id}"`, false);
+            checkAssetExists(pTex, model.id, 'models', model.relativePath, false);
           }
         }
       }
     }
-    return diagnostics;
+    return { diagnostics, structuredErrors };
   }
 
   private logRecordIssues(rec: ModRecord): void {

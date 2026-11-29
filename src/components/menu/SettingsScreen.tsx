@@ -13,6 +13,10 @@ import {
   Volume2,
 } from 'lucide-react';
 import { ModsPanel } from './ModsPanel';
+import { ControllersSettingsSection } from './ControllersSettingsSection';
+import { getControllerManager } from '../../game/input/ControllerManager';
+import { createDefaultControllerSettings } from '../../game/input/ControllerSettingsStore';
+import type { ControllerSettings } from '../../game/input/ControllerTypes';
 import {
   detectRuntimePlatform,
   type AndroidStorageStatus,
@@ -60,6 +64,7 @@ interface SettingsScreenProps {
   extendedSettings: ExtendedGameSettings;
   gameSettings: GameSettings;
   mobileSettings: MobileControlSettings;
+  controllerSettings?: ControllerSettings;
   showMobileControls: boolean;
   onApply: (payload: {
     lang: Language;
@@ -67,6 +72,7 @@ interface SettingsScreenProps {
     extended: ExtendedGameSettings;
     game: GameSettings;
     mobile: MobileControlSettings;
+    controller?: ControllerSettings;
   }) => void;
   onPreviewAudio?: (audio: AudioSettings) => void;
   onResetAll: () => void;
@@ -81,6 +87,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   extendedSettings,
   gameSettings,
   mobileSettings,
+  controllerSettings,
   showMobileControls,
   onApply,
   onPreviewAudio,
@@ -100,6 +107,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [draftGame, setDraftGame] = useState<GameSettings>(gameSettings);
   const [draftMobile, setDraftMobile] =
     useState<MobileControlSettings>(mobileSettings);
+  const [draftController, setDraftController] = useState<ControllerSettings>(
+    () => controllerSettings ?? getControllerManager().getSettings(),
+  );
   const [appliedBanner, setAppliedBanner] = useState(false);
   const isAndroidPlatform = detectRuntimePlatform() === 'android';
   const [androidStorageStatus, setAndroidStorageStatus] =
@@ -128,15 +138,20 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     setDraftExtended(extendedSettings);
     setDraftGame(gameSettings);
     setDraftMobile(mobileSettings);
+    if (controllerSettings) {
+      setDraftController(controllerSettings);
+    }
   }, [
     lang,
     graphicsSettings,
     extendedSettings,
     gameSettings,
     mobileSettings,
+    controllerSettings,
   ]);
 
   const handleBackClick = React.useCallback(() => {
+    getControllerManager().cancelButtonCapture();
     onPreviewAudio?.(extendedSettings.audio);
     onBack();
   }, [extendedSettings.audio, onBack, onPreviewAudio]);
@@ -191,6 +206,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   };
 
   const handleApplyClick = () => {
+    const savedController = getControllerManager().updateSettings(
+      draftController,
+    );
     onApply({
       lang: draftLang,
       graphics: draftGraphics,
@@ -210,6 +228,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         muted: draftExtended.audio.muted,
       },
       mobile: draftMobile,
+      controller: savedController,
     });
     setAppliedBanner(true);
     window.setTimeout(() => setAppliedBanner(false), 1800);
@@ -217,6 +236,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
   const handleResetClick = () => {
     const defExt = createDefaultExtendedSettings();
+    const defCtrl = createDefaultControllerSettings();
     setDraftGraphics({ ...DEFAULT_GRAPHICS_SETTINGS });
     setDraftExtended(defExt);
     setDraftGame({
@@ -225,6 +245,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       invertY: defExt.camera.invertY,
     });
     setDraftMobile({ ...DEFAULT_MOBILE_SETTINGS });
+    setDraftController(defCtrl);
+    getControllerManager().updateSettings(defCtrl);
     onPreviewAudio?.(defExt.audio);
     onResetAll();
   };
@@ -871,6 +893,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   <span>{t.customizeControls}</span>
                 </button>
               </div>
+
+              <ControllersSettingsSection
+                lang={draftLang}
+                t={t}
+                draftController={draftController}
+                onChangeDraft={setDraftController}
+              />
             </div>
           )}
 

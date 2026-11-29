@@ -66,8 +66,7 @@ import type { PlacementEnvironmentContext } from '../building/PlayerBuildingVali
 import { FarmAnimalManager } from '../farming/FarmAnimalManager';
 import { VillageDevelopmentManager } from '../village/VillageDevelopmentManager';
 import {
-  buildGroupFromWoa3dModel,
-  resolveExternalWoa3dModel,
+  buildGroupFromModelPath,
 } from '../mods/Woa3dModelBuilder';
 
 export type WorldResourceKind =
@@ -3486,12 +3485,11 @@ export class WorldManager {
   }): WorldInteractable {
     this.removeConfiguredPickup(opts.id);
 
-    const woa3d = opts.modelPath ? resolveExternalWoa3dModel(opts.modelPath) : undefined;
+    const built = buildGroupFromModelPath(opts.modelPath, {
+      categoryHint: opts.categoryHint ?? 'items',
+    });
     let mesh: THREE.Group;
-    if (woa3d) {
-      const built = buildGroupFromWoa3dModel(woa3d, {
-        categoryHint: opts.categoryHint ?? 'items',
-      });
+    if (built) {
       mesh = built.group;
       mesh.userData.isCustomWoa3d = true;
       mesh.userData.woa3dDisposables = built.disposables;

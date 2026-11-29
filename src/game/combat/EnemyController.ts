@@ -220,6 +220,9 @@ export interface EnemySpawnConfig {
   respawnDelaySeconds?: number;
   modId?: string;
   modContentId?: string;
+  modelPath?: string;
+  texturePath?: string;
+  sounds?: Record<string, string | undefined>;
   onDefeated?: (enemy: EnemyController, killMeta?: EnemyKillMetadata) => void;
 }
 
@@ -232,6 +235,9 @@ export class EnemyController implements CombatTarget {
   public readonly id: string;
   public readonly modId?: string;
   public readonly modContentId?: string;
+  public readonly modelPath?: string;
+  public readonly texturePath?: string;
+  public readonly customSounds?: Record<string, string | undefined>;
   public readonly name: string;
   public readonly nameAr: string;
   public readonly faction = 'enemy' as const;
@@ -250,6 +256,15 @@ export class EnemyController implements CombatTarget {
   public targetPlayerId: string | null = null;
   public bossPhase = 1;
   public attackState: BossAttackState = 'idle';
+
+  private readonly modDots: Array<{
+    dps: number;
+    remaining: number;
+    tickTimer: number;
+    sourceId: string;
+  }> = [];
+  private slowTimer = 0;
+  private slowMultiplier = 1;
 
   private readonly velocity = new THREE.Vector3();
   private readonly knockbackVel = new THREE.Vector3();
@@ -324,6 +339,9 @@ export class EnemyController implements CombatTarget {
     this.id = config.id;
     this.modId = config.modId;
     this.modContentId = config.modContentId;
+    this.modelPath = config.modelPath;
+    this.texturePath = config.texturePath;
+    this.customSounds = config.sounds;
     this.archetype = archetype;
     this.name = archetype.name;
     this.nameAr = archetype.nameAr;
@@ -358,13 +376,45 @@ export class EnemyController implements CombatTarget {
     this.homePosition.copy(this.position);
     this.patrolTarget.copy(this.position);
 
-    this.rig = new EnemyRigClass(archetype.id, assets, isSoftwareGl);
+    this.rig = new EnemyRigClass(
+      archetype.id,
+      assets,
+      isSoftwareGl,
+      config.modelPath
+        ? {
+            modelPath: config.modelPath,
+            texturePath: config.texturePath,
+            modId: config.modId,
+          }
+        : undefined,
+    );
     this.rig.root.position.copy(this.position);
     this.rig.root.rotation.set(this.initialRotationX, this.yaw, this.initialRotationZ);
     this.rig.root.scale.set(this.initialScaleX, this.initialScaleY, this.initialScaleZ);
     scene.add(this.rig.root);
 
     this.pickNextPatrolPoint();
+  }
+
+  public applyModStatusEffect(
+    kind: 'dot' | 'slow',
+    value: number,
+    durationSeconds: number,
+    sourceId = 'player:mod_weapon',
+  ): void {
+    const dur = Math.max(0.5, durationSeconds);
+    if (kind === 'dot') {
+      this.modDots.push({
+        dps: Math.max(1, value),
+        remaining: dur,
+        tickTimer: 0.5,
+        sourceId,
+      });
+    } else if (kind === 'slow') {
+      const mult = Math.max(0.2, Math.min(0.95, 1 - Math.max(0.05, Math.min(0.8, value))));
+      this.slowMultiplier = Math.min(this.slowMultiplier, mult);
+      this.slowTimer = Math.max(this.slowTimer, dur);
+    }
   }
 
   private nextRand(): number {
@@ -975,6 +1025,40 @@ export class EnemyController implements CombatTarget {
     }
 
     this.health.update(stepDt);
+    if (this.slowTimer > 0) {
+      this.slowTimer = Math.max(0, this.slowTimer - stepDt);
+      if (this.slowTimer <= 0) {
+        this.slowMultiplier = 1;
+      }
+    }
+    if (this.modDots.length > 0 && !this.health.isDead()) {
+      for (let d = this.modDots.length - 1; d >= 0; d--) {
+        const dot = this.modDots[d];
+        dot.remaining -= stepDt;
+        dot.tickTimer -= stepDt;
+        if (dot.tickTimer <= 0 && !this.health.isDead()) {
+          dot.tickTimer += 1.0;
+          ctx.damageSystem.applyDamage(
+            this,
+            ctx.damageSystem.createPacket({
+              amount: Math.max(1, Math.round(dot.dps)),
+              damageType: 'arcane',
+              sourceId: dot.sourceId,
+              sourcePosition: this.position,
+              knockback: 0,
+              isCrit: false,
+            }),
+          );
+        }
+        if (dot.remaining <= 0) {
+          this.modDots.splice(d, 1);
+        }
+      }
+      if (this.health.isDead()) {
+        this.modDots.length = 0;
+        return;
+      }
+    }
     if (this.archetype.isBoss) {
       this.bossPhase = this.health.getHealthRatio() <= 0.5 ? 2 : 1;
     }
@@ -1060,7 +1144,7 @@ export class EnemyController implements CombatTarget {
             : this.archetype.attackWindup;
         this.velocity.set(0, 0, 0);
       } else {
-        const speedMult = this.archetype.isBoss && this.bossPhase >= 2 ? 1.14 : 1;
+        const speedMult = (this.archetype.isBoss && this.bossPhase >= 2 ? 1.14 : 1) * this.slowMultiplier;
         knownSteerH = this.steerToward(
           activeTarget.position.x,
           activeTarget.position.z,
@@ -1092,7 +1176,7 @@ export class EnemyController implements CombatTarget {
           knownSteerH = this.steerToward(
             this.patrolTarget.x,
             this.patrolTarget.z,
-            this.archetype.moveSpeed,
+            this.archetype.moveSpeed * this.slowMultiplier,
             stepDt,
             ctx,
           );

@@ -1,4 +1,5 @@
 import {
+  CONTAINER_MOD_FOLDERS,
   CURRENT_GAME_VERSION,
   MINIMUM_SUPPORTED_GAME_VERSION,
   MOD_API_VERSION,
@@ -24,6 +25,7 @@ import {
   normalizeModRelativeAssetPathForLookup,
   parseAndValidateWoa3dText,
 } from './woa3dMetadata';
+import { resolveContentEntrySemanticCategory } from './ModContentTypeResolver';
 
 export const MAX_WOAMOD_ARCHIVE_BYTES = 150 * 1024 * 1024;
 export const MAX_WOAMOD_UNCOMPRESSED_TOTAL_BYTES = 300 * 1024 * 1024;
@@ -80,6 +82,7 @@ export const FORBIDDEN_MOD_PACKAGE_EXTENSIONS = new Set([
 
 const MOD_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{1,63}$/i;
 const STANDARD_FOLDER_SET = new Set<string>(STANDARD_MOD_FOLDERS);
+const CONTAINER_FOLDER_SET = new Set<string>(CONTAINER_MOD_FOLDERS);
 const MOD_CONTENT_FOLDERS = new Set<string>([
   'items',
   'weapons',
@@ -94,14 +97,20 @@ const MOD_CONTENT_FOLDERS = new Set<string>([
   'monsters',
   'npcs',
   'buildings',
+  'structures',
   'decorations',
+  'blocks',
+  'biomes',
   'quests',
   'dialogues',
   'dialogue',
   'loot_tables',
+  'world_rules',
   'sounds',
   'music',
   'textures',
+  'animations',
+  'effects',
   'localization',
   'spawns',
   'events',
@@ -680,7 +689,11 @@ export async function validateWoamodArchiveBytes(
     if (STANDARD_FOLDER_SET.has(topFolder) && (entry.isDir || parts.length > 1)) {
       folderSet.add(topFolder);
     }
-    const second = rawTop === 'assets' && parts[1] ? normalizeFolderSeg(parts[1]) : null;
+    const secondRaw =
+      (rawTop === 'assets' || CONTAINER_FOLDER_SET.has(rawTop)) && parts[1]
+        ? normalizeFolderSeg(parts[1])
+        : null;
+    const second = secondRaw;
     if (second && STANDARD_FOLDER_SET.has(second)) {
       folderSet.add(second);
     }
@@ -700,13 +713,15 @@ export async function validateWoamodArchiveBytes(
 
     const contentCat = MOD_CONTENT_FOLDERS.has(topFolder)
       ? topFolder
-      : second && MOD_CONTENT_FOLDERS.has(second)
+      : second && MOD_CONTENT_FOLDERS.has(second) && parts.length > 2
         ? second
-        : ext === '.json' && second && second !== 'models'
-          ? second
-          : ext === '.json' && parts.length > 1 && rawTop !== 'assets' && topFolder !== 'models'
-            ? topFolder
-            : null;
+        : ext === '.json' && CONTAINER_FOLDER_SET.has(topFolder)
+          ? topFolder
+          : ext === '.json' && second && second !== 'models' && parts.length > 2
+            ? second
+            : ext === '.json' && parts.length > 1 && rawTop !== 'assets' && topFolder !== 'models'
+              ? topFolder
+              : null;
     if (contentCat && ext === '.json') {
       contentJsonEntries.push({ rel, category: contentCat, entry });
     } else {
@@ -778,12 +793,12 @@ export async function validateWoamodArchiveBytes(
   }
   const manifest = normalized.manifest;
 
-  if (folderSet.size === 0) {
+  if (folderSet.size === 0 && contentJsonEntries.length === 0) {
     return {
       ok: false,
       errorCode: 'REQUIRED_FILES_MISSING',
       message:
-        'Package must include at least one standard mod folder (items/, weapons/, textures/, models/, quests/, etc.).',
+        'Package must include at least one standard mod folder (data/, items/, weapons/, textures/, models/, quests/, etc.).',
     };
   }
 
@@ -1012,17 +1027,22 @@ export async function validateWoamodArchiveBytes(
         if (!lookupKey) continue;
         const woaInfo = woa3dByLookupPath.get(lookupKey);
         if (!woaInfo) continue;
+        const entrySemanticCat = resolveContentEntrySemanticCategory(
+          item.category,
+          item.rel,
+          contentObj,
+        );
         if (
           !isWoa3dCompatibleWithContent(
             woaInfo.canonicalCategory,
-            item.category,
+            entrySemanticCat,
             contentObj,
           )
         ) {
           return {
             ok: false,
             errorCode: 'WOA3D_CATEGORY_MISMATCH',
-            message: `Content "${item.rel}" (${item.category}) references model "${woaInfo.rel}" with incompatible modCategory "${woaInfo.modCategory}".`,
+            message: `Content "${item.rel}" (${entrySemanticCat}) references model "${woaInfo.rel}" with incompatible modCategory "${woaInfo.modCategory}".`,
             detail: `${item.rel} -> ${woaInfo.rel}`,
             manifest,
           };

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { getControllerManager } from '../game/input/ControllerManager';
 
 interface UseMenuNavigationOptions {
   enabled: boolean;
@@ -145,63 +146,56 @@ export function useMenuNavigation({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [enabled, itemCount, orientation, columns, focusedIndex]);
 
-  // Lightweight HTML5 Gamepad menu polling (only active while menu is open)
+  // Unified controller menu polling (works across PS3/PS4/Xbox/Generic Web Gamepads & Android native)
   useEffect(() => {
-    if (!enabled || typeof navigator === 'undefined' || !navigator.getGamepads) {
+    if (!enabled) {
       return;
     }
 
+    const ctrl = getControllerManager();
+    ctrl.init();
     let rafId = 0;
     let lastMoveTime = 0;
     let prevA = false;
     let prevB = false;
 
     const poll = (now: number) => {
-      const pads = navigator.getGamepads();
-      const pad = pads.find((p) => p && p.connected);
+      if (!ctrl.isCapturingButton()) {
+        const snap = ctrl.readMenuInputSnapshot();
+        if (snap.anyConnected) {
+          const moveNext =
+            snap.down || (orientation !== 'vertical' && snap.right);
+          const movePrev =
+            snap.up || (orientation !== 'vertical' && snap.left);
 
-      if (pad) {
-        const dUp = Boolean(pad.buttons[12]?.pressed);
-        const dDown = Boolean(pad.buttons[13]?.pressed);
-        const dLeft = Boolean(pad.buttons[14]?.pressed);
-        const dRight = Boolean(pad.buttons[15]?.pressed);
-        const axY = pad.axes[1] ?? 0;
-        const axX = pad.axes[0] ?? 0;
-
-        const moveNext =
-          dDown || axY > 0.55 || (orientation !== 'vertical' && (dRight || axX > 0.55));
-        const movePrev =
-          dUp || axY < -0.55 || (orientation !== 'vertical' && (dLeft || axX < -0.55));
-
-        if ((moveNext || movePrev) && itemCount > 0 && now - lastMoveTime > 190) {
-          lastMoveTime = now;
-          const delta = moveNext ? 1 : -1;
-          setFocusedIndex((prev) => {
-            const next = (prev + delta + itemCount) % itemCount;
-            const target = itemRefs.current[next];
-            if (target && typeof target.focus === 'function') {
-              target.focus({ preventScroll: true });
-            }
-            return next;
-          });
-        }
-
-        const aPressed = Boolean(pad.buttons[0]?.pressed);
-        if (aPressed && !prevA) {
-          const target = itemRefs.current[focusedIndex];
-          if (onActivateRef.current) {
-            onActivateRef.current(focusedIndex);
-          } else if (target) {
-            target.click();
+          if ((moveNext || movePrev) && itemCount > 0 && now - lastMoveTime > 190) {
+            lastMoveTime = now;
+            const delta = moveNext ? 1 : -1;
+            setFocusedIndex((prev) => {
+              const next = (prev + delta + itemCount) % itemCount;
+              const target = itemRefs.current[next];
+              if (target && typeof target.focus === 'function') {
+                target.focus({ preventScroll: true });
+              }
+              return next;
+            });
           }
-        }
-        prevA = aPressed;
 
-        const bPressed = Boolean(pad.buttons[1]?.pressed);
-        if (bPressed && !prevB && onBackRef.current) {
-          onBackRef.current();
+          if (snap.confirm && !prevA) {
+            const target = itemRefs.current[focusedIndex];
+            if (onActivateRef.current) {
+              onActivateRef.current(focusedIndex);
+            } else if (target) {
+              target.click();
+            }
+          }
+          prevA = snap.confirm;
+
+          if (snap.back && !prevB && onBackRef.current) {
+            onBackRef.current();
+          }
+          prevB = snap.back;
         }
-        prevB = bPressed;
       }
 
       rafId = requestAnimationFrame(poll);
@@ -223,7 +217,7 @@ export function useMenuNavigation({
 }
 
 /**
- * Listens for Gamepad Start button (button 9) during gameplay/pause to toggle pause.
+ * Listens for controller Start/Options/Menu button during paused or UI-idle states.
  */
 export function useGamepadPauseButton(
   enabled: boolean,
@@ -233,20 +227,22 @@ export function useGamepadPauseButton(
   cbRef.current = onTogglePause;
 
   useEffect(() => {
-    if (!enabled || typeof navigator === 'undefined' || !navigator.getGamepads) {
+    if (!enabled) {
       return;
     }
+    const ctrl = getControllerManager();
+    ctrl.init();
     let rafId = 0;
     let prevStart = false;
 
     const poll = () => {
-      const pads = navigator.getGamepads();
-      const pad = pads.find((p) => p && p.connected);
-      const startPressed = Boolean(pad?.buttons[9]?.pressed);
-      if (startPressed && !prevStart) {
-        cbRef.current();
+      if (!ctrl.isCapturingButton()) {
+        const snap = ctrl.readMenuInputSnapshot();
+        if (snap.anyConnected && snap.start && !prevStart) {
+          cbRef.current();
+        }
+        prevStart = snap.start;
       }
-      prevStart = startPressed;
       rafId = requestAnimationFrame(poll);
     };
 

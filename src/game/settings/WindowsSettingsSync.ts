@@ -7,6 +7,7 @@ import type { ExtendedGameSettings } from './GameSettingsStore';
 const EXTENDED_SETTINGS_KEY = 'woa_extended_settings_v1';
 const GRAPHICS_SETTINGS_KEY = 'woa_graphics_settings_v1';
 const MOBILE_SETTINGS_KEY = 'woa_mobile_controls_v2';
+const CONTROLLER_SETTINGS_KEY = 'woa_controller_settings_v1';
 const LANGUAGE_SETTINGS_KEY = 'woa_language_v1';
 const LOCAL_PROFILE_KEY = 'woa_local_profile_v1';
 const SETTINGS_TS_KEY = 'woa_windows_settings_ts_v1';
@@ -16,6 +17,7 @@ interface SettingsTimestampMap {
   graphics?: number;
   audio?: number;
   controls?: number;
+  controller?: number;
   language?: number;
 }
 
@@ -122,6 +124,19 @@ export function syncMobileSettingsToWindows(
   if (!isWindowsElectronStorageAvailable()) return;
   void window.desktopApp?.settingsStorage
     ?.writeSetting('controls', {
+      savedAtMs: now,
+      ...settings,
+    })
+    .catch(() => undefined);
+}
+
+export function syncControllerSettingsToWindows(settings: unknown): void {
+  if (typeof localStorage === 'undefined' || !isRecord(settings)) return;
+  const now = Date.now();
+  writeLocalTimestamp('controller', now);
+  if (!isWindowsElectronStorageAvailable()) return;
+  void window.desktopApp?.settingsStorage
+    ?.writeSetting('controller', {
       savedAtMs: now,
       ...settings,
     })
@@ -336,6 +351,33 @@ export async function hydrateWindowsSettingsFromNative(current: {
       }
     } else {
       syncMobileSettingsToWindows(current.mobile);
+    }
+
+    // 4b. Controller settings
+    const diskController = isRecord(diskSettings.controller)
+      ? diskSettings.controller
+      : null;
+    const diskControllerTs =
+      diskController && typeof diskController.savedAtMs === 'number'
+        ? diskController.savedAtMs
+        : 0;
+    const localControllerRaw = localStorage.getItem(CONTROLLER_SETTINGS_KEY);
+    if (
+      diskController &&
+      (!localControllerRaw ||
+        !(localTs.controller && localTs.controller > diskControllerTs))
+    ) {
+      const cleanCtrlr = { ...diskController };
+      delete cleanCtrlr.savedAtMs;
+      localStorage.setItem(CONTROLLER_SETTINGS_KEY, JSON.stringify(cleanCtrlr));
+      if (diskControllerTs > 0) writeLocalTimestamp('controller', diskControllerTs);
+      changed = true;
+    } else if (localControllerRaw) {
+      try {
+        syncControllerSettingsToWindows(JSON.parse(localControllerRaw));
+      } catch {
+        // Ignore malformed local entry
+      }
     }
 
     // 5. Profile mirror (Profiles/profile.json)
