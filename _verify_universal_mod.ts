@@ -82,7 +82,10 @@ import { ModWorldSpawner } from './src/game/mods/ModWorldSpawner';
 import {
   buildGroupFromWoa3dModel,
   resolveExternalWoa3dModel,
+  updateModModelAnimations,
 } from './src/game/mods/Woa3dModelBuilder';
+import { sanitizeModEventDefinition } from './src/game/mods/ModEventConfig';
+import type { ModDiagnostic } from './src/game/mods/modTypes';
 import { rollModEntityLoot } from './src/game/mods/modLootRoller';
 import { ItemManager } from './src/game/inventory/ItemManager';
 import { InventoryManager } from './src/game/inventory/InventoryManager';
@@ -225,6 +228,10 @@ const MOD_CONTENT_FOLDERS = new Set([
   'sounds',
   'music',
   'textures',
+  'materials',
+  'animations',
+  'biomes',
+  'magic_spells',
   'localization',
   'events',
 ]);
@@ -396,6 +403,7 @@ async function run(): Promise<void> {
       maxStack: 50,
       abilities: ['mana_pulse'],
       particles: { trail: 'sparkle' },
+      customShader: 'shader_x',
     }),
     'armor/starlight_helm.json': JSON.stringify({
       id: 'starlight_helm',
@@ -499,8 +507,30 @@ async function run(): Promise<void> {
       category: '3d-model',
       modCategory: 'Decoration',
       name: 'Crystal Altar 3D',
+      material: 'crystal_pbr',
+      collider: {
+        shape: 'box',
+        size: [2.4, 3.0, 2.4],
+        center: [0, 1.5, 0],
+        enabled: true,
+      },
+      animations: [
+        {
+          name: 'hover_spin',
+          duration: 2.0,
+          tracks: [
+            {
+              target: 'CrystalCore',
+              property: 'rotation.y',
+              times: [0, 1, 2],
+              values: [0, Math.PI, Math.PI * 2],
+            },
+          ],
+        },
+      ],
       parts: [
         {
+          name: 'CrystalCore',
           shape: 'box',
           size: [1, 1.5, 1],
           position: [0, 0.75, 0],
@@ -508,6 +538,28 @@ async function run(): Promise<void> {
           texture: 'textures/missing_altar.png',
         },
       ],
+    }),
+    'assets/models/legacy_lantern.woa3d': JSON.stringify({
+      format: 'woa3d',
+      version: 1,
+      name: 'Legacy Lantern Without Type',
+      parts: [
+        {
+          shape: 'cylinder',
+          size: [0.2, 0.2, 0.6],
+          position: [0, 0.3, 0],
+          color: '#ffd166',
+        },
+      ],
+    }),
+    'materials/crystal_pbr.json': JSON.stringify({
+      id: 'crystal_pbr',
+      color: '#b79cff',
+      roughness: 0.35,
+      metalness: 0.45,
+      map: 'textures/wand_tex.png',
+      normalMap: 'textures/wand_tex.png',
+      roughnessMap: 'textures/wand_tex.png',
     }),
     'textures/arcane_icon.png': TINY_PNG,
     'textures/wand_tex.png': TINY_PNG,
@@ -656,7 +708,7 @@ async function run(): Promise<void> {
     }),
   });
 
-  // Also test a small mod with an unsupported .glb model asset to verify [ModAsset] diagnostic
+  // Diagnostic mod testing valid .glb alongside an actual unsupported .fbx format and unhandled category
   const glbZip = buildZipArchive({
     'mod.json': JSON.stringify({
       modId: 'glb_diag_mod',
@@ -666,12 +718,23 @@ async function run(): Promise<void> {
       supportedGameVersion: CURRENT_GAME_VERSION,
       schemaVersion: 2,
       modApiVersion: 1,
+      requiredCapabilities: ['content.core', 'world.spawning', 'events.engine', 'audio.spatial'],
     }),
     'assets/models/relic.glb': Uint8Array.from([0x67, 0x6c, 0x54, 0x46, 0x02, 0x00, 0x00, 0x00]),
+    'assets/models/unsupported.fbx': Uint8Array.from([0x4b, 0x61, 0x79, 0x64, 0x61, 0x72, 0x61]),
     'items/relic.json': JSON.stringify({
       id: 'relic',
       name: 'Relic',
       model: 'models/relic.glb',
+    }),
+    'items/bad_relic.json': JSON.stringify({
+      id: 'bad_relic',
+      name: 'Bad Relic',
+      model: 'models/unsupported.fbx',
+    }),
+    'magic_spells/fireball.json': JSON.stringify({
+      id: 'fireball',
+      manaCost: 20,
     }),
   });
 
@@ -706,15 +769,27 @@ async function run(): Promise<void> {
   );
   assert.ok(snap.activeModIds.includes('glb_diag_mod'), 'Diagnostic mod should be active');
 
-  // Verify explicit diagnostics for unsupported category, unsupported fields, missing texture, and .glb model
+  // Verify explicit diagnostics: supported biomes/.glb do NOT emit errors, while unhandled category/unsupported .fbx/missing texture/unknown field emit diagnostics
   const allDiags = snap.mods.flatMap((m) => m.diagnostics.map((d) => `${d.code}:${d.message}`));
   assert.ok(
-    allDiags.some((s) => s.includes('UNHANDLED_MOD_CATEGORY') && s.includes('biomes')),
-    `Expected [ModLoader] UNHANDLED_MOD_CATEGORY for biomes, got: ${JSON.stringify(allDiags)}`,
+    !allDiags.some((s) => s.includes('UNHANDLED_MOD_CATEGORY') && s.includes('biomes')),
+    `Supported biomes category should NOT trigger UNHANDLED_MOD_CATEGORY, got: ${JSON.stringify(allDiags)}`,
   );
   assert.ok(
-    allDiags.some((s) => s.includes('UNSUPPORTED_MOD_FIELD') && s.includes('abilities')),
-    `Expected [ModLoader] UNSUPPORTED_MOD_FIELD for abilities, got: ${JSON.stringify(allDiags)}`,
+    modManager.getContentStore().getAllModBiomes().some((b) => b.id === 'uvm_test:crystal_tundra'),
+    'crystal_tundra biome should be registered in ModManager content store',
+  );
+  assert.ok(
+    allDiags.some(
+      (s) =>
+        (s.includes('UNKNOWN_MOD_CONTENT_TYPE') || s.includes('UNHANDLED_MOD_CATEGORY')) &&
+        s.includes('magic_spells'),
+    ),
+    `Expected [ModLoader] UNKNOWN_MOD_CONTENT_TYPE or UNHANDLED_MOD_CATEGORY for magic_spells, got: ${JSON.stringify(allDiags)}`,
+  );
+  assert.ok(
+    allDiags.some((s) => s.includes('UNSUPPORTED_MOD_FIELD') && s.includes('customShader')),
+    `Expected [ModLoader] UNSUPPORTED_MOD_FIELD for customShader, got: ${JSON.stringify(allDiags)}`,
   );
   assert.ok(
     allDiags.some((s) => s.includes('MISSING_MOD_ASSET') && s.includes('missing_altar.png')),
@@ -725,10 +800,14 @@ async function run(): Promise<void> {
     `Valid assets/models/*.woa3d should NOT trigger false MISSING_MOD_ASSET warnings, got: ${JSON.stringify(allDiags)}`,
   );
   assert.ok(
-    allDiags.some((s) => s.includes('UNSUPPORTED_3D_MODEL_FORMAT') && s.includes('relic.glb')),
-    `Expected [ModAsset] UNSUPPORTED_3D_MODEL_FORMAT for relic.glb, got: ${JSON.stringify(allDiags)}`,
+    !allDiags.some((s) => s.includes('UNSUPPORTED_3D_MODEL_FORMAT') && s.includes('relic.glb')),
+    `Supported .glb model should NOT trigger UNSUPPORTED_3D_MODEL_FORMAT, got: ${JSON.stringify(allDiags)}`,
   );
-  console.log('PASS [2]: Unsupported categories, unsupported fields, missing textures, and .glb emit explicit diagnostics');
+  assert.ok(
+    allDiags.some((s) => s.includes('UNSUPPORTED_3D_MODEL_FORMAT') && s.includes('unsupported.fbx')),
+    `Expected [ModAsset] UNSUPPORTED_3D_MODEL_FORMAT for unsupported.fbx, got: ${JSON.stringify(allDiags)}`,
+  );
+  console.log('PASS [2]: Supported biomes/.glb accepted cleanly; unhandled categories, unsupported fields, missing textures, and .fbx emit explicit diagnostics');
 
   // Step C: Items, Armor, Tools, Consumables, Crafting, Localization, Assets, Audio
   const itemMgr = new ItemManager();
@@ -990,16 +1069,116 @@ async function run(): Promise<void> {
     isMultiplayer: false,
     isHost: true,
   });
+  eventMgr.updatePlayerPosition(pos.x, pos.y, pos.z, true);
   eventMgr.update(0.1);
   assert.equal(coins, 15);
   assert.deepEqual(played, ['uvm_test:wand_cast_sfx']);
   // Same-tick exit and re-entry
   pos = { x: 30, y: 1, z: 30 };
+  eventMgr.updatePlayerPosition(pos.x, pos.y, pos.z);
   eventMgr.update(0.1);
   pos = { x: 10, y: 1, z: 10 };
+  eventMgr.updatePlayerPosition(pos.x, pos.y, pos.z);
   eventMgr.update(0.1);
   assert.equal(coins, 30, 'Same-millisecond re-entry triggers repeatable event cleanly');
   console.log('PASS [6]: Repeatable spatial events + mod sound playback verified');
+
+  // Step G: Architectural repairs verification (Capabilities, Registry Metadata, PBR/Animations/Colliders, Spatial Audio, Strict Conditions)
+  const runtimeCaps = modManager.getRuntimeCapabilities();
+  for (const cap of ['content.core', 'world.spawning', 'events.engine', 'audio.spatial', 'materials', 'animations', 'biomes']) {
+    assert.ok(runtimeCaps.has(cap), `Dynamic runtime capability missing: ${cap}`);
+  }
+
+  const centralRecords = modManager.registry.getAllContentMetadataRecords();
+  assert.ok(
+    centralRecords.some((r) => r.fullId === 'uvm_test:celestial_wand' && r.canonicalType === 'weapons'),
+    'Central metadata registry tracks weapons',
+  );
+  assert.ok(
+    centralRecords.some((r) => r.fullId === 'uvm_test:crystal_pbr' && r.canonicalType === 'materials'),
+    'Central metadata registry tracks materials',
+  );
+  assert.ok(
+    centralRecords.some((r) => r.fullId === 'uvm_test:crystal_tundra' && r.canonicalType === 'biomes'),
+    'Central metadata registry tracks biomes',
+  );
+
+  // Legacy .woa3d without `type` infers `3d-model` cleanly
+  const legacyLantern = resolveExternalWoa3dModel('uvm_test://models/legacy_lantern.woa3d');
+  assert.ok(legacyLantern, 'Legacy .woa3d without explicit type resolved');
+  const legacyBuilt = buildGroupFromWoa3dModel(legacyLantern, { categoryHint: 'decorations' });
+  assert.ok(legacyBuilt.group.children.length > 0, 'Legacy .woa3d built geometry cleanly');
+  for (const d of legacyBuilt.disposables) d.dispose();
+
+  // Animated + PBR + Collider .woa3d model
+  const altarWoa3d = resolveExternalWoa3dModel('uvm_test://models/crystal_altar.woa3d');
+  assert.ok(altarWoa3d, 'Crystal Altar .woa3d resolved');
+  const altarBuilt = buildGroupFromWoa3dModel(altarWoa3d, { categoryHint: 'buildings' });
+  const modCollider = altarBuilt.group.userData.modCollider as
+    | { shape: string; size: number[]; center: number[]; enabled: boolean }
+    | undefined;
+  assert.ok(modCollider && modCollider.enabled && modCollider.size[0] === 2.4 && modCollider.size[1] === 3.0, 'Parsed modCollider attached to group.userData');
+  const coreChild = altarBuilt.group.getObjectByName('CrystalCore');
+  assert.ok(coreChild, 'Named child mesh CrystalCore exists');
+  const initialRotY = coreChild.rotation.y;
+  updateModModelAnimations(altarBuilt.group, 0.25);
+  assert.ok(Math.abs(coreChild.rotation.y - initialRotY) > 0.1, 'AnimationMixer updated CrystalCore rotation.y');
+  for (const d of altarBuilt.disposables) d.dispose();
+
+  // Spatial audio cutoff enforcement (muted=false, listener at 0,0,0)
+  audio.setMuted(false);
+  audio.sfx.updateListener({ x: 0, y: 0, z: 0 }, 0);
+  const nearPlayed = audio.playModSoundRefOrId('uvm_test:wand_cast_sfx', {
+    position: { x: 2, y: 0, z: 2 },
+  });
+  assert.equal(nearPlayed, true, 'Spatial mod sound within maxDistance initiates playback');
+  const farPlayed = audio.playModSoundRefOrId('uvm_test:wand_cast_sfx', {
+    position: { x: 500, y: 0, z: 500 },
+  });
+  assert.equal(farPlayed, false, 'Spatial mod sound beyond maxDistance is skipped by cutoff');
+
+  // Strict condition rejection & inventory policy aliases
+  const strictDiags: ModDiagnostic[] = [];
+  const badCondEvt = sanitizeModEventDefinition(
+    modId,
+    {
+      id: 'strict_bad_cond',
+      trigger: { type: 'world_loaded' },
+      condition: { biome: 'Plains', unsupportedExtraKey: true },
+      actions: [{ type: 'give_currency', amount: 5 }],
+    },
+    'events/strict_check.json',
+    strictDiags,
+  );
+  const policyEvt = sanitizeModEventDefinition(
+    modId,
+    {
+      id: 'policy_alias_evt',
+      trigger: { type: 'world_loaded' },
+      actions: [
+        { type: 'give_item', itemId: 'arcane_crystal', count: 1, inventoryFullPolicy: 'pending_reward' },
+        { type: 'give_item', itemId: 'arcane_crystal', count: 1, inventoryFullPolicy: 'drop_in_world' },
+        { type: 'give_item', itemId: 'arcane_crystal', count: 1, inventoryFullPolicy: 'fail_notify' },
+      ],
+    },
+    'events/strict_check.json',
+    strictDiags,
+  );
+  assert.ok(
+    badCondEvt &&
+      badCondEvt.validationError?.code === 'INVALID_EVENT_CONDITION' &&
+      badCondEvt.condition?.kind === 'invalid',
+    'Event with unknown condition key must fail validation with INVALID_EVENT_CONDITION',
+  );
+  assert.ok(
+    strictDiags.some((d) => d.message.includes('unsupportedExtraKey')),
+    `Expected diagnostic naming unknown condition key, got: ${JSON.stringify(strictDiags)}`,
+  );
+  assert.ok(policyEvt, 'Event with policy aliases parsed cleanly');
+  assert.equal((policyEvt.actions[0] as { inventoryFullPolicy?: string }).inventoryFullPolicy, 'pending');
+  assert.equal((policyEvt.actions[1] as { inventoryFullPolicy?: string }).inventoryFullPolicy, 'spawn_pickup');
+  assert.equal((policyEvt.actions[2] as { inventoryFullPolicy?: string }).inventoryFullPolicy, 'fail');
+  console.log('PASS [7]: Capabilities, central metadata, legacy .woa3d, PBR/animations/colliders, spatial audio cutoff, and strict event validation verified');
 
   console.log('ALL UNIVERSAL MOD RUNTIME VERIFICATION CHECKS PASSED.');
 }

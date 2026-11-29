@@ -1213,17 +1213,41 @@ export const ModsPanel: React.FC<ModsPanelProps> = ({
                         <span dir="ltr" className="font-mono-num text-[#eef4ec]">v{rep.minSupportedGameVersion}</span>
                       </div>
                       <div className="p-2 rounded-lg bg-[#08100c] border border-white/5 flex justify-between gap-2">
-                        <span className="text-[#94aa97]">{t.modsDiagnosticTargetVerLabel}</span>
+                        <span className="text-[#94aa97]">{t.modsModIdLabel}</span>
+                        <span dir="ltr" className="font-mono-num text-[#eef4ec] truncate">{rep.modId}</span>
+                      </div>
+                      <div className="p-2 rounded-lg bg-[#08100c] border border-white/5 flex justify-between gap-2">
+                        <span className="text-[#94aa97]">{t.modsVersionLabel}</span>
+                        <span dir="ltr" className="font-mono-num text-[#eef4ec]">v{rep.modVersion}</span>
+                      </div>
+                      <div className="p-2 rounded-lg bg-[#08100c] border border-white/5 flex justify-between gap-2">
+                        <span className="text-[#94aa97]">{t.modsDiagnosticMinReqVerLabel}</span>
                         <span dir="ltr" className="font-mono-num text-[#eef4ec] truncate">
-                          {rep.declaredRange || '-'}
-                          {rep.minGameVersion ? ` (min ${rep.minGameVersion})` : ''}
-                          {rep.maxGameVersion ? ` (max ${rep.maxGameVersion})` : ''}
+                          {rep.minGameVersion || '-'}
                         </span>
                       </div>
                       <div className="p-2 rounded-lg bg-[#08100c] border border-white/5 flex justify-between gap-2">
-                        <span className="text-[#94aa97]">{t.modsDiagnosticApiSchemaLabel}</span>
+                        <span className="text-[#94aa97]">{t.modsDiagnosticTargetVerLabel}</span>
+                        <span dir="ltr" className="font-mono-num text-[#eef4ec] truncate">
+                          {rep.targetGameVersion || rep.declaredRange || '-'}
+                        </span>
+                      </div>
+                      <div className="p-2 rounded-lg bg-[#08100c] border border-white/5 flex justify-between gap-2">
+                        <span className="text-[#94aa97]">{t.modsDiagnosticMaxGameVerLabel}</span>
+                        <span dir="ltr" className="font-mono-num text-[#eef4ec] truncate">
+                          {rep.maxGameVersion || '-'}
+                        </span>
+                      </div>
+                      <div className="p-2 rounded-lg bg-[#08100c] border border-white/5 flex justify-between gap-2">
+                        <span className="text-[#94aa97]">{t.modsDiagnosticModApiLabel}</span>
                         <span dir="ltr" className="font-mono-num text-[#eef4ec]">
-                          API v{rep.modApiVersion} · Schema v{rep.schemaVersion}
+                          v{rep.modApiVersion}
+                        </span>
+                      </div>
+                      <div className="p-2 rounded-lg bg-[#08100c] border border-white/5 flex justify-between gap-2 sm:col-span-2">
+                        <span className="text-[#94aa97]">{t.modsDiagnosticSchemaVerLabel}</span>
+                        <span dir="ltr" className="font-mono-num text-[#eef4ec]">
+                          v{rep.schemaVersion}
                         </span>
                       </div>
                     </div>

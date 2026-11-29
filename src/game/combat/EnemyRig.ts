@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { EnemyArchetypeId, EnemyBehaviorState } from './combatTypes';
-import { attachExternalModelByPath } from '../mods/Woa3dModelBuilder';
+import { attachExternalModelByPath, updateModModelAnimations } from '../mods/Woa3dModelBuilder';
 
 export interface EnemyCustomModelOptions {
   modelPath?: string;
@@ -836,6 +836,10 @@ export class EnemyRig {
     if (this.isFarLod) {
       this.shadowMesh.visible = state !== 'dead';
       return;
+    }
+
+    if (this.hasCustomModel && state !== 'dead') {
+      updateModModelAnimations(this.bodyPivot, dt);
     }
 
     if (this.hitFlashTimer > 0) {

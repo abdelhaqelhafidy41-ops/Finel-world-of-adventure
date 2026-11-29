@@ -994,6 +994,120 @@ export class SoundEngine {
     return true;
   }
 
+  public getListenerState(): { x: number; y: number; z: number; yaw: number } {
+    return {
+      x: this.listenerX,
+      y: this.listenerY,
+      z: this.listenerZ,
+      yaw: this.listenerYaw,
+    };
+  }
+
+  private decodeDataUrlToBytes(url: string): ArrayBuffer | null {
+    const commaIdx = url.indexOf(',');
+    if (!url.startsWith('data:') || commaIdx < 0) return null;
+    const header = url.slice(0, commaIdx);
+    const payload = url.slice(commaIdx + 1);
+    if (!header.includes(';base64') || typeof atob !== 'function') return null;
+    try {
+      const bin = atob(payload);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      return bytes.buffer;
+    } catch {
+      return null;
+    }
+  }
+
+  public async playSpatialAudioBuffer(
+    url: string,
+    opts: {
+      bus?: 'effects' | 'ambient' | 'ui' | 'voice' | 'music';
+      volume?: number;
+      position?: SpatialAudioPosition;
+      refDistance?: number;
+      maxDistance?: number;
+      rolloff?: number;
+      loop?: boolean;
+      pitchScale?: number;
+      intensity?: number;
+    } = {},
+  ): Promise<boolean> {
+    if (!this.ctx || this.muted || this.masterVolume <= 0.001) return false;
+
+    const bus = opts.bus ?? 'effects';
+    if (bus === 'ui') {
+      if (this.uiVolume <= 0.001) return false;
+    } else if (bus === 'ambient') {
+      if (this.ambientVolume <= 0.001) return false;
+    } else if (bus === 'music') {
+      if (this.musicVolume <= 0.001) return false;
+    } else {
+      if (!this.soundEffectsEnabled || this.effectsVolume <= 0.001) return false;
+    }
+
+    const busDest =
+      bus === 'ui'
+        ? (this.uiGain ?? this.masterGain)
+        : bus === 'ambient'
+          ? (this.ambientGain ?? this.masterGain)
+          : bus === 'music'
+            ? (this.musicGain ?? this.masterGain)
+            : bus === 'voice'
+              ? (this.voiceGain ?? this.effectsGain ?? this.masterGain)
+              : (this.effectsGain ?? this.masterGain);
+    if (!busDest) return false;
+
+    let spatialGain = 1;
+    let pan = 0;
+    if (opts.position) {
+      const sp = computeSpatialAudioParams(
+        opts.position,
+        { x: this.listenerX, y: this.listenerY, z: this.listenerZ },
+        this.listenerYaw,
+        opts.refDistance ?? 6,
+        opts.maxDistance ?? 42,
+        opts.rolloff ?? 1.15,
+      );
+      if (!sp.audible) return true;
+      spatialGain = sp.attenuation;
+      pan = sp.pan;
+    }
+
+    let decoded = this.audioBufferCache.get(url);
+    if (!decoded) {
+      try {
+        const directBuf = this.decodeDataUrlToBytes(url);
+        const rawBuf =
+          directBuf ??
+          (typeof fetch === 'function' ? await (await fetch(url)).arrayBuffer() : null);
+        if (!rawBuf || !this.ctx) return false;
+        decoded = await this.ctx.decodeAudioData(rawBuf);
+        this.audioBufferCache.set(url, decoded);
+      } catch {
+        return false;
+      }
+    }
+
+    if (!this.ctx) return false;
+    const baseVol = Math.max(0, Math.min(1, opts.volume ?? 0.8));
+    const intensity = Math.max(0.15, Math.min(1.6, opts.intensity ?? 1.0));
+    const finalScale = Math.max(0.001, baseVol * spatialGain * intensity);
+    const out = this.createPannedSubmix(pan, finalScale, busDest);
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = decoded;
+    src.loop = Boolean(opts.loop);
+    if (opts.pitchScale && Number.isFinite(opts.pitchScale) && opts.pitchScale > 0) {
+      src.playbackRate.value = Math.max(0.4, Math.min(2.5, opts.pitchScale));
+    }
+    src.connect(out);
+    src.start(0);
+    return true;
+  }
+
   private estimateCueDurationMs(cueId: AudioCueId): number {
     if (cueId.startsWith('footstep_')) return 130;
     if (cueId.startsWith('break_')) return 340;

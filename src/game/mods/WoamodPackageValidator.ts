@@ -16,6 +16,7 @@ import {
 import {
   isModCompatible,
   isValidSemverRangeSyntax,
+  normalizeManifestCompatibilityMetadata,
   parseSemver,
   satisfiesSemverRange,
 } from './modSemver';
@@ -411,17 +412,24 @@ function normalizeManifestFromObject(
   const author = typeof parsed.author === 'string' ? parsed.author.trim() : '';
   const description =
     typeof parsed.description === 'string' ? parsed.description.trim() : '';
-  const supportedGameVersion =
-    typeof parsed.supportedGameVersion === 'string'
-      ? parsed.supportedGameVersion.trim()
-      : '';
+  const compatMeta = normalizeManifestCompatibilityMetadata(parsed);
+  const supportedGameVersion = compatMeta.supportedGameVersion;
+  const targetGameVersion = compatMeta.targetGameVersion;
+  const minGameVersion = compatMeta.minGameVersion;
+  const maxGameVersion = compatMeta.maxGameVersion;
 
   const missing: string[] = [];
   if (!modId || !MOD_ID_PATTERN.test(modId)) missing.push('modId');
   if (!name) missing.push('name');
   if (!version || !parseSemver(version)) missing.push('version');
   if (!author) missing.push('author');
-  if (!supportedGameVersion || !isValidSemverRangeSyntax(supportedGameVersion)) {
+  if (
+    !compatMeta.hasAnyGameVersionConstraint ||
+    (supportedGameVersion && !isValidSemverRangeSyntax(supportedGameVersion)) ||
+    (targetGameVersion && !parseSemver(targetGameVersion)) ||
+    (minGameVersion && !parseSemver(minGameVersion)) ||
+    (maxGameVersion && !parseSemver(maxGameVersion))
+  ) {
     missing.push('supportedGameVersion');
   }
 
@@ -513,24 +521,14 @@ function normalizeManifestFromObject(
     }
   }
 
-  const minGameVersion =
-    typeof parsed.minGameVersion === 'string' && parsed.minGameVersion.trim()
-      ? parsed.minGameVersion.trim()
-      : undefined;
-  const maxGameVersion =
-    typeof parsed.maxGameVersion === 'string' && parsed.maxGameVersion.trim()
-      ? parsed.maxGameVersion.trim()
-      : undefined;
   const modApiVersion =
-    typeof parsed.modApiVersion === 'number' && Number.isFinite(parsed.modApiVersion)
-      ? Math.trunc(parsed.modApiVersion)
+    compatMeta.explicitModApiVersion !== undefined
+      ? compatMeta.explicitModApiVersion
       : MOD_API_VERSION;
   const schemaVersion =
-    parsed.schemaVersion === undefined || parsed.schemaVersion === null
-      ? 1
-      : typeof parsed.schemaVersion === 'number' && Number.isFinite(parsed.schemaVersion)
-        ? Math.trunc(parsed.schemaVersion)
-        : Number.NaN;
+    compatMeta.explicitSchemaVersion !== undefined
+      ? compatMeta.explicitSchemaVersion
+      : 1;
   const mpRaw =
     typeof parsed.multiplayerCompatibility === 'string'
       ? parsed.multiplayerCompatibility.trim()
@@ -558,6 +556,7 @@ function normalizeManifestFromObject(
       author,
       description,
       supportedGameVersion,
+      ...(targetGameVersion ? { targetGameVersion } : {}),
       ...(minGameVersion ? { minGameVersion } : {}),
       ...(maxGameVersion ? { maxGameVersion } : {}),
       ...(modCreatorVersion ? { modCreatorVersion } : {}),
@@ -585,6 +584,7 @@ export async function validateWoamodArchiveBytes(
     gameVersion?: string;
     existingMods?: ModRecord[];
     onProgress?: (progress: ModInstallProgress) => void;
+    availableCapabilities?: ReadonlySet<string>;
   } = {},
 ): Promise<WoamodValidationResult> {
   const gameVersion = options.gameVersion ?? CURRENT_GAME_VERSION;
@@ -818,6 +818,7 @@ export async function validateWoamodArchiveBytes(
       modId: manifest.modId,
       name: manifest.name,
       supportedGameVersion: manifest.supportedGameVersion,
+      targetGameVersion: manifest.targetGameVersion,
       minGameVersion: manifest.minGameVersion,
       maxGameVersion: manifest.maxGameVersion,
       modApiVersion: manifest.modApiVersion,
@@ -830,6 +831,9 @@ export async function validateWoamodArchiveBytes(
       minSupportedGameVersion: MINIMUM_SUPPORTED_GAME_VERSION,
       currentModApiVersion: MOD_API_VERSION,
       supportedSchemaVersions: SUPPORTED_MOD_SCHEMA_VERSIONS,
+      ...(options.availableCapabilities
+        ? { availableCapabilities: options.availableCapabilities }
+        : {}),
     },
   );
 

@@ -226,23 +226,50 @@ function isLanModGameVersionCompatible(modEntry, currentGameVersion) {
   if (!parsedCurrent || !parsedFloor) {
     return { compatible: false, message: `Invalid game version "${currentGameVersion}".` };
   }
-  const rawMin = typeof modEntry.minGameVersion === 'string' ? modEntry.minGameVersion.trim() : '';
-  const rawMax = typeof modEntry.maxGameVersion === 'string' ? modEntry.maxGameVersion.trim() : '';
-  const rawSupported = typeof modEntry.supportedGameVersion === 'string' ? modEntry.supportedGameVersion.trim() : '';
+  const rawTarget = typeof modEntry.targetGameVersion === 'string' ? modEntry.targetGameVersion.trim() : '';
+  const rawMin =
+    typeof modEntry.minGameVersion === 'string' && modEntry.minGameVersion.trim()
+      ? modEntry.minGameVersion.trim()
+      : typeof modEntry.minimumGameVersion === 'string'
+        ? modEntry.minimumGameVersion.trim()
+        : '';
+  const rawMax =
+    typeof modEntry.maxGameVersion === 'string' && modEntry.maxGameVersion.trim()
+      ? modEntry.maxGameVersion.trim()
+      : typeof modEntry.maximumGameVersion === 'string'
+        ? modEntry.maximumGameVersion.trim()
+        : '';
+  const rawSupported =
+    typeof modEntry.supportedGameVersion === 'string' && modEntry.supportedGameVersion.trim()
+      ? modEntry.supportedGameVersion.trim()
+      : rawTarget;
 
+  let pMin = null;
+  let pMax = null;
   if (rawMin) {
-    const pMin = parseLanSemver(rawMin);
+    pMin = parseLanSemver(rawMin);
     if (!pMin) return { compatible: false, message: `Invalid minGameVersion "${rawMin}".` };
-    if (compareLanSemver(parsedCurrent, pMin) < 0) {
-      return {
-        compatible: false,
-        message: `Mod requires World of Adventure ${rawMin} or newer, but this game is ${current}.`,
-      };
-    }
   }
   if (rawMax) {
-    const pMax = parseLanSemver(rawMax);
+    pMax = parseLanSemver(rawMax);
     if (!pMax) return { compatible: false, message: `Invalid maxGameVersion "${rawMax}".` };
+  }
+  if (rawTarget && !parseLanSemver(rawTarget)) {
+    return { compatible: false, message: `Invalid targetGameVersion "${rawTarget}".` };
+  }
+  if (pMin && pMax && compareLanSemver(pMin, pMax) > 0) {
+    return {
+      compatible: false,
+      message: `Contradictory game version bounds: minGameVersion ${rawMin} > maxGameVersion ${rawMax}.`,
+    };
+  }
+  if (pMin && compareLanSemver(parsedCurrent, pMin) < 0) {
+    return {
+      compatible: false,
+      message: `Mod requires World of Adventure ${rawMin} or newer, but this game is ${current}.`,
+    };
+  }
+  if (pMax) {
     if (compareLanSemver(pMax, parsedFloor) < 0) {
       return {
         compatible: false,
@@ -492,6 +519,18 @@ function validateUntrustedLanModMetadata(raw) {
       };
     }
     if (
+      entry.targetGameVersion !== undefined &&
+      (typeof entry.targetGameVersion !== 'string' ||
+        !parseLanSemver(entry.targetGameVersion.trim()))
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'INVALID_MOD_METADATA',
+        message: `Invalid targetGameVersion for mod "${modId}".`,
+      };
+    }
+    if (
       entry.minGameVersion !== undefined &&
       (typeof entry.minGameVersion !== 'string' ||
         !parseLanSemver(entry.minGameVersion.trim()))
@@ -504,6 +543,18 @@ function validateUntrustedLanModMetadata(raw) {
       };
     }
     if (
+      entry.minimumGameVersion !== undefined &&
+      (typeof entry.minimumGameVersion !== 'string' ||
+        !parseLanSemver(entry.minimumGameVersion.trim()))
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'INVALID_MOD_METADATA',
+        message: `Invalid minimumGameVersion for mod "${modId}".`,
+      };
+    }
+    if (
       entry.maxGameVersion !== undefined &&
       (typeof entry.maxGameVersion !== 'string' ||
         !parseLanSemver(entry.maxGameVersion.trim()))
@@ -513,6 +564,18 @@ function validateUntrustedLanModMetadata(raw) {
         status: 400,
         error: 'INVALID_MOD_METADATA',
         message: `Invalid maxGameVersion for mod "${modId}".`,
+      };
+    }
+    if (
+      entry.maximumGameVersion !== undefined &&
+      (typeof entry.maximumGameVersion !== 'string' ||
+        !parseLanSemver(entry.maximumGameVersion.trim()))
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'INVALID_MOD_METADATA',
+        message: `Invalid maximumGameVersion for mod "${modId}".`,
       };
     }
     if (
@@ -633,19 +696,31 @@ function sanitizeLanModMetadata(raw) {
       typeof entry.schemaVersion === 'number' && Number.isFinite(entry.schemaVersion)
         ? Math.max(1, Math.min(999, Math.round(entry.schemaVersion)))
         : schemaVersion;
+    const rawTargetGame =
+      typeof entry.targetGameVersion === 'string' ? entry.targetGameVersion.trim().slice(0, 32) : '';
+    const targetGameVersion =
+      rawTargetGame && parseLanSemver(rawTargetGame) ? rawTargetGame : undefined;
     const rawSupportedGame =
-      typeof entry.supportedGameVersion === 'string'
+      typeof entry.supportedGameVersion === 'string' && entry.supportedGameVersion.trim()
         ? entry.supportedGameVersion.trim().slice(0, 32)
         : '';
     const supportedGameVersion =
       rawSupportedGame && isValidLanSemverRange(rawSupportedGame)
         ? rawSupportedGame
-        : undefined;
+        : targetGameVersion;
     const rawMinGame =
-      typeof entry.minGameVersion === 'string' ? entry.minGameVersion.trim().slice(0, 32) : '';
+      typeof entry.minGameVersion === 'string' && entry.minGameVersion.trim()
+        ? entry.minGameVersion.trim().slice(0, 32)
+        : typeof entry.minimumGameVersion === 'string'
+          ? entry.minimumGameVersion.trim().slice(0, 32)
+          : '';
     const minGameVersion = rawMinGame && parseLanSemver(rawMinGame) ? rawMinGame : undefined;
     const rawMaxGame =
-      typeof entry.maxGameVersion === 'string' ? entry.maxGameVersion.trim().slice(0, 32) : '';
+      typeof entry.maxGameVersion === 'string' && entry.maxGameVersion.trim()
+        ? entry.maxGameVersion.trim().slice(0, 32)
+        : typeof entry.maximumGameVersion === 'string'
+          ? entry.maximumGameVersion.trim().slice(0, 32)
+          : '';
     const maxGameVersion = rawMaxGame && parseLanSemver(rawMaxGame) ? rawMaxGame : undefined;
     const rawCompatVer =
       typeof entry.compatibilityVersion === 'string'
@@ -660,6 +735,7 @@ function sanitizeLanModMetadata(raw) {
       name: sanitizeLanModText(entry.name, 64, modId),
       version: sanitizeLanModText(entry.version, 32, '1.0.0'),
       ...(supportedGameVersion ? { supportedGameVersion } : {}),
+      ...(targetGameVersion ? { targetGameVersion } : {}),
       ...(minGameVersion ? { minGameVersion } : {}),
       ...(maxGameVersion ? { maxGameVersion } : {}),
       ...(compatibilityVersion ? { compatibilityVersion } : {}),
@@ -796,7 +872,12 @@ function verifyLanModCompatibility(rawHostMeta, rawClientMeta, currentGameVersio
           message: `Mod "${hostMod.name}" version incompatible (Required: ${versionCheck.expectedLabel}, Installed: ${clientMod.version}).`,
         });
       }
-      if (clientMod.supportedGameVersion || clientMod.minGameVersion || clientMod.maxGameVersion) {
+      if (
+        clientMod.supportedGameVersion ||
+        clientMod.targetGameVersion ||
+        clientMod.minGameVersion ||
+        clientMod.maxGameVersion
+      ) {
         const gameCompat = isLanModGameVersionCompatible(clientMod, effectiveGameVersion);
         if (!gameCompat.compatible) {
           issues.push({
@@ -804,7 +885,11 @@ function verifyLanModCompatibility(rawHostMeta, rawClientMeta, currentGameVersio
             modName: hostMod.name,
             code: 'unsupported_mod',
             expectedVersion: effectiveGameVersion,
-            actualVersion: clientMod.supportedGameVersion || clientMod.maxGameVersion || clientMod.minGameVersion,
+            actualVersion:
+              clientMod.supportedGameVersion ||
+              clientMod.targetGameVersion ||
+              clientMod.maxGameVersion ||
+              clientMod.minGameVersion,
             message: gameCompat.message,
           });
         }

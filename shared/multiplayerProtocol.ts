@@ -1639,6 +1639,7 @@ export interface ProtocolWorldModEntry {
   name: string;
   version: string;
   supportedGameVersion?: string;
+  targetGameVersion?: string;
   minGameVersion?: string;
   maxGameVersion?: string;
   compatibilityVersion?: string;
@@ -3256,6 +3257,19 @@ export function validateUntrustedProtocolModMetadata(
     }
 
     if (
+      rec.targetGameVersion !== undefined &&
+      (typeof rec.targetGameVersion !== 'string' ||
+        !parseProtocolSemver(rec.targetGameVersion.trim()))
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'INVALID_MOD_METADATA',
+        message: `Invalid targetGameVersion for mod "${modId}".`,
+      };
+    }
+
+    if (
       rec.minGameVersion !== undefined &&
       (typeof rec.minGameVersion !== 'string' ||
         !parseProtocolSemver(rec.minGameVersion.trim()))
@@ -3269,6 +3283,19 @@ export function validateUntrustedProtocolModMetadata(
     }
 
     if (
+      rec.minimumGameVersion !== undefined &&
+      (typeof rec.minimumGameVersion !== 'string' ||
+        !parseProtocolSemver(rec.minimumGameVersion.trim()))
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'INVALID_MOD_METADATA',
+        message: `Invalid minimumGameVersion for mod "${modId}".`,
+      };
+    }
+
+    if (
       rec.maxGameVersion !== undefined &&
       (typeof rec.maxGameVersion !== 'string' ||
         !parseProtocolSemver(rec.maxGameVersion.trim()))
@@ -3278,6 +3305,19 @@ export function validateUntrustedProtocolModMetadata(
         status: 400,
         error: 'INVALID_MOD_METADATA',
         message: `Invalid maxGameVersion for mod "${modId}".`,
+      };
+    }
+
+    if (
+      rec.maximumGameVersion !== undefined &&
+      (typeof rec.maximumGameVersion !== 'string' ||
+        !parseProtocolSemver(rec.maximumGameVersion.trim()))
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'INVALID_MOD_METADATA',
+        message: `Invalid maximumGameVersion for mod "${modId}".`,
       };
     }
 
@@ -3425,26 +3465,37 @@ export function sanitizeProtocolWorldModMetadata(
         ? Math.max(1, Math.min(999, Math.round(rec.schemaVersion)))
         : rawSchemaVersion;
 
+    const rawTargetGame =
+      typeof rec.targetGameVersion === 'string'
+        ? rec.targetGameVersion.trim().slice(0, 32)
+        : '';
+    const targetGameVersion =
+      rawTargetGame && parseProtocolSemver(rawTargetGame) ? rawTargetGame : undefined;
+
     const rawSupportedGame =
-      typeof rec.supportedGameVersion === 'string'
+      typeof rec.supportedGameVersion === 'string' && rec.supportedGameVersion.trim()
         ? rec.supportedGameVersion.trim().slice(0, 32)
         : '';
     const supportedGameVersion =
       rawSupportedGame && isValidProtocolSemverRange(rawSupportedGame)
         ? rawSupportedGame
-        : undefined;
+        : targetGameVersion;
 
     const rawMinGame =
-      typeof rec.minGameVersion === 'string'
+      typeof rec.minGameVersion === 'string' && rec.minGameVersion.trim()
         ? rec.minGameVersion.trim().slice(0, 32)
-        : '';
+        : typeof rec.minimumGameVersion === 'string'
+          ? rec.minimumGameVersion.trim().slice(0, 32)
+          : '';
     const minGameVersion =
       rawMinGame && parseProtocolSemver(rawMinGame) ? rawMinGame : undefined;
 
     const rawMaxGame =
-      typeof rec.maxGameVersion === 'string'
+      typeof rec.maxGameVersion === 'string' && rec.maxGameVersion.trim()
         ? rec.maxGameVersion.trim().slice(0, 32)
-        : '';
+        : typeof rec.maximumGameVersion === 'string'
+          ? rec.maximumGameVersion.trim().slice(0, 32)
+          : '';
     const maxGameVersion =
       rawMaxGame && parseProtocolSemver(rawMaxGame) ? rawMaxGame : undefined;
 
@@ -3464,6 +3515,7 @@ export function sanitizeProtocolWorldModMetadata(
       name: sanitizeModTextField(rec.name, 64, rawModId),
       version: sanitizeModTextField(rec.version, 32, '1.0.0'),
       ...(supportedGameVersion ? { supportedGameVersion } : {}),
+      ...(targetGameVersion ? { targetGameVersion } : {}),
       ...(minGameVersion ? { minGameVersion } : {}),
       ...(maxGameVersion ? { maxGameVersion } : {}),
       ...(compatibilityVersion ? { compatibilityVersion } : {}),
@@ -3683,12 +3735,18 @@ export function verifyMultiplayerModCompatibility(
         });
       }
 
-      if (clientMod.supportedGameVersion || clientMod.minGameVersion || clientMod.maxGameVersion) {
+      if (
+        clientMod.supportedGameVersion ||
+        clientMod.targetGameVersion ||
+        clientMod.minGameVersion ||
+        clientMod.maxGameVersion
+      ) {
         const gameCompat = isModCompatible(
           {
             modId: clientMod.modId,
             name: clientMod.name,
             supportedGameVersion: clientMod.supportedGameVersion,
+            targetGameVersion: clientMod.targetGameVersion,
             minGameVersion: clientMod.minGameVersion,
             maxGameVersion: clientMod.maxGameVersion,
             modApiVersion: clientMod.modApiVersion,
@@ -3702,7 +3760,11 @@ export function verifyMultiplayerModCompatibility(
             modName: hostMod.name,
             code: 'unsupported_mod',
             expectedVersion: effectiveGameVersion,
-            actualVersion: clientMod.supportedGameVersion ?? clientMod.maxGameVersion ?? clientMod.minGameVersion,
+            actualVersion:
+              clientMod.supportedGameVersion ??
+              clientMod.targetGameVersion ??
+              clientMod.maxGameVersion ??
+              clientMod.minGameVersion,
             message: gameCompat.diagnosticMessage,
           });
         }

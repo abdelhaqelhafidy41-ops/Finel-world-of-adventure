@@ -115,6 +115,7 @@ export function captureWorldModMetadata(
       loadOrder: idx,
       enabled: true,
       supportedGameVersion: mod.manifest.supportedGameVersion,
+      ...(mod.manifest.targetGameVersion ? { targetGameVersion: mod.manifest.targetGameVersion } : {}),
       ...(mod.manifest.minGameVersion ? { minGameVersion: mod.manifest.minGameVersion } : {}),
       ...(mod.manifest.maxGameVersion ? { maxGameVersion: mod.manifest.maxGameVersion } : {}),
       ...(mod.manifest.compatibilityVersion
@@ -187,6 +188,9 @@ export function captureWorldModMetadata(
       enabled: entry.enabled,
       supportedGameVersion:
         installed?.manifest.supportedGameVersion ?? preserved?.supportedGameVersion,
+      ...((installed?.manifest.targetGameVersion ?? preserved?.targetGameVersion)
+        ? { targetGameVersion: installed?.manifest.targetGameVersion ?? preserved?.targetGameVersion }
+        : {}),
       ...((installed?.manifest.minGameVersion ?? preserved?.minGameVersion)
         ? { minGameVersion: installed?.manifest.minGameVersion ?? preserved?.minGameVersion }
         : {}),

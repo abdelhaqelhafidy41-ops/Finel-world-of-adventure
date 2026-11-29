@@ -744,6 +744,7 @@ export class ModStorageAdapter {
     options: {
       existingMods?: ModRecord[];
       gameVersion?: string;
+      availableCapabilities?: ReadonlySet<string>;
       onProgress?: (progress: ModInstallProgress) => void;
     } = {},
   ): Promise<{
@@ -792,6 +793,9 @@ export class ModStorageAdapter {
     const validation = await validateWoamodArchiveBytes(bytes, safeName, {
       gameVersion: options.gameVersion ?? CURRENT_GAME_VERSION,
       existingMods: options.existingMods ?? [],
+      ...(options.availableCapabilities
+        ? { availableCapabilities: options.availableCapabilities }
+        : {}),
       onProgress: emit,
     });
 

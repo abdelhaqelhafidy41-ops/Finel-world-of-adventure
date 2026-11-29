@@ -14,6 +14,10 @@ import type {
   PlayerStructureStorageItem,
   SavedPlayerBuilding,
 } from './buildingTypes';
+import {
+  updateModModelAnimations,
+  type Woa3dColliderSpec,
+} from '../mods/Woa3dModelBuilder';
 
 interface MountedDoorRuntime {
   doorId: string;
@@ -682,6 +686,8 @@ export class BuildingManager {
       const st = this.structures.get(rt.structureId);
       if (!st) return;
 
+      updateModModelAnimations(rt.refs.group, safeDt);
+
       // 1. Lantern lighting distance & night modulation
       if (rt.refs.lampLights && rt.refs.lampLights.length > 0) {
         const dSq = (playerPos.x - st.x) * (playerPos.x - st.x) + (playerPos.z - st.z) * (playerPos.z - st.z);
@@ -1037,21 +1043,55 @@ export class BuildingManager {
         );
       }
     } else if (!bp.isFarmPlot) {
-      this.callbacks.registerCollider(
-        {
-          kind: 'box',
-          x: st.x,
-          z: st.z,
-          halfW: bp.width * 0.5 * asx,
-          halfD: bp.depth * 0.5 * asz,
-          minY: st.y - 0.3 * asy,
-          maxY: st.y + bp.height * asy,
-          yaw: st.yaw,
-          walkableTop: Boolean(bp.isStairsPiece),
-          tag: bp.isWallPiece ? 'wall' : 'prop',
-        },
-        colliderOwnerKey,
-      );
+      const modCollider = refs.group.userData?.modCollider as Woa3dColliderSpec | undefined;
+      if (modCollider) {
+        if (modCollider.enabled) {
+          const cPos = this.toWorldPos(
+            st.x,
+            st.y,
+            st.z,
+            st.yaw,
+            modCollider.center[0],
+            modCollider.center[1],
+            modCollider.center[2],
+            asx,
+            asy,
+            asz,
+          );
+          const halfH = modCollider.size[1] * 0.5 * asy;
+          this.callbacks.registerCollider(
+            {
+              kind: 'box',
+              x: cPos.x,
+              z: cPos.z,
+              halfW: modCollider.size[0] * 0.5 * asx,
+              halfD: modCollider.size[2] * 0.5 * asz,
+              minY: cPos.y - halfH,
+              maxY: cPos.y + halfH,
+              yaw: st.yaw,
+              walkableTop: Boolean(bp.isStairsPiece),
+              tag: bp.isWallPiece ? 'wall' : 'prop',
+            },
+            colliderOwnerKey,
+          );
+        }
+      } else {
+        this.callbacks.registerCollider(
+          {
+            kind: 'box',
+            x: st.x,
+            z: st.z,
+            halfW: bp.width * 0.5 * asx,
+            halfD: bp.depth * 0.5 * asz,
+            minY: st.y - 0.3 * asy,
+            maxY: st.y + bp.height * asy,
+            yaw: st.yaw,
+            walkableTop: Boolean(bp.isStairsPiece),
+            tag: bp.isWallPiece ? 'wall' : 'prop',
+          },
+          colliderOwnerKey,
+        );
+      }
     }
 
     // 2. Register Door Interactable + Dynamic Door Blocking Collider

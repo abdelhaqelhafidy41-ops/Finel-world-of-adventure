@@ -7,6 +7,12 @@ export const MOD_API_VERSION = 1;
 export const SUPPORTED_MOD_SCHEMA_VERSIONS = [1, 2] as const;
 
 export const RUNTIME_CAPABILITIES = [
+  'content.core',
+  'content.schema.v1',
+  'content.schema.v2',
+  'world.spawning',
+  'events.engine',
+  'audio.spatial',
   'triggers',
   'events',
   'spawn_rules',
@@ -40,6 +46,7 @@ export const RUNTIME_CAPABILITIES = [
   'biomes',
   'quests',
   'dialogues',
+  'dialogs',
   'loot_tables',
   'world_rules',
   'localization',
@@ -49,6 +56,19 @@ export const RUNTIME_CAPABILITIES = [
 export type RuntimeCapability = (typeof RUNTIME_CAPABILITIES)[number];
 
 const CAPABILITY_ALIASES: Record<string, RuntimeCapability> = {
+  content_core: 'content.core',
+  'content.core': 'content.core',
+  schema_v1: 'content.schema.v1',
+  'content.schema.v1': 'content.schema.v1',
+  schema_v2: 'content.schema.v2',
+  'content.schema.v2': 'content.schema.v2',
+  world_spawning: 'world.spawning',
+  'world.spawning': 'world.spawning',
+  events_engine: 'events.engine',
+  'events.engine': 'events.engine',
+  spatial_audio: 'audio.spatial',
+  audio_spatial: 'audio.spatial',
+  'audio.spatial': 'audio.spatial',
   trigger: 'triggers',
   event: 'events',
   world_events: 'events',
@@ -74,6 +94,7 @@ const CAPABILITY_ALIASES: Record<string, RuntimeCapability> = {
   woa3d: 'woa3d_models',
   woa3d_model: 'woa3d_models',
   model_3d: 'models_3d',
+  '3d_model': 'models_3d',
   '3d_models': 'models_3d',
   model: 'models',
   animation: 'animations',
@@ -92,11 +113,14 @@ const CAPABILITY_ALIASES: Record<string, RuntimeCapability> = {
   biome: 'biomes',
   quest: 'quests',
   dialogue: 'dialogues',
-  dialog: 'dialogues',
+  dialog: 'dialogs',
+  dialogs: 'dialogs',
   npc_dialogue: 'dialogues',
   loot: 'loot_tables',
   loot_table: 'loot_tables',
   world_rule: 'world_rules',
+  worldrules: 'world_rules',
+  loottables: 'loot_tables',
   rules: 'world_rules',
   i18n: 'localization',
   lang: 'localization',
@@ -112,6 +136,76 @@ export function normalizeCapabilityName(raw: string): string {
     .toLowerCase()
     .replace(/[\s-]+/g, '_');
   return CAPABILITY_ALIASES[clean] ?? clean;
+}
+
+export interface DynamicRuntimeCapabilitiesInput {
+  registeredHandlers?: Iterable<string>;
+  supportsSpatialAudio?: boolean;
+  supports3dModels?: boolean;
+  supportsAnimations?: boolean;
+  supportsSpawning?: boolean;
+  supportsEvents?: boolean;
+  supportedSchemaVersions?: readonly number[];
+}
+
+export function buildDynamicRuntimeCapabilities(
+  input: DynamicRuntimeCapabilitiesInput = {},
+): Set<string> {
+  const caps = new Set<string>(['content.core']);
+  const schemas = input.supportedSchemaVersions ?? SUPPORTED_MOD_SCHEMA_VERSIONS;
+  for (const s of schemas) {
+    caps.add(`content.schema.v${s}`);
+  }
+
+  if (input.registeredHandlers) {
+    for (const rawHandler of input.registeredHandlers) {
+      const clean = normalizeCapabilityName(rawHandler);
+      if (clean) caps.add(clean);
+      if (clean === 'dialogues') caps.add('dialogs');
+      if (clean === 'spawns' || clean === 'spawn_rules') {
+        caps.add('spawns');
+        caps.add('spawn_rules');
+        caps.add('world.spawning');
+      }
+      if (clean === 'events' || clean === 'triggers') {
+        caps.add('events');
+        caps.add('triggers');
+        caps.add('events.engine');
+      }
+      if (clean === 'models') {
+        caps.add('woa3d_models');
+        caps.add('models_3d');
+      }
+    }
+  } else {
+    for (const c of RUNTIME_CAPABILITIES) {
+      caps.add(c);
+    }
+  }
+
+  if (input.supportsSpatialAudio !== false) {
+    caps.add('audio.spatial');
+  }
+  if (input.supports3dModels !== false) {
+    caps.add('woa3d_models');
+    caps.add('models_3d');
+    caps.add('models');
+  }
+  if (input.supportsAnimations !== false) {
+    caps.add('animations');
+  }
+  if (input.supportsSpawning !== false) {
+    caps.add('world.spawning');
+    caps.add('spawns');
+    caps.add('spawn_rules');
+  }
+  if (input.supportsEvents !== false) {
+    caps.add('events.engine');
+    caps.add('events');
+    caps.add('triggers');
+  }
+
+  return caps;
 }
 
 export interface ParsedSemver {
@@ -419,13 +513,17 @@ export function evaluateModCapabilities(input: {
   const supportedSchemas = input.supportedSchemaVersions ?? SUPPORTED_MOD_SCHEMA_VERSIONS;
   const availableCaps = input.availableCapabilities ?? RUNTIME_CAPABILITY_SET;
   const modApiVersion =
-    typeof input.modApiVersion === 'number' && Number.isFinite(input.modApiVersion)
-      ? Math.trunc(input.modApiVersion)
-      : 1;
+    input.modApiVersion === undefined || input.modApiVersion === null
+      ? 1
+      : typeof input.modApiVersion === 'number' && Number.isFinite(input.modApiVersion)
+        ? Math.trunc(input.modApiVersion)
+        : -1;
   const schemaVersion =
-    typeof input.schemaVersion === 'number' && Number.isFinite(input.schemaVersion)
-      ? Math.trunc(input.schemaVersion)
-      : 1;
+    input.schemaVersion === undefined || input.schemaVersion === null
+      ? 1
+      : typeof input.schemaVersion === 'number' && Number.isFinite(input.schemaVersion)
+        ? Math.trunc(input.schemaVersion)
+        : -1;
 
   const declaredCapabilities: string[] = [];
   const collectCaps = (rawList: unknown) => {
@@ -531,12 +629,90 @@ export interface ModCompatibilityMetadataInput {
   modId?: string;
   name?: string;
   supportedGameVersion?: string;
+  targetGameVersion?: string;
   minGameVersion?: string;
+  minimumGameVersion?: string;
   maxGameVersion?: string;
+  maximumGameVersion?: string;
   modApiVersion?: number;
   schemaVersion?: number;
   requiredCapabilities?: string[];
   features?: string[];
+}
+
+export interface NormalizedManifestCompatibilityMetadata {
+  supportedGameVersion: string;
+  targetGameVersion?: string;
+  minGameVersion?: string;
+  maxGameVersion?: string;
+  explicitModApiVersion?: number;
+  explicitSchemaVersion?: number;
+  hasAnyGameVersionConstraint: boolean;
+}
+
+export function normalizeManifestCompatibilityMetadata(
+  raw: Record<string, unknown>,
+): NormalizedManifestCompatibilityMetadata {
+  const compatObj =
+    raw.compatibility &&
+    typeof raw.compatibility === 'object' &&
+    !Array.isArray(raw.compatibility)
+      ? (raw.compatibility as Record<string, unknown>)
+      : null;
+
+  const pickStr = (val: unknown): string | undefined =>
+    typeof val === 'string' && val.trim() ? val.trim() : undefined;
+
+  const pickIntOrNaN = (val: unknown): number | undefined => {
+    if (val === undefined || val === null) return undefined;
+    if (typeof val === 'number' && Number.isFinite(val)) return Math.trunc(val);
+    return Number.NaN;
+  };
+
+  const targetGameVersion =
+    pickStr(raw.targetGameVersion) ?? pickStr(compatObj?.targetGameVersion);
+  const minGameVersion =
+    pickStr(raw.minGameVersion) ??
+    pickStr(raw.minimumGameVersion) ??
+    pickStr(compatObj?.minGameVersion) ??
+    pickStr(compatObj?.minimumGameVersion);
+  const maxGameVersion =
+    pickStr(raw.maxGameVersion) ??
+    pickStr(raw.maximumGameVersion) ??
+    pickStr(compatObj?.maxGameVersion) ??
+    pickStr(compatObj?.maximumGameVersion);
+  const explicitSupported =
+    pickStr(raw.supportedGameVersion) ??
+    pickStr(compatObj?.supportedGameVersion) ??
+    pickStr(raw.gameVersion) ??
+    pickStr(compatObj?.gameVersion);
+  const supportedGameVersion = explicitSupported ?? targetGameVersion ?? '';
+
+  const explicitModApiVersion =
+    pickIntOrNaN(raw.modApiVersion) ??
+    pickIntOrNaN(raw.apiVersion) ??
+    pickIntOrNaN(compatObj?.modApiVersion) ??
+    pickIntOrNaN(compatObj?.apiVersion);
+
+  const explicitSchemaVersion =
+    pickIntOrNaN(raw.schemaVersion) ??
+    pickIntOrNaN(raw.contentSchemaVersion) ??
+    pickIntOrNaN(raw.modSchemaVersion) ??
+    pickIntOrNaN(compatObj?.schemaVersion) ??
+    pickIntOrNaN(compatObj?.contentSchemaVersion) ??
+    pickIntOrNaN(compatObj?.modSchemaVersion);
+
+  return {
+    supportedGameVersion,
+    ...(targetGameVersion ? { targetGameVersion } : {}),
+    ...(minGameVersion ? { minGameVersion } : {}),
+    ...(maxGameVersion ? { maxGameVersion } : {}),
+    ...(explicitModApiVersion !== undefined ? { explicitModApiVersion } : {}),
+    ...(explicitSchemaVersion !== undefined ? { explicitSchemaVersion } : {}),
+    hasAnyGameVersionConstraint: Boolean(
+      supportedGameVersion || targetGameVersion || minGameVersion || maxGameVersion,
+    ),
+  };
 }
 
 export interface ModCompatibilityCheckOptions {
@@ -588,9 +764,9 @@ function buildFutureVersionMessages(required: string, current: string): {
 } {
   return {
     playerMessage:
-      `Unsupported mod version.\n` +
-      `This mod requires World of Adventure ${required} or newer.\n` +
-      `Your game version is ${current}.`,
+      `Mod requires World of Adventure ${required} or newer.\n` +
+      `Current game version: ${current}.\n` +
+      `Please update the game or install a compatible version of the mod.`,
     diagnosticMessage: `Mod requires World of Adventure ${required} or newer, but this game is ${current}.`,
   };
 }
@@ -670,18 +846,26 @@ export function isModCompatible(
     return makeFailure(capReason, msg, msg);
   }
 
+  const rawTarget =
+    typeof modMetadata.targetGameVersion === 'string'
+      ? modMetadata.targetGameVersion.trim()
+      : '';
   const rawSupported =
-    typeof modMetadata.supportedGameVersion === 'string'
+    typeof modMetadata.supportedGameVersion === 'string' && modMetadata.supportedGameVersion.trim()
       ? modMetadata.supportedGameVersion.trim()
-      : '';
+      : rawTarget;
   const rawMin =
-    typeof modMetadata.minGameVersion === 'string'
+    typeof modMetadata.minGameVersion === 'string' && modMetadata.minGameVersion.trim()
       ? modMetadata.minGameVersion.trim()
-      : '';
+      : typeof modMetadata.minimumGameVersion === 'string'
+        ? modMetadata.minimumGameVersion.trim()
+        : '';
   const rawMax =
-    typeof modMetadata.maxGameVersion === 'string'
+    typeof modMetadata.maxGameVersion === 'string' && modMetadata.maxGameVersion.trim()
       ? modMetadata.maxGameVersion.trim()
-      : '';
+      : typeof modMetadata.maximumGameVersion === 'string'
+        ? modMetadata.maximumGameVersion.trim()
+        : '';
 
   if (rawMin && !parseSemver(rawMin)) {
     return makeFailure(
@@ -697,9 +881,25 @@ export function isModCompatible(
       `Invalid maxGameVersion "${rawMax}".`,
     );
   }
+  if (rawTarget && !parseSemver(rawTarget)) {
+    return makeFailure(
+      'INVALID_SUPPORTED_GAME_VERSION',
+      `Invalid target game version "${rawTarget}".`,
+      `Invalid targetGameVersion "${rawTarget}".`,
+    );
+  }
 
   const minClean = rawMin ? normalizeBareSemverString(rawMin) : undefined;
   const maxClean = rawMax ? normalizeBareSemverString(rawMax) : undefined;
+
+  if (minClean && maxClean && compareSemver(minClean, maxClean) > 0) {
+    return makeFailure(
+      'INVALID_SUPPORTED_GAME_VERSION',
+      `Invalid game version bounds: minimum (${minClean}) exceeds maximum (${maxClean}).`,
+      `Contradictory game version bounds: minGameVersion ${minClean} > maxGameVersion ${maxClean}.`,
+      { minVersion: minClean, maxVersion: maxClean },
+    );
+  }
 
   if (rawSupported && !isValidSemverRangeSyntax(rawSupported)) {
     return makeFailure(

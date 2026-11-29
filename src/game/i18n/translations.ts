@@ -1623,7 +1623,11 @@ export interface UiStrings {
   modsDiagnosticGameVerLabel: string;
   modsDiagnosticMinGameVerLabel: string;
   modsDiagnosticTargetVerLabel: string;
+  modsDiagnosticMinReqVerLabel: string;
+  modsDiagnosticMaxGameVerLabel: string;
   modsDiagnosticApiSchemaLabel: string;
+  modsDiagnosticModApiLabel: string;
+  modsDiagnosticSchemaVerLabel: string;
   modsDiagnosticCapabilitiesLabel: string;
   modsDiagnosticMissingCapsLabel: string;
   modsDiagnosticSkippedAssetsLabel: string;
@@ -3071,9 +3075,13 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     modsStructuredDiagnosticsTitle: 'Structured Content & Asset Diagnostics',
     modsDiagnosticReportTitle: 'Compatibility & Capability Report',
     modsDiagnosticGameVerLabel: 'Game Version',
-    modsDiagnosticMinGameVerLabel: 'Minimum Supported',
-    modsDiagnosticTargetVerLabel: 'Declared Target / Range',
+    modsDiagnosticMinGameVerLabel: 'Minimum Supported Version',
+    modsDiagnosticTargetVerLabel: 'Target Game Version',
+    modsDiagnosticMinReqVerLabel: 'Minimum Game Version',
+    modsDiagnosticMaxGameVerLabel: 'Maximum Game Version',
     modsDiagnosticApiSchemaLabel: 'API / Schema Version',
+    modsDiagnosticModApiLabel: 'Mod API',
+    modsDiagnosticSchemaVerLabel: 'Content Schema',
     modsDiagnosticCapabilitiesLabel: 'Required Capabilities',
     modsDiagnosticMissingCapsLabel: 'Missing Capabilities',
     modsDiagnosticSkippedAssetsLabel: 'Skipped Assets',
@@ -4578,9 +4586,13 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     modsStructuredDiagnosticsTitle: 'التشخيص الهيكلي للمحتوى والأصول',
     modsDiagnosticReportTitle: 'تقرير التوافق والقدرات',
     modsDiagnosticGameVerLabel: 'إصدار اللعبة',
-    modsDiagnosticMinGameVerLabel: 'الحد الأدنى المدعوم',
-    modsDiagnosticTargetVerLabel: 'الإصدار أو النطاق المطلوب',
+    modsDiagnosticMinGameVerLabel: 'أدنى إصدار مدعوم للعبة',
+    modsDiagnosticTargetVerLabel: 'إصدار اللعبة المستهدف',
+    modsDiagnosticMinReqVerLabel: 'أدنى إصدار لعبة للمود',
+    modsDiagnosticMaxGameVerLabel: 'أقصى إصدار لعبة للمود',
     modsDiagnosticApiSchemaLabel: 'إصدار الواجهة / المخطط',
+    modsDiagnosticModApiLabel: 'واجهة المود',
+    modsDiagnosticSchemaVerLabel: 'مخطط المحتوى',
     modsDiagnosticCapabilitiesLabel: 'القدرات المطلوبة',
     modsDiagnosticMissingCapsLabel: 'قدرات مفقودة',
     modsDiagnosticSkippedAssetsLabel: 'أصول متجاوزة',

@@ -546,8 +546,8 @@ async function run(): Promise<void> {
   assert.equal(futureVal.ok, false);
   assert.equal(futureVal.errorCode, 'UNSUPPORTED_GAME_VERSION');
   assert(
-    futureVal.message?.includes(`Your game version is ${CURRENT_GAME_VERSION}.`),
-    `Expected "Your game version is ${CURRENT_GAME_VERSION}.", got "${futureVal.message}"`,
+    futureVal.message?.includes(`Current game version: ${CURRENT_GAME_VERSION}.`),
+    `Expected "Current game version: ${CURRENT_GAME_VERSION}.", got "${futureVal.message}"`,
   );
   assert(!futureVal.message?.includes('1.0.0'));
 

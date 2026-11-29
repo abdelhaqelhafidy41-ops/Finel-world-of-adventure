@@ -2626,25 +2626,32 @@ public final class AndroidExternalStorageManager {
         if (curSem == null || floorSem == null) {
             return "Invalid runtime version state.";
         }
+        int[] minSem = null;
+        int[] maxSem = null;
         if (minGameVer != null && !minGameVer.isEmpty()) {
-            int[] minSem = parseBasicSemver(minGameVer);
+            minSem = parseBasicSemver(minGameVer);
             if (minSem == null) {
                 return "Invalid minGameVersion \"" + minGameVer + "\".";
             }
-            if (compareBasicSemver(curSem, minSem) < 0) {
-                return "This mod requires World of Adventure " + minGameVer + " or newer. Your game version is " + currentVer + ".";
-            }
         }
         if (maxGameVer != null && !maxGameVer.isEmpty()) {
-            int[] maxSem = parseBasicSemver(maxGameVer);
+            maxSem = parseBasicSemver(maxGameVer);
             if (maxSem == null) {
                 return "Invalid maxGameVersion \"" + maxGameVer + "\".";
             }
+        }
+        if (minSem != null && maxSem != null && compareBasicSemver(minSem, maxSem) > 0) {
+            return "Invalid game version bounds: minGameVersion (" + minGameVer + ") exceeds maxGameVersion (" + maxGameVer + ").";
+        }
+        if (minSem != null && compareBasicSemver(curSem, minSem) < 0) {
+            return "Mod requires World of Adventure " + minGameVer + " or newer. Current game version: " + currentVer + ".";
+        }
+        if (maxSem != null) {
             if (compareBasicSemver(maxSem, floorSem) < 0) {
                 return "Mod supports up to " + maxGameVer + ", below minimum supported version " + MINIMUM_SUPPORTED_GAME_VERSION + ".";
             }
             if (compareBasicSemver(curSem, maxSem) > 0) {
-                return "This mod supports World of Adventure up to " + maxGameVer + ". Your game version is " + currentVer + ".";
+                return "This mod supports World of Adventure up to " + maxGameVer + ". Current game version: " + currentVer + ".";
             }
         }
         if (supportedGameVer != null && !supportedGameVer.isEmpty()) {
@@ -2654,7 +2661,7 @@ public final class AndroidExternalStorageManager {
                     return "Invalid supportedGameVersion \"" + supportedGameVer + "\".";
                 }
                 if (compareBasicSemver(targetSem, curSem) > 0) {
-                    return "This mod requires World of Adventure " + supportedGameVer + " or newer. Your game version is " + currentVer + ".";
+                    return "Mod requires World of Adventure " + supportedGameVer + " or newer. Current game version: " + currentVer + ".";
                 }
                 if (compareBasicSemver(targetSem, floorSem) < 0) {
                     return "Mod targets World of Adventure " + supportedGameVer + " (minimum supported: " + MINIMUM_SUPPORTED_GAME_VERSION + ").";
@@ -2872,24 +2879,48 @@ public final class AndroidExternalStorageManager {
             if (manifest == null) {
                 return "{\"ok\":false,\"error\":\"CORRUPT_MOD_ARCHIVE\",\"detail\":\"Invalid mod.json\"}";
             }
+            JSONObject compatObj = manifest.optJSONObject("compatibility");
             String modId = manifest.optString("modId", "").trim();
             String modName = manifest.optString("name", "").trim();
             String modVersion = manifest.optString("version", "").trim();
             String modAuthor = manifest.optString("author", "").trim();
+            String targetGameVer = manifest.optString("targetGameVersion", "").trim();
+            if (targetGameVer.isEmpty() && compatObj != null) {
+                targetGameVer = compatObj.optString("targetGameVersion", "").trim();
+            }
             String supportedGameVer = manifest.optString("supportedGameVersion", "").trim();
+            if (supportedGameVer.isEmpty() && compatObj != null) {
+                supportedGameVer = compatObj.optString("supportedGameVersion", "").trim();
+            }
+            if (supportedGameVer.isEmpty()) {
+                supportedGameVer = targetGameVer;
+            }
+            String minGameVer = manifest.optString("minGameVersion", "").trim();
+            if (minGameVer.isEmpty()) {
+                minGameVer = manifest.optString("minimumGameVersion", "").trim();
+            }
+            if (minGameVer.isEmpty() && compatObj != null) {
+                minGameVer = compatObj.optString("minGameVersion", compatObj.optString("minimumGameVersion", "")).trim();
+            }
+            String maxGameVer = manifest.optString("maxGameVersion", "").trim();
+            if (maxGameVer.isEmpty()) {
+                maxGameVer = manifest.optString("maximumGameVersion", "").trim();
+            }
+            if (maxGameVer.isEmpty() && compatObj != null) {
+                maxGameVer = compatObj.optString("maxGameVersion", compatObj.optString("maximumGameVersion", "")).trim();
+            }
+            boolean hasAnyGameVersion = !supportedGameVer.isEmpty() || !minGameVer.isEmpty() || !maxGameVer.isEmpty();
             if (!modId.matches("^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$") ||
                 modName.isEmpty() ||
                 parseBasicSemver(modVersion) == null ||
                 modAuthor.isEmpty() ||
-                supportedGameVer.isEmpty() ||
+                !hasAnyGameVersion ||
                 presentStdFolders.isEmpty()
             ) {
                 return "{\"ok\":false,\"error\":\"REQUIRED_FILES_MISSING\",\"detail\":\"Missing required manifest fields or standard mod folders\"}";
             }
 
             String currentGameVersion = resolveCurrentGameVersion();
-            String minGameVer = manifest.optString("minGameVersion", "").trim();
-            String maxGameVer = manifest.optString("maxGameVersion", "").trim();
             String compatErr = evaluateModGameVersionCompatibility(supportedGameVer, minGameVer, maxGameVer, currentGameVersion);
             if (compatErr != null) {
                 return "{\"ok\":false,\"error\":\"UNSUPPORTED_GAME_VERSION\",\"detail\":" + JSONObject.quote(compatErr) + "}";

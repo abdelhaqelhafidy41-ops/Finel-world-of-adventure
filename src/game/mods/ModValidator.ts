@@ -24,6 +24,7 @@ import {
   evaluateModCapabilities,
   isModCompatible,
   isValidSemverRangeSyntax,
+  normalizeManifestCompatibilityMetadata,
   parseSemver,
   satisfiesSemverRange,
 } from './modSemver';
@@ -432,10 +433,9 @@ function parseManifest(
   const author = typeof parsed.author === 'string' ? parsed.author.trim() : '';
   const description =
     typeof parsed.description === 'string' ? parsed.description.trim() : '';
-  const supportedGameVersion =
-    typeof parsed.supportedGameVersion === 'string'
-      ? parsed.supportedGameVersion.trim()
-      : '';
+  const compatMeta = normalizeManifestCompatibilityMetadata(parsed);
+  const supportedGameVersion = compatMeta.supportedGameVersion;
+  const targetGameVersion = compatMeta.targetGameVersion;
 
   if (!modId || !MOD_ID_PATTERN.test(modId)) {
     diagnostics.push({
@@ -473,11 +473,18 @@ function parseManifest(
       message: 'mod.json should include a "description".',
     });
   }
-  if (!supportedGameVersion || !isValidSemverRangeSyntax(supportedGameVersion)) {
+  if (!compatMeta.hasAnyGameVersionConstraint) {
     diagnostics.push({
       code: 'INVALID_SUPPORTED_GAME_VERSION',
       severity: 'error',
-      message: `mod.json requires a valid "supportedGameVersion" (got "${supportedGameVersion || 'missing'}").`,
+      message:
+        'mod.json requires a valid game compatibility version ("supportedGameVersion", "targetGameVersion", "minGameVersion", or "minimumGameVersion").',
+    });
+  } else if (supportedGameVersion && !isValidSemverRangeSyntax(supportedGameVersion)) {
+    diagnostics.push({
+      code: 'INVALID_SUPPORTED_GAME_VERSION',
+      severity: 'error',
+      message: `mod.json requires a valid "supportedGameVersion" (got "${supportedGameVersion}").`,
     });
   }
 
@@ -500,15 +507,16 @@ function parseManifest(
       ? Math.trunc(parsed.loadPriority)
       : 0;
 
-  const minGameVersion =
-    typeof parsed.minGameVersion === 'string' && parsed.minGameVersion.trim()
-      ? parsed.minGameVersion.trim()
-      : undefined;
-  const maxGameVersion =
-    typeof parsed.maxGameVersion === 'string' && parsed.maxGameVersion.trim()
-      ? parsed.maxGameVersion.trim()
-      : undefined;
+  const minGameVersion = compatMeta.minGameVersion;
+  const maxGameVersion = compatMeta.maxGameVersion;
 
+  if (targetGameVersion && !parseSemver(targetGameVersion)) {
+    diagnostics.push({
+      code: 'INCOMPATIBLE_GAME_VERSION',
+      severity: 'error',
+      message: `mod.json has invalid targetGameVersion "${targetGameVersion}".`,
+    });
+  }
   if (minGameVersion && !parseSemver(minGameVersion)) {
     diagnostics.push({
       code: 'INCOMPATIBLE_GAME_VERSION',
@@ -537,15 +545,13 @@ function parseManifest(
   }
 
   const modApiVersion =
-    typeof parsed.modApiVersion === 'number' && Number.isFinite(parsed.modApiVersion)
-      ? Math.trunc(parsed.modApiVersion)
+    compatMeta.explicitModApiVersion !== undefined
+      ? compatMeta.explicitModApiVersion
       : MOD_API_VERSION;
   const schemaVersion =
-    parsed.schemaVersion === undefined || parsed.schemaVersion === null
-      ? 1
-      : typeof parsed.schemaVersion === 'number' && Number.isFinite(parsed.schemaVersion)
-        ? Math.trunc(parsed.schemaVersion)
-        : Number.NaN;
+    compatMeta.explicitSchemaVersion !== undefined
+      ? compatMeta.explicitSchemaVersion
+      : 1;
   const mpCompatRaw =
     typeof parsed.multiplayerCompatibility === 'string'
       ? parsed.multiplayerCompatibility.trim()
@@ -572,6 +578,7 @@ function parseManifest(
     author: author || fallback.author,
     description,
     supportedGameVersion: supportedGameVersion || '',
+    ...(targetGameVersion ? { targetGameVersion } : {}),
     ...(compatibilityVersion ? { compatibilityVersion } : {}),
     ...(minGameVersion ? { minGameVersion } : {}),
     ...(maxGameVersion ? { maxGameVersion } : {}),
@@ -601,6 +608,10 @@ export interface ValidationPipelineResult {
   loadOrder: string[];
 }
 
+export interface ValidateDiscoveredModsOptions {
+  availableCapabilities?: ReadonlySet<string>;
+}
+
 /**
  * Pure deterministic validator for all discovered mods:
  * 1. Parses manifests & JSON data files safely
@@ -615,6 +626,7 @@ export function validateDiscoveredMods(
   rawEntries: RawDiscoveredModEntry[],
   state: ModStateConfig,
   gameVersion: string = CURRENT_GAME_VERSION,
+  options: ValidateDiscoveredModsOptions = {},
 ): ValidationPipelineResult {
   const initialRecords: ModRecord[] = [];
 
@@ -631,97 +643,6 @@ export function validateDiscoveredMods(
       });
     }
 
-    const rawParsedContentFiles: ParsedModContentFile[] = [];
-    const resolutionTraces: ModContentResolutionTrace[] = [];
-    const structuredErrors: ModStructuredError[] = [];
-
-    for (const file of raw.contentFiles) {
-      if (file.readError) {
-        const errObj: ModStructuredError = {
-          contentType: file.category,
-          dataFile: file.relativePath,
-          errorCode: 'CONTENT_FILE_UNREADABLE',
-          message: `Failed reading ${file.relativePath}: ${file.readError}`,
-        };
-        structuredErrors.push(errObj);
-        resolutionTraces.push({
-          dataFile: file.relativePath,
-          semanticContentType: file.category,
-          handler: 'none',
-          status: 'error',
-          entryCount: 0,
-          error: errObj,
-        });
-        diagnostics.push({
-          code: 'CONTENT_FILE_UNREADABLE',
-          severity: 'error',
-          message: `Failed reading ${file.relativePath}: ${file.readError}`,
-        });
-        continue;
-      }
-      try {
-        const jsonData: unknown = JSON.parse(file.rawText);
-        rawParsedContentFiles.push({
-          category: file.category,
-          relativePath: file.relativePath,
-          data: jsonData,
-        });
-      } catch (err) {
-        const errMsg = `Invalid JSON in "${file.relativePath}".`;
-        const errObj: ModStructuredError = {
-          contentType: file.category,
-          dataFile: file.relativePath,
-          errorCode: 'CORRUPT_CONTENT_JSON',
-          message: errMsg,
-        };
-        structuredErrors.push(errObj);
-        resolutionTraces.push({
-          dataFile: file.relativePath,
-          semanticContentType: file.category,
-          handler: 'none',
-          status: 'error',
-          entryCount: 0,
-          error: errObj,
-        });
-        diagnostics.push({
-          code: 'CORRUPT_CONTENT_JSON',
-          severity: 'error',
-          message: errMsg,
-          detail: err instanceof Error ? err.message : undefined,
-        });
-      }
-    }
-
-    const parsedContentFiles: ParsedModContentFile[] = [];
-    const resolvedBuckets = resolveParsedModContentFiles(rawParsedContentFiles);
-    for (const bucket of resolvedBuckets) {
-      if (bucket.error) {
-        structuredErrors.push(bucket.error);
-        resolutionTraces.push({
-          dataFile: bucket.file.relativePath,
-          semanticContentType: bucket.rawFileCategory,
-          handler: 'none',
-          status: 'skipped',
-          entryCount: 0,
-          error: bucket.error,
-        });
-        diagnostics.push({
-          code: bucket.error.errorCode,
-          severity: 'warning',
-          message: bucket.error.message,
-        });
-        continue;
-      }
-      parsedContentFiles.push(bucket.file);
-      resolutionTraces.push({
-        dataFile: bucket.file.relativePath,
-        semanticContentType: bucket.file.category,
-        handler: bucket.file.category,
-        status: 'registered',
-        entryCount: bucket.entryCount,
-      });
-    }
-
     const containerSet = new Set<string>(CONTAINER_MOD_FOLDERS);
     const presentSet = new Set(raw.presentFolders.map((f) => f.toLowerCase()));
     const presentFolders = STANDARD_MOD_FOLDERS.filter((f) => presentSet.has(f));
@@ -729,35 +650,8 @@ export function validateDiscoveredMods(
       (f): f is StandardModFolder => !presentSet.has(f) && !containerSet.has(f),
     );
 
-    if (
-      !raw.archiveCorrupt &&
-      parsedManifest.hasValidManifest &&
-      presentFolders.length === 0 &&
-      parsedContentFiles.length === 0 &&
-      raw.assetFiles.length === 0
-    ) {
-      diagnostics.push({
-        code: 'INCOMPLETE_MOD_STRUCTURE',
-        severity: 'error',
-        message:
-          'Mod contains no standard content or asset directories (data/, items/, weapons/, quests/, models/, textures/, etc.).',
-      });
-    } else if (missingStandardFolders.length > 0) {
-      diagnostics.push({
-        code: 'PARTIAL_STANDARD_FOLDERS',
-        severity: 'info',
-        message: `${presentFolders.length}/${STANDARD_MOD_FOLDERS.length} standard folders present.`,
-      });
-    }
-
     const modId = parsedManifest.manifest.modId;
     const savedEnabled = state.enabledByModId[modId];
-    // Newly discovered valid mods default to disabled? Or enabled?
-    // Keeping newly placed local mods disabled until validated & explicitly enabled OR default true?
-    // Wait: players dropping a mod folder expect either easy toggle or safe auto-enable.
-    // Let's default to `true` ONLY if explicitly stored or safe, OR `false`? Wait: if someone drops a mod in Mods/, checking enabled === true on default vs false:
-    // Actually defaulting to `false` unless already in state prevents broken mods from loading unannounced, OR defaulting `true` loads dropped mods immediately on launch!
-    // Requirement: "The system must load enabled mods safely" & "persisted enable/disable states". If `savedEnabled === undefined`, defaulting to `true` means dropping a mod into `Mods/` activates it automatically after validation passes! And toggling it off writes `false` cleanly.
     const enabled = savedEnabled !== undefined ? Boolean(savedEnabled) : true;
     const effectivePriority =
       typeof state.priorityByModId[modId] === 'number' &&
@@ -765,12 +659,16 @@ export function validateDiscoveredMods(
         ? Math.trunc(state.priorityByModId[modId])
         : parsedManifest.manifest.loadPriority;
 
+    // Evaluate game-version & capability compatibility strictly BEFORE parsing or indexing content/assets
     const compatResult = isModCompatible(
       {
         modId,
         name: parsedManifest.manifest.name,
         supportedGameVersion: parsedManifest.hasValidManifest
           ? parsedManifest.manifest.supportedGameVersion
+          : undefined,
+        targetGameVersion: parsedManifest.hasValidManifest
+          ? parsedManifest.manifest.targetGameVersion
           : undefined,
         minGameVersion: parsedManifest.manifest.minGameVersion,
         maxGameVersion: parsedManifest.manifest.maxGameVersion,
@@ -784,6 +682,9 @@ export function validateDiscoveredMods(
         minSupportedGameVersion: MINIMUM_SUPPORTED_GAME_VERSION,
         currentModApiVersion: MOD_API_VERSION,
         supportedSchemaVersions: SUPPORTED_MOD_SCHEMA_VERSIONS,
+        ...(options.availableCapabilities
+          ? { availableCapabilities: options.availableCapabilities }
+          : {}),
       },
     );
 
@@ -811,146 +712,276 @@ export function validateDiscoveredMods(
       });
     }
 
+    const resolutionTraces: ModContentResolutionTrace[] = [];
+    const structuredErrors: ModStructuredError[] = [];
+    const parsedContentFiles: ParsedModContentFile[] = [];
     const assets: ModAssetIndexEntry[] = [];
     const incompatibleAssets: IncompatibleModAsset[] = [];
-    const woa3dByLookupPath = new Map<string, ModAssetIndexEntry>();
 
-    for (const af of raw.assetFiles) {
-      const issue = classifyModAsset(af.category, af.relativePath, af.sizeBytes);
-      if (issue) {
-        incompatibleAssets.push(issue);
-        continue;
+    if (compatResult.compatible) {
+      const rawParsedContentFiles: ParsedModContentFile[] = [];
+
+      for (const file of raw.contentFiles) {
+        if (file.readError) {
+          const errObj: ModStructuredError = {
+            contentType: file.category,
+            dataFile: file.relativePath,
+            errorCode: 'CONTENT_FILE_UNREADABLE',
+            message: `Failed reading ${file.relativePath}: ${file.readError}`,
+          };
+          structuredErrors.push(errObj);
+          resolutionTraces.push({
+            dataFile: file.relativePath,
+            semanticContentType: file.category,
+            handler: 'none',
+            status: 'error',
+            entryCount: 0,
+            error: errObj,
+          });
+          diagnostics.push({
+            code: 'CONTENT_FILE_UNREADABLE',
+            severity: 'error',
+            message: `Failed reading ${file.relativePath}: ${file.readError}`,
+          });
+          continue;
+        }
+        try {
+          const jsonData: unknown = JSON.parse(file.rawText);
+          rawParsedContentFiles.push({
+            category: file.category,
+            relativePath: file.relativePath,
+            data: jsonData,
+          });
+        } catch (err) {
+          const errMsg = `Invalid JSON in "${file.relativePath}".`;
+          const errObj: ModStructuredError = {
+            contentType: file.category,
+            dataFile: file.relativePath,
+            errorCode: 'CORRUPT_CONTENT_JSON',
+            message: errMsg,
+          };
+          structuredErrors.push(errObj);
+          resolutionTraces.push({
+            dataFile: file.relativePath,
+            semanticContentType: file.category,
+            handler: 'none',
+            status: 'error',
+            entryCount: 0,
+            error: errObj,
+          });
+          diagnostics.push({
+            code: 'CORRUPT_CONTENT_JSON',
+            severity: 'error',
+            message: errMsg,
+            detail: err instanceof Error ? err.message : undefined,
+          });
+        }
       }
 
-      const ext = getAssetExtension(af.relativePath);
-      if (ext === '.woa3d') {
-        let woa3dMetadata: ModAssetIndexEntry['woa3dMetadata'];
-        if (typeof af.rawText === 'string') {
-          const woaCheck = parseAndValidateWoa3dText(af.rawText, SUPPORTED_MOD_SCHEMA_VERSIONS);
-          if (!woaCheck.ok) {
-            incompatibleAssets.push({
-              category: af.category,
-              relativePath: af.relativePath,
-              sizeBytes: af.sizeBytes,
-              reason:
-                woaCheck.reason === 'wrong_category'
-                  ? 'wrong_category'
-                  : 'unsupported_format',
-              detail: woaCheck.message,
-            });
-            continue;
-          }
-          woa3dMetadata = woaCheck.metadata;
+      const resolvedBuckets = resolveParsedModContentFiles(rawParsedContentFiles);
+      for (const bucket of resolvedBuckets) {
+        if (bucket.error) {
+          structuredErrors.push(bucket.error);
+          resolutionTraces.push({
+            dataFile: bucket.file.relativePath,
+            semanticContentType: bucket.rawFileCategory,
+            handler: 'none',
+            status: 'skipped',
+            entryCount: 0,
+            error: bucket.error,
+          });
+          diagnostics.push({
+            code: bucket.error.errorCode,
+            severity: 'warning',
+            message: bucket.error.message,
+          });
+          continue;
         }
-        const entry: ModAssetIndexEntry = {
+        parsedContentFiles.push(bucket.file);
+        resolutionTraces.push({
+          dataFile: bucket.file.relativePath,
+          semanticContentType: bucket.file.category,
+          handler: bucket.file.category,
+          status: 'registered',
+          entryCount: bucket.entryCount,
+        });
+      }
+
+      if (
+        !raw.archiveCorrupt &&
+        parsedManifest.hasValidManifest &&
+        presentFolders.length === 0 &&
+        parsedContentFiles.length === 0 &&
+        raw.assetFiles.length === 0
+      ) {
+        diagnostics.push({
+          code: 'INCOMPLETE_MOD_STRUCTURE',
+          severity: 'error',
+          message:
+            'Mod contains no standard content or asset directories (data/, items/, weapons/, quests/, models/, textures/, etc.).',
+        });
+      } else if (missingStandardFolders.length > 0) {
+        diagnostics.push({
+          code: 'PARTIAL_STANDARD_FOLDERS',
+          severity: 'info',
+          message: `${presentFolders.length}/${STANDARD_MOD_FOLDERS.length} standard folders present.`,
+        });
+      }
+
+      const woa3dByLookupPath = new Map<string, ModAssetIndexEntry>();
+
+      for (const af of raw.assetFiles) {
+        const issue = classifyModAsset(af.category, af.relativePath, af.sizeBytes);
+        if (issue) {
+          incompatibleAssets.push(issue);
+          continue;
+        }
+
+        const ext = getAssetExtension(af.relativePath);
+        if (ext === '.woa3d') {
+          let woa3dMetadata: ModAssetIndexEntry['woa3dMetadata'];
+          if (typeof af.rawText === 'string') {
+            const woaCheck = parseAndValidateWoa3dText(af.rawText, SUPPORTED_MOD_SCHEMA_VERSIONS);
+            if (!woaCheck.ok) {
+              incompatibleAssets.push({
+                category: af.category,
+                relativePath: af.relativePath,
+                sizeBytes: af.sizeBytes,
+                reason:
+                  woaCheck.reason === 'wrong_category'
+                    ? 'wrong_category'
+                    : 'unsupported_format',
+                detail: woaCheck.message,
+              });
+              continue;
+            }
+            woa3dMetadata = woaCheck.metadata;
+          }
+          const entry: ModAssetIndexEntry = {
+            modId,
+            sourceId: raw.sourceId,
+            category: af.category,
+            relativePath: af.relativePath,
+            sizeBytes: af.sizeBytes,
+            ...(woa3dMetadata ? { woa3dMetadata } : {}),
+            ...(typeof af.rawText === 'string' ? { rawText: af.rawText } : {}),
+          };
+          const lookupKey = normalizeModRelativeAssetPathForLookup(af.relativePath, modId);
+          if (lookupKey) {
+            woa3dByLookupPath.set(lookupKey, entry);
+          }
+          assets.push(entry);
+          continue;
+        }
+
+        assets.push({
           modId,
           sourceId: raw.sourceId,
           category: af.category,
           relativePath: af.relativePath,
           sizeBytes: af.sizeBytes,
-          ...(woa3dMetadata ? { woa3dMetadata } : {}),
-          ...(typeof af.rawText === 'string' ? { rawText: af.rawText } : {}),
-        };
-        const lookupKey = normalizeModRelativeAssetPathForLookup(af.relativePath, modId);
-        if (lookupKey) {
-          woa3dByLookupPath.set(lookupKey, entry);
-        }
-        assets.push(entry);
-        continue;
+        });
       }
 
-      assets.push({
-        modId,
-        sourceId: raw.sourceId,
-        category: af.category,
-        relativePath: af.relativePath,
-        sizeBytes: af.sizeBytes,
-      });
-    }
+      if (woa3dByLookupPath.size > 0 && parsedContentFiles.length > 0) {
+        const mismatchedWoa3dPaths = new Set<string>();
+        const typedContentEntries = extractTypedContentEntriesForValidation(parsedContentFiles);
+        for (const { category: contentCat, relativePath, entry: contentObj } of typedContentEntries) {
+          const modelRef = extractModelReferenceFromContent(contentObj);
+          if (!modelRef) continue;
+          const lookupKey = normalizeModRelativeAssetPathForLookup(modelRef, modId);
+          if (!lookupKey) continue;
+          const woaAsset = woa3dByLookupPath.get(lookupKey);
+          if (!woaAsset?.woa3dMetadata) continue;
 
-    if (woa3dByLookupPath.size > 0 && parsedContentFiles.length > 0) {
-      const mismatchedWoa3dPaths = new Set<string>();
-      const typedContentEntries = extractTypedContentEntriesForValidation(parsedContentFiles);
-      for (const { category: contentCat, relativePath, entry: contentObj } of typedContentEntries) {
-        const modelRef = extractModelReferenceFromContent(contentObj);
-        if (!modelRef) continue;
-        const lookupKey = normalizeModRelativeAssetPathForLookup(modelRef, modId);
-        if (!lookupKey) continue;
-        const woaAsset = woa3dByLookupPath.get(lookupKey);
-        if (!woaAsset?.woa3dMetadata) continue;
-
-        const entrySemanticCat = resolveContentEntrySemanticCategory(
-          contentCat,
-          relativePath,
-          contentObj,
-        );
-        if (
-          !isWoa3dCompatibleWithContent(
-            woaAsset.woa3dMetadata.canonicalCategory,
-            entrySemanticCat,
+          const entrySemanticCat = resolveContentEntrySemanticCategory(
+            contentCat,
+            relativePath,
             contentObj,
-          )
-        ) {
-          mismatchedWoa3dPaths.add(woaAsset.relativePath);
-          incompatibleAssets.push({
-            category: woaAsset.category,
-            relativePath: woaAsset.relativePath,
-            sizeBytes: woaAsset.sizeBytes,
-            reason: 'wrong_category',
-            detail: `Content "${relativePath}" (${entrySemanticCat}) referenced .woa3d with modCategory "${woaAsset.woa3dMetadata.modCategory}".`,
-          });
-          const errMsg = `Model "${woaAsset.relativePath}" has modCategory "${woaAsset.woa3dMetadata.modCategory}" which does not match "${entrySemanticCat}" in "${relativePath}".`;
-          structuredErrors.push({
-            contentId: typeof contentObj.id === 'string' ? contentObj.id : undefined,
-            contentType: entrySemanticCat,
-            dataFile: relativePath,
-            assetPath: modelRef,
-            errorCode: 'WOA3D_CATEGORY_MISMATCH',
-            message: errMsg,
-          });
-          diagnostics.push({
-            code: 'WOA3D_CATEGORY_MISMATCH',
-            severity: 'warning',
-            message: errMsg,
-          });
+          );
+          if (
+            !isWoa3dCompatibleWithContent(
+              woaAsset.woa3dMetadata.canonicalCategory,
+              entrySemanticCat,
+              contentObj,
+            )
+          ) {
+            mismatchedWoa3dPaths.add(woaAsset.relativePath);
+            incompatibleAssets.push({
+              category: woaAsset.category,
+              relativePath: woaAsset.relativePath,
+              sizeBytes: woaAsset.sizeBytes,
+              reason: 'wrong_category',
+              detail: `Content "${relativePath}" (${entrySemanticCat}) referenced .woa3d with modCategory "${woaAsset.woa3dMetadata.modCategory}".`,
+            });
+            const errMsg = `Model "${woaAsset.relativePath}" has modCategory "${woaAsset.woa3dMetadata.modCategory}" which does not match "${entrySemanticCat}" in "${relativePath}".`;
+            structuredErrors.push({
+              contentId: typeof contentObj.id === 'string' ? contentObj.id : undefined,
+              contentType: entrySemanticCat,
+              dataFile: relativePath,
+              assetPath: modelRef,
+              errorCode: 'WOA3D_CATEGORY_MISMATCH',
+              message: errMsg,
+            });
+            diagnostics.push({
+              code: 'WOA3D_CATEGORY_MISMATCH',
+              severity: 'warning',
+              message: errMsg,
+            });
+          }
         }
-      }
 
-      if (mismatchedWoa3dPaths.size > 0) {
-        for (let i = assets.length - 1; i >= 0; i--) {
-          if (mismatchedWoa3dPaths.has(assets[i].relativePath)) {
-            assets.splice(i, 1);
+        if (mismatchedWoa3dPaths.size > 0) {
+          for (let i = assets.length - 1; i >= 0; i--) {
+            if (mismatchedWoa3dPaths.has(assets[i].relativePath)) {
+              assets.splice(i, 1);
+            }
           }
         }
       }
+
+      if (incompatibleAssets.length > 0) {
+        const sample = incompatibleAssets
+          .slice(0, 3)
+          .map((a) => `${a.relativePath}${a.detail ? ` (${a.detail})` : ''}`)
+          .join('; ');
+        diagnostics.push({
+          code: 'INCOMPATIBLE_ASSET',
+          severity: 'warning',
+          message: `Incompatible asset (${incompatibleAssets.length} file${incompatibleAssets.length > 1 ? 's' : ''} skipped): ${sample}`,
+          detail: incompatibleAssets
+            .map((a) => `${a.relativePath} [${a.reason}]${a.detail ? `: ${a.detail}` : ''}`)
+            .join(' | '),
+        });
+      }
     }
 
-    if (incompatibleAssets.length > 0) {
-      const sample = incompatibleAssets
-        .slice(0, 3)
-        .map((a) => `${a.relativePath}${a.detail ? ` (${a.detail})` : ''}`)
-        .join('; ');
-      diagnostics.push({
-        code: 'INCOMPATIBLE_ASSET',
-        severity: 'warning',
-        message: `Incompatible asset (${incompatibleAssets.length} file${incompatibleAssets.length > 1 ? 's' : ''} skipped): ${sample}`,
-        detail: incompatibleAssets
-          .map((a) => `${a.relativePath} [${a.reason}]${a.detail ? `: ${a.detail}` : ''}`)
-          .join(' | '),
-      });
-    }
+    const finalCapabilityCheck = compatResult.compatible
+      ? evaluateModCapabilities({
+          modApiVersion: parsedManifest.manifest.modApiVersion,
+          schemaVersion: parsedManifest.manifest.schemaVersion,
+          requiredCapabilities: parsedManifest.manifest.requiredCapabilities,
+          features: parsedManifest.manifest.features,
+          presentFolders: [...presentFolders],
+          contentCategories: parsedContentFiles.map((c) => c.category),
+          hasSpawns: parsedContentFiles.some((c) => c.category === 'spawns'),
+          hasEvents: parsedContentFiles.some((c) => c.category === 'events'),
+          hasWoa3dModels: assets.some((a) => a.relativePath.toLowerCase().endsWith('.woa3d')),
+          ...(options.availableCapabilities
+            ? { availableCapabilities: options.availableCapabilities }
+            : {}),
+        })
+      : compatResult.capabilityCheck;
 
-    const finalCapabilityCheck = evaluateModCapabilities({
-      modApiVersion: parsedManifest.manifest.modApiVersion,
-      schemaVersion: parsedManifest.manifest.schemaVersion,
-      requiredCapabilities: parsedManifest.manifest.requiredCapabilities,
-      features: parsedManifest.manifest.features,
-      presentFolders: [...presentFolders],
-      contentCategories: parsedContentFiles.map((c) => c.category),
-      hasSpawns: parsedContentFiles.some((c) => c.category === 'spawns'),
-      hasEvents: parsedContentFiles.some((c) => c.category === 'events'),
-      hasWoa3dModels: assets.some((a) => a.relativePath.toLowerCase().endsWith('.woa3d')),
-    });
+    const declaredRange =
+      parsedManifest.manifest.supportedGameVersion ||
+      (parsedManifest.manifest.minGameVersion && parsedManifest.manifest.maxGameVersion
+        ? `${parsedManifest.manifest.minGameVersion} - ${parsedManifest.manifest.maxGameVersion}`
+        : parsedManifest.manifest.minGameVersion
+          ? `>=${parsedManifest.manifest.minGameVersion}`
+          : parsedManifest.manifest.maxGameVersion
+            ? `<=${parsedManifest.manifest.maxGameVersion}`
+            : '*');
 
     const installKind =
       raw.installKind ?? (raw.sourceType === 'archive' ? 'woamod' : 'development');
@@ -978,7 +1009,10 @@ export function validateDiscoveredMods(
         minSupportedGameVersion: compatResult.minSupportedGameVersion,
         modId,
         modVersion: parsedManifest.manifest.version,
-        declaredRange: parsedManifest.manifest.supportedGameVersion || '*',
+        declaredRange,
+        ...(parsedManifest.manifest.targetGameVersion
+          ? { targetGameVersion: parsedManifest.manifest.targetGameVersion }
+          : {}),
         ...(parsedManifest.manifest.minGameVersion
           ? { minGameVersion: parsedManifest.manifest.minGameVersion }
           : {}),
@@ -1007,7 +1041,7 @@ export function validateDiscoveredMods(
       },
       presentFolders: [...presentFolders],
       missingStandardFolders: [...missingStandardFolders],
-      contentFileCount: raw.contentFiles.length,
+      contentFileCount: compatResult.compatible ? raw.contentFiles.length : 0,
       assetFileCount: assets.length,
       loadedEntriesCount: 0,
       parsedContentFiles,

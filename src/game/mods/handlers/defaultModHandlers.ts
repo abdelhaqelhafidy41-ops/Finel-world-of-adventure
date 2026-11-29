@@ -53,6 +53,7 @@ import {
 import type {
   ModContentHandler,
   ModContentHandlerResult,
+  ModContentMetadataRecord,
   ModContentType,
   ModDiagnostic,
   ModGenericEntityDescriptor,
@@ -1187,10 +1188,16 @@ function sanitizeSoundDescriptor(
       typeof raw.minIntervalMs === 'number' && raw.minIntervalMs >= 0
         ? Math.trunc(raw.minIntervalMs)
         : 45,
+    ...(typeof raw.refDistance === 'number' && raw.refDistance > 0
+      ? { refDistance: raw.refDistance }
+      : {}),
     maxDistance:
       typeof raw.maxDistance === 'number' && raw.maxDistance > 0
         ? raw.maxDistance
         : 42,
+    ...(typeof raw.rolloff === 'number' && raw.rolloff >= 0
+      ? { rolloff: raw.rolloff }
+      : {}),
     looping: Boolean(raw.looping ?? raw.loop),
   };
 }
@@ -1448,6 +1455,28 @@ export interface ModWorldRuleDescriptor {
   raw: Record<string, unknown>;
 }
 
+export interface ModMaterialDescriptor {
+  id: string;
+  modId: string;
+  sourceFile: string;
+  color?: string | number;
+  roughness?: number;
+  metalness?: number;
+  emissive?: string | number;
+  emissiveIntensity?: number;
+  opacity?: number;
+  transparent?: boolean;
+  doubleSided?: boolean;
+  map?: string;
+  normalMap?: string;
+  roughnessMap?: string;
+  metalnessMap?: string;
+  emissiveMap?: string;
+  alphaMap?: string;
+  aoMap?: string;
+  raw: Record<string, unknown>;
+}
+
 export interface ModContentRegistryMap {
   items: NamespacedContentRegistry<ItemDefinition>;
   weapons: NamespacedContentRegistry<ItemDefinition>;
@@ -1471,6 +1500,7 @@ export interface ModContentRegistryMap {
   sounds: NamespacedContentRegistry<ModSoundDescriptor>;
   music: NamespacedContentRegistry<ModMusicDescriptor>;
   textures: NamespacedContentRegistry<ModTextureDescriptor>;
+  materials: NamespacedContentRegistry<ModMaterialDescriptor>;
   models: NamespacedContentRegistry<Woa3dModelDescriptor>;
   animations: NamespacedContentRegistry<Record<string, unknown>>;
   effects: NamespacedContentRegistry<Record<string, unknown>>;
@@ -1504,6 +1534,7 @@ export class DefaultModContentStore {
     sounds: new NamespacedContentRegistry<ModSoundDescriptor>('sounds'),
     music: new NamespacedContentRegistry<ModMusicDescriptor>('music'),
     textures: new NamespacedContentRegistry<ModTextureDescriptor>('textures'),
+    materials: new NamespacedContentRegistry<ModMaterialDescriptor>('materials'),
     models: new NamespacedContentRegistry<Woa3dModelDescriptor>('models'),
     animations: new NamespacedContentRegistry<Record<string, unknown>>('animations'),
     effects: new NamespacedContentRegistry<Record<string, unknown>>('effects'),
@@ -1606,8 +1637,162 @@ export class DefaultModContentStore {
     return this.registries.textures.get(textureId);
   }
 
+  public getModMaterial(materialId: string): ModMaterialDescriptor | undefined {
+    return this.registries.materials.get(materialId);
+  }
+
+  public getAllModMaterials(): ModMaterialDescriptor[] {
+    return this.registries.materials.getAll();
+  }
+
   public getLootTable(tableId: string): ModLootTableDescriptor | undefined {
     return this.registries.loot_tables.get(tableId);
+  }
+
+  public getContentMetadataRecords(filterModId?: string): ModContentMetadataRecord[] {
+    const out: ModContentMetadataRecord[] = [];
+    const pushIfMatch = (
+      modId: string,
+      canonicalType: string,
+      fullId: string,
+      sourceFile: string,
+      assetRefs: Array<string | undefined>,
+      runtimeMetadata?: Record<string, unknown>,
+    ) => {
+      if (filterModId && modId !== filterModId) return;
+      const assetReferences = Array.from(
+        new Set(assetRefs.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)),
+      );
+      out.push({
+        fullId,
+        modId,
+        canonicalType,
+        sourceFile,
+        assetReferences,
+        ...(runtimeMetadata ? { runtimeMetadata } : {}),
+      });
+    };
+
+    for (const cat of ['items', 'weapons', 'armor', 'tools', 'consumables', 'resources'] as const) {
+      for (const entry of this.registries[cat].getAllEntries()) {
+        const d = entry.data;
+        pushIfMatch(entry.modId, cat, entry.id, cat, [
+          d.modelPath,
+          d.iconTexture,
+          ...(d.sounds ? Object.values(d.sounds) : []),
+        ], { category: d.category, equipSlot: d.equipSlot });
+      }
+    }
+    for (const entry of this.registries.recipes.getAllEntries()) {
+      pushIfMatch(entry.modId, 'recipes', entry.id, 'recipes', [], {
+        resultItemId: entry.data.resultItemId,
+      });
+    }
+    for (const entry of this.registries.quests.getAllEntries()) {
+      pushIfMatch(entry.modId, 'quests', entry.id, 'quests', [], {
+        title: entry.data.title,
+      });
+    }
+    for (const cat of ['buildings', 'structures', 'decorations'] as const) {
+      for (const entry of this.registries[cat].getAllEntries()) {
+        pushIfMatch(entry.modId, cat, entry.id, cat, [entry.data.modelPath], {
+          category: entry.data.category,
+        });
+      }
+    }
+    for (const entry of this.registries.blocks.getAllEntries()) {
+      pushIfMatch(entry.modId, 'blocks', entry.id, entry.data.sourceFile, [
+        entry.data.modelPath,
+        entry.data.texturePath,
+      ], { hardness: entry.data.hardness });
+    }
+    for (const entry of this.registries.biomes.getAllEntries()) {
+      pushIfMatch(entry.modId, 'biomes', entry.id, entry.data.sourceFile, [], {
+        temperature: entry.data.temperature,
+        humidity: entry.data.humidity,
+      });
+    }
+    for (const entry of this.registries.world_rules.getAllEntries()) {
+      pushIfMatch(entry.modId, 'world_rules', entry.id, entry.data.sourceFile, [], entry.data.raw);
+    }
+    for (const entry of this.registries.loot_tables.getAllEntries()) {
+      pushIfMatch(entry.modId, 'loot_tables', entry.id, entry.data.sourceFile, [], {
+        rolls: entry.data.rolls,
+      });
+    }
+    for (const cat of ['characters', 'animals', 'monsters', 'npcs'] as const) {
+      for (const entry of this.registries[cat].getAllEntries()) {
+        pushIfMatch(entry.modId, cat, entry.id, entry.data.sourceFile, [
+          entry.data.modelPath,
+          entry.data.texturePath,
+          ...(entry.data.sounds ? Object.values(entry.data.sounds) : []),
+        ], { name: entry.data.name });
+      }
+    }
+    for (const entry of this.registries.sounds.getAllEntries()) {
+      pushIfMatch(entry.modId, 'sounds', entry.id, entry.data.sourceFile, [entry.data.audioPath], {
+        bus: entry.data.bus,
+        maxDistance: entry.data.maxDistance,
+      });
+    }
+    for (const entry of this.registries.music.getAllEntries()) {
+      pushIfMatch(entry.modId, 'music', entry.id, entry.data.sourceFile, [entry.data.audioPath], {
+        context: entry.data.context,
+      });
+    }
+    for (const entry of this.registries.textures.getAllEntries()) {
+      pushIfMatch(entry.modId, 'textures', entry.id, entry.data.sourceFile, [entry.data.texturePath]);
+    }
+    for (const entry of this.registries.materials.getAllEntries()) {
+      const m = entry.data;
+      pushIfMatch(entry.modId, 'materials', entry.id, m.sourceFile, [
+        m.map,
+        m.normalMap,
+        m.roughnessMap,
+        m.metalnessMap,
+        m.emissiveMap,
+        m.alphaMap,
+        m.aoMap,
+      ]);
+    }
+    for (const entry of this.registries.models.getAllEntries()) {
+      pushIfMatch(entry.modId, 'models', entry.id, entry.data.relativePath, [entry.data.canonicalRef], {
+        modCategory: entry.data.modCategory,
+      });
+    }
+    for (const cat of ['animations', 'effects', 'dialogues'] as const) {
+      for (const entry of this.registries[cat].getAllEntries()) {
+        pushIfMatch(entry.modId, cat, entry.id, cat, [], entry.data);
+      }
+    }
+    for (const entry of this.registries.localization.getAllEntries()) {
+      pushIfMatch(entry.modId, 'localization', entry.id, 'localization', [], {
+        lang: entry.data.lang,
+        key: entry.data.key,
+      });
+    }
+    for (const entry of this.registries.spawns.getAllEntries()) {
+      pushIfMatch(entry.modId, 'spawns', entry.id, entry.data.sourceFile, [], {
+        contentId: entry.data.contentId,
+        contentType: entry.data.contentType,
+        mode: entry.data.mode,
+      });
+    }
+    for (const entry of this.registries.events.getAllEntries()) {
+      pushIfMatch(entry.modId, 'events', entry.id, entry.data.sourceFile, [], {
+        triggerType: entry.data.trigger.type,
+      });
+    }
+    for (const [category, byMod] of this.descriptorsByCategory.entries()) {
+      if (category === 'models') continue;
+      for (const [modId, list] of byMod.entries()) {
+        if (filterModId && modId !== filterModId) continue;
+        for (const item of list) {
+          pushIfMatch(modId, category, item.id, category, [], item.payload);
+        }
+      }
+    }
+    return out;
   }
 
   public getModModel(idOrCanonicalRef: string): Woa3dModelDescriptor | undefined {
@@ -2136,6 +2321,7 @@ export class DefaultModContentStore {
       normalized === 'sounds' ||
       normalized === 'music' ||
       normalized === 'textures' ||
+      normalized === 'materials' ||
       normalized === 'loot_tables' ||
       normalized === 'blocks' ||
       normalized === 'biomes' ||
@@ -2229,7 +2415,7 @@ export class DefaultModContentStore {
       this.createDescriptorHandler('assets', ['assets']),
       this.createDescriptorHandler('configuration', ['configuration', 'config', 'settings']),
       this.createDescriptorHandler('shaders', ['shaders', 'shader']),
-      this.createDescriptorHandler('materials', ['materials', 'material', 'surfaces']),
+      this.createMaterialsHandler(),
       this.createModelsHandler(),
       this.createSpawnsHandler(),
       this.createEventsHandler(),
@@ -3172,6 +3358,105 @@ export class DefaultModContentStore {
       },
       clearAll: () => {
         this.registries.textures.clear();
+      },
+    };
+  }
+
+  private createMaterialsHandler(): ModContentHandler {
+    return {
+      contentType: 'materials',
+      validateAndLoad: (ctx: ModLoadContext): ModContentHandlerResult => {
+        const diagnostics: ModDiagnostic[] = [];
+        this.registries.materials.unloadMod(ctx.modId);
+        let loadedCount = 0;
+
+        for (const file of ctx.files) {
+          const entries = extractEntriesList(file.data, ['materials', 'material', 'surfaces']);
+          const list = entries.length > 0 ? entries : isRecord(file.data) ? [file.data] : [];
+          for (let i = 0; i < list.length; i++) {
+            const raw = list[i];
+            if (!isRecord(raw)) continue;
+            const rawId =
+              typeof raw.id === 'string' && raw.id.trim()
+                ? raw.id.trim()
+                : typeof raw.name === 'string' && raw.name.trim()
+                  ? raw.name.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '_')
+                  : `mat_${i}`;
+            const idRes = resolveModObjectIdentifier(ctx.modId, rawId, CORE_PROTECTED_IDS);
+            if (!idRes.ok) {
+              diagnostics.push({
+                code: idRes.code,
+                severity: 'error',
+                message: `${file.relativePath}: ${idRes.message}`,
+              });
+              continue;
+            }
+
+            const mapCheck = resolveOptionalAssetField(ctx.modId, raw, ['map', 'diffuse', 'albedo', 'texture', 'texturePath'], diagnostics, file.relativePath);
+            const normalCheck = resolveOptionalAssetField(ctx.modId, raw, ['normalMap', 'normalTexture'], diagnostics, file.relativePath);
+            const roughCheck = resolveOptionalAssetField(ctx.modId, raw, ['roughnessMap', 'roughnessTexture'], diagnostics, file.relativePath);
+            const metalCheck = resolveOptionalAssetField(ctx.modId, raw, ['metalnessMap', 'metallicMap', 'metalnessTexture'], diagnostics, file.relativePath);
+            const emissiveCheck = resolveOptionalAssetField(ctx.modId, raw, ['emissiveMap', 'emissiveTexture'], diagnostics, file.relativePath);
+            const alphaCheck = resolveOptionalAssetField(ctx.modId, raw, ['alphaMap', 'alphaTexture'], diagnostics, file.relativePath);
+            const aoCheck = resolveOptionalAssetField(ctx.modId, raw, ['aoMap', 'occlusionMap'], diagnostics, file.relativePath);
+
+            const colorVal = parseColorOrHex(raw.color ?? raw.baseColor ?? raw.albedoColor);
+            const emissiveVal = parseColorOrHex(raw.emissive ?? raw.emissiveColor);
+            const rawMetal = typeof raw.metalness === 'number' ? raw.metalness : typeof raw.metallic === 'number' ? raw.metallic : undefined;
+            const rawRough = typeof raw.roughness === 'number' ? raw.roughness : undefined;
+            const rawOpacity = typeof raw.opacity === 'number' ? raw.opacity : undefined;
+
+            const desc: ModMaterialDescriptor = {
+              id: idRes.fullId,
+              modId: ctx.modId,
+              sourceFile: file.relativePath,
+              ...(colorVal !== undefined ? { color: colorVal } : {}),
+              ...(rawRough !== undefined && Number.isFinite(rawRough)
+                ? { roughness: Math.max(0, Math.min(1, rawRough)) }
+                : {}),
+              ...(rawMetal !== undefined && Number.isFinite(rawMetal)
+                ? { metalness: Math.max(0, Math.min(1, rawMetal)) }
+                : {}),
+              ...(emissiveVal !== undefined ? { emissive: emissiveVal } : {}),
+              ...(typeof raw.emissiveIntensity === 'number' && Number.isFinite(raw.emissiveIntensity)
+                ? { emissiveIntensity: Math.max(0, raw.emissiveIntensity) }
+                : {}),
+              ...(rawOpacity !== undefined && Number.isFinite(rawOpacity)
+                ? { opacity: Math.max(0, Math.min(1, rawOpacity)) }
+                : {}),
+              ...(typeof raw.transparent === 'boolean' ? { transparent: raw.transparent } : {}),
+              ...(raw.doubleSided === true || String(raw.side ?? '').toLowerCase() === 'double'
+                ? { doubleSided: true }
+                : {}),
+              ...(mapCheck.ok && mapCheck.value ? { map: mapCheck.value } : {}),
+              ...(normalCheck.ok && normalCheck.value ? { normalMap: normalCheck.value } : {}),
+              ...(roughCheck.ok && roughCheck.value ? { roughnessMap: roughCheck.value } : {}),
+              ...(metalCheck.ok && metalCheck.value ? { metalnessMap: metalCheck.value } : {}),
+              ...(emissiveCheck.ok && emissiveCheck.value ? { emissiveMap: emissiveCheck.value } : {}),
+              ...(alphaCheck.ok && alphaCheck.value ? { alphaMap: alphaCheck.value } : {}),
+              ...(aoCheck.ok && aoCheck.value ? { aoMap: aoCheck.value } : {}),
+              raw: { ...raw, id: idRes.fullId },
+            };
+
+            const regRes = this.registries.materials.register(ctx.modId, desc.id, desc);
+            if (!regRes.ok) {
+              diagnostics.push({
+                code: regRes.code,
+                severity: 'error',
+                message: `${file.relativePath}: ${regRes.message}`,
+              });
+              continue;
+            }
+            loadedCount += 1;
+          }
+        }
+        return { loadedCount, diagnostics };
+      },
+      unloadMod: (modId: string) => {
+        this.registries.materials.unloadMod(modId);
+      },
+      clearAll: () => {
+        this.registries.materials.clear();
       },
     };
   }

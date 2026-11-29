@@ -329,20 +329,29 @@ async function run(): Promise<void> {
   assert.equal(MINIMUM_SUPPORTED_GAME_VERSION, '1.1.24');
   assert.deepEqual([...SUPPORTED_MOD_SCHEMA_VERSIONS], [1, 2]);
 
-  // 2. Numeric SemVer comparison (1.1.9 < 1.1.10, future release auto-scaling)
+  // 2. Numeric SemVer comparison (1.1.9 < 1.1.10, 1.1.26 < 1.1.27, future release auto-scaling)
   assert.equal(compareSemver('1.1.9', '1.1.10') < 0, true, '1.1.9 must be numerically < 1.1.10');
+  assert.equal(compareSemver('1.1.26', '1.1.27') < 0, true, '1.1.26 must be numerically < 1.1.27');
   assert.equal(compareSemver('1.2.0', '1.1.99') > 0, true, '1.2.0 must be numerically > 1.1.99');
   assert.equal(compareSemver('1.1.25', '1.1.26') < 0, true);
   assert.equal(satisfiesSemverRange('1.1.25', '1.1.24'), false, 'Pure semver exact match remains strict');
   assert.equal(satisfiesSemverRange('1.1.26', '>=1.1.24'), true);
 
   // Simulate future release 1.1.27 automatically without code edits
-  const futureReleaseOk = isModCompatible({ supportedGameVersion: '1.1.26' }, '1.1.27');
-  assert.equal(futureReleaseOk.compatible, true);
-  assert.equal(futureReleaseOk.compatibilityLevel, 'older_compatible');
-  const futureReleaseReject = isModCompatible({ supportedGameVersion: '1.1.28' }, '1.1.27');
-  assert.equal(futureReleaseReject.compatible, false);
-  assert.equal(futureReleaseReject.reasonCode, 'FUTURE_GAME_VERSION_REQUIRED');
+  assert.equal(isModCompatible({ supportedGameVersion: '1.1.23' }, '1.1.27').compatible, false);
+  for (const compatOlder of ['1.1.24', '1.1.25', '1.1.26']) {
+    const res = isModCompatible({ supportedGameVersion: compatOlder }, '1.1.27');
+    assert.equal(res.compatible, true, `Mod targeting ${compatOlder} must load on 1.1.27`);
+    assert.equal(res.compatibilityLevel, 'older_compatible');
+  }
+  const futureExact1127 = isModCompatible({ supportedGameVersion: '1.1.27' }, '1.1.27');
+  assert.equal(futureExact1127.compatible, true);
+  assert.equal(futureExact1127.compatibilityLevel, 'exact');
+  for (const tooNew of ['1.1.28', '1.2.0']) {
+    const rej = isModCompatible({ supportedGameVersion: tooNew }, '1.1.27');
+    assert.equal(rej.compatible, false, `Mod targeting ${tooNew} must be rejected on 1.1.27`);
+    assert.equal(rej.reasonCode, 'FUTURE_GAME_VERSION_REQUIRED');
+  }
 
   // 3. Full compatibility matrix against 1.1.26
   const ver1123 = isModCompatible({ supportedGameVersion: '1.1.23' }, '1.1.26');
@@ -364,14 +373,14 @@ async function run(): Promise<void> {
   assert.equal(verExact.compatible, true);
   assert.equal(verExact.compatibilityLevel, 'exact');
 
-  for (const futureVer of ['1.1.27', '1.2.0']) {
+  for (const futureVer of ['1.1.27', '1.1.28', '1.2.0']) {
     const res = isModCompatible({ supportedGameVersion: futureVer }, '1.1.26');
     assert.equal(res.compatible, false, `Mod targeting ${futureVer} must be rejected on 1.1.26`);
     assert.equal(res.compatibilityLevel, 'incompatible');
     assert.equal(res.reasonCode, 'FUTURE_GAME_VERSION_REQUIRED');
     assert.equal(
       res.playerMessage,
-      `Unsupported mod version.\nThis mod requires World of Adventure ${futureVer} or newer.\nYour game version is 1.1.26.`,
+      `Mod requires World of Adventure ${futureVer} or newer.\nCurrent game version: 1.1.26.\nPlease update the game or install a compatible version of the mod.`,
     );
     assert.equal(
       res.diagnosticMessage,
@@ -379,7 +388,7 @@ async function run(): Promise<void> {
     );
   }
 
-  // 4. Explicit minGameVersion / maxGameVersion & range expressions
+  // 4. Explicit minGameVersion / minimumGameVersion / targetGameVersion / maxGameVersion / maximumGameVersion & contradictions
   const maxTooLow = isModCompatible(
     { supportedGameVersion: '1.1.25', maxGameVersion: '1.1.25' },
     '1.1.26',
@@ -393,6 +402,33 @@ async function run(): Promise<void> {
   );
   assert.equal(explicitWindowOk.compatible, true);
   assert.equal(explicitWindowOk.compatibilityLevel, 'older_compatible');
+
+  const aliasWindowOk = isModCompatible(
+    { minimumGameVersion: '1.1.24', targetGameVersion: '1.1.25', maximumGameVersion: '1.1.26' },
+    '1.1.26',
+  );
+  assert.equal(aliasWindowOk.compatible, true);
+  assert.equal(aliasWindowOk.compatibilityLevel, 'older_compatible');
+
+  const aliasRangeOnlyOk = isModCompatible(
+    { minimumGameVersion: '1.1.24', maximumGameVersion: '1.1.26' },
+    '1.1.26',
+  );
+  assert.equal(aliasRangeOnlyOk.compatible, true);
+
+  const aliasFutureReject = isModCompatible(
+    { minimumGameVersion: '1.1.27', targetGameVersion: '1.1.27' },
+    '1.1.26',
+  );
+  assert.equal(aliasFutureReject.compatible, false);
+  assert.equal(aliasFutureReject.reasonCode, 'FUTURE_GAME_VERSION_REQUIRED');
+
+  const contradictoryBounds = isModCompatible(
+    { minGameVersion: '1.1.26', maxGameVersion: '1.1.24' },
+    '1.1.26',
+  );
+  assert.equal(contradictoryBounds.compatible, false);
+  assert.equal(contradictoryBounds.reasonCode, 'INVALID_SUPPORTED_GAME_VERSION');
 
   // 5. Capability, modApiVersion & schemaVersion checks
   const badApi = isModCompatible(
@@ -913,6 +949,162 @@ async function run(): Promise<void> {
   inventory.addItem(spawnedPickup.itemId, spawnedPickup.count);
   assert.equal(spawner.handlePickupCollected(spawnedPickup.id), true);
   assert.equal(inventory.getItemCount(`${e2eModId}:test_sword`), 1);
+
+  // 11. Matrix test with real .woamod packages: 1.1.24, 1.1.25, 1.1.26 load cleanly; 1.1.27 is rejected with ZERO partial state
+  for (const ver of ['1.1.24', '1.1.25', '1.1.26'] as const) {
+    const tag = ver.replace(/\./g, '_');
+    const modId = `matrix.mod_${tag}`;
+    const itemId = `matrix_item_${tag}`;
+    const manifestObj =
+      ver === '1.1.24'
+        ? {
+            modId,
+            name: `Matrix ${ver}`,
+            version: '1.0.0',
+            author: 'QA',
+            description: `Targets ${ver} using minimumGameVersion/targetGameVersion aliases.`,
+            minimumGameVersion: '1.1.24',
+            targetGameVersion: '1.1.24',
+            maximumGameVersion: '1.1.26',
+            schemaVersion: 2,
+            categories: ['items'],
+          }
+        : {
+            modId,
+            name: `Matrix ${ver}`,
+            version: '1.0.0',
+            author: 'QA',
+            description: `Targets ${ver}.`,
+            supportedGameVersion: ver,
+            schemaVersion: 2,
+            categories: ['items'],
+          };
+    const zip = buildZipArchive({
+      'mod.json': JSON.stringify(manifestObj),
+      'items/item.json': JSON.stringify({
+        items: [{ id: itemId, name: `Relic ${ver}`, icon: 'gem' }],
+      }),
+    });
+    const pkgRes = await validateWoamodArchiveBytes(zip, `matrix_${tag}.woamod`, {
+      gameVersion: '1.1.26',
+    });
+    assert.equal(pkgRes.ok, true, `${ver} .woamod must pass package validation: ${pkgRes.message}`);
+    const raw = await rawEntryFromWoamodBytes(`matrix_${tag}.woamod`, zip);
+    const cfg = defaultStateConfig();
+    cfg.enabledByModId[modId] = true;
+    const disc = validateDiscoveredMods([raw], cfg, '1.1.26');
+    const rec = disc.records[0];
+    assert.equal(rec.status, 'ready');
+    assert.equal(rec.diagnosticReport?.targetGameVersion, ver === '1.1.24' ? '1.1.24' : undefined);
+    const lRes = modMgr.registry.loadMod({
+      modId,
+      sourceId: rec.sourceId,
+      manifest: rec.manifest,
+      files: rec.parsedContentFiles,
+      assets: rec.assets,
+    });
+    assert.equal(lRes.ok, true, `${ver} loadMod must succeed`);
+    assert(itemMgr.getItem(`${modId}:${itemId}`), `${ver} item must register into ItemManager`);
+  }
+
+  // Incompatible 1.1.27 .woamod must fail BEFORE parsing/registering items, weapons, NPCs, models, events, or spawns
+  const futureModId = 'future.blocked_1127';
+  const futureZip = buildZipArchive({
+    'mod.json': JSON.stringify({
+      modId: futureModId,
+      name: 'Future Blocked 1.1.27',
+      version: '1.0.0',
+      author: 'QA',
+      description: 'Targets 1.1.27 and must register zero content on 1.1.26.',
+      minimumGameVersion: '1.1.27',
+      targetGameVersion: '1.1.27',
+      schemaVersion: 2,
+      categories: ['weapons', 'items', 'npcs', 'models', 'spawns', 'events'],
+    }),
+    'weapons/future_blade.json': JSON.stringify({
+      weapons: [
+        {
+          id: 'blocked_blade',
+          name: 'Blocked Blade',
+          weaponKind: 'sword',
+          damage: 99,
+          modelPath: 'assets/models/blocked_blade.woa3d',
+        },
+      ],
+    }),
+    'items/future_gem.json': JSON.stringify({
+      items: [{ id: 'blocked_gem', name: 'Blocked Gem', icon: 'gem' }],
+    }),
+    'npcs/future_npc.json': JSON.stringify({
+      npcs: [{ id: 'blocked_elder', name: 'Blocked Elder' }],
+    }),
+    'assets/models/blocked_blade.woa3d': JSON.stringify({
+      schemaVersion: 2,
+      id: 'blocked_blade_mesh',
+      name: 'Blocked Blade Mesh',
+      type: '3d-model',
+      category: '3d-model',
+      modCategory: 'Weapon',
+    }),
+    'spawns/spawns.json': JSON.stringify({
+      spawns: [
+        {
+          spawnId: 'blocked_spawn',
+          contentType: 'weapon',
+          contentId: 'blocked_blade',
+          mode: 'absolute',
+          coordinates: { x: 1, y: 10, z: 1 },
+        },
+      ],
+    }),
+    'events/events.json': JSON.stringify({
+      events: [
+        {
+          id: 'blocked_evt',
+          trigger: { type: 'onWorldStart' },
+          actions: [{ type: 'showMessage', text: 'Should never fire' }],
+        },
+      ],
+    }),
+  });
+
+  const futurePkgRes = await validateWoamodArchiveBytes(futureZip, 'future_1127.woamod', {
+    gameVersion: '1.1.26',
+  });
+  assert.equal(futurePkgRes.ok, false);
+  assert.equal(futurePkgRes.errorCode, 'UNSUPPORTED_GAME_VERSION');
+  assert.equal(
+    futurePkgRes.message,
+    'Mod requires World of Adventure 1.1.27 or newer.\nCurrent game version: 1.1.26.\nPlease update the game or install a compatible version of the mod.',
+  );
+
+  const rawFutureDisc = await rawEntryFromWoamodBytes('future_1127.woamod', futureZip);
+  const futureState = defaultStateConfig();
+  futureState.enabledByModId[futureModId] = true;
+  const futureDisc = validateDiscoveredMods([rawFutureDisc], futureState, '1.1.26');
+  assert.equal(futureDisc.loadOrder.length, 0, 'Incompatible 1.1.27 mod must never enter loadOrder');
+  const futureRec = futureDisc.records[0];
+  assert.equal(futureRec.status, 'incompatible');
+  assert.equal(futureRec.gameCompatible, false);
+  assert.equal(futureRec.parsedContentFiles.length, 0, 'Incompatible mod must parse 0 content files');
+  assert.equal(futureRec.assets.length, 0, 'Incompatible mod must index 0 assets');
+  assert.equal(futureRec.contentFileCount, 0);
+  assert.equal(futureRec.assetFileCount, 0);
+  assert(futureRec.diagnosticReport);
+  assert.equal(futureRec.diagnosticReport.gameVersion, '1.1.26');
+  assert.equal(futureRec.diagnosticReport.minSupportedGameVersion, '1.1.24');
+  assert.equal(futureRec.diagnosticReport.modId, futureModId);
+  assert.equal(futureRec.diagnosticReport.modVersion, '1.0.0');
+  assert.equal(futureRec.diagnosticReport.minGameVersion, '1.1.27');
+  assert.equal(futureRec.diagnosticReport.targetGameVersion, '1.1.27');
+  assert.equal(futureRec.diagnosticReport.modApiVersion, MOD_API_VERSION);
+  assert.equal(futureRec.diagnosticReport.schemaVersion, 2);
+  assert.equal(itemMgr.getItem(`${futureModId}:blocked_gem`), undefined, 'Blocked gem must not register');
+  assert.equal(itemMgr.getItem(`${futureModId}:blocked_blade`), undefined, 'Blocked weapon must not register');
+  assert.equal(modMgr.getModSpawnRules(futureModId).length, 0, 'Blocked spawn must not register');
+  assert.equal(modMgr.getModEvents(futureModId).length, 0, 'Blocked event must not register');
+  assert.equal(modMgr.getContentStore().getModModel(`${futureModId}://assets/models/blocked_blade.woa3d`), undefined, 'Blocked model must not register');
+  assert.equal(modMgr.getContentStore().getEntityDescriptor('npcs', `${futureModId}:blocked_elder`), undefined, 'Blocked NPC must not register');
 
   console.log('ALL VERSION COMPATIBILITY & DIAGNOSTIC CHECKS PASSED:', {
     currentGameVersion: CURRENT_GAME_VERSION,

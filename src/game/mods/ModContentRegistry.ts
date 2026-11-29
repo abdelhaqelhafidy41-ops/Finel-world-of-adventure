@@ -1,6 +1,7 @@
 import type {
   ModAssetIndexEntry,
   ModContentHandler,
+  ModContentMetadataRecord,
   ModDiagnostic,
   ModLoadContext,
 } from './modTypes';
@@ -63,7 +64,45 @@ function sortModCategories(categories: string[]): string[] {
 export class ModContentRegistry {
   private readonly handlers = new Map<string, ModContentHandler>();
   private readonly assetsByModId = new Map<string, ModAssetIndexEntry[]>();
+  private readonly metadataRecords = new Map<string, ModContentMetadataRecord>();
+  private metadataSource: ((modId: string) => ModContentMetadataRecord[]) | null = null;
   private readonly listeners = new Set<() => void>();
+
+  public setMetadataSource(
+    source: ((modId: string) => ModContentMetadataRecord[]) | null,
+  ): void {
+    this.metadataSource = source;
+  }
+
+  public registerContentMetadata(record: ModContentMetadataRecord): void {
+    const key = `${record.canonicalType}:${record.fullId}`;
+    this.metadataRecords.set(key, record);
+  }
+
+  public getContentMetadataRecord(
+    fullId: string,
+    canonicalType?: string,
+  ): ModContentMetadataRecord | undefined {
+    if (canonicalType) {
+      return this.metadataRecords.get(`${canonicalType}:${fullId}`);
+    }
+    for (const rec of this.metadataRecords.values()) {
+      if (rec.fullId === fullId) return rec;
+    }
+    return undefined;
+  }
+
+  public getAllContentMetadataRecords(): ModContentMetadataRecord[] {
+    return Array.from(this.metadataRecords.values());
+  }
+
+  public getContentMetadataForMod(modId: string): ModContentMetadataRecord[] {
+    const out: ModContentMetadataRecord[] = [];
+    for (const rec of this.metadataRecords.values()) {
+      if (rec.modId === modId) out.push(rec);
+    }
+    return out;
+  }
 
   public registerHandler(handler: ModContentHandler): void {
     this.handlers.set(handler.contentType, handler);
@@ -88,6 +127,13 @@ export class ModContentRegistry {
   } {
     const diagnostics: ModDiagnostic[] = [];
     let loadedEntries = 0;
+
+    // Clear any stale metadata records for this mod before reloading
+    for (const [key, rec] of this.metadataRecords.entries()) {
+      if (rec.modId === context.modId) {
+        this.metadataRecords.delete(key);
+      }
+    }
 
     // Index declared binary/static assets for this mod
     this.assetsByModId.set(context.modId, [...context.assets]);
@@ -159,12 +205,23 @@ export class ModContentRegistry {
       return { ok: false, loadedEntries: 0, diagnostics };
     }
 
+    if (this.metadataSource) {
+      for (const rec of this.metadataSource(context.modId)) {
+        this.registerContentMetadata(rec);
+      }
+    }
+
     this.notify();
     return { ok: true, loadedEntries, diagnostics };
   }
 
   public unloadMod(modId: string): void {
     this.assetsByModId.delete(modId);
+    for (const [key, rec] of this.metadataRecords.entries()) {
+      if (rec.modId === modId) {
+        this.metadataRecords.delete(key);
+      }
+    }
     for (const handler of this.handlers.values()) {
       try {
         handler.unloadMod(modId);
@@ -177,6 +234,7 @@ export class ModContentRegistry {
 
   public unloadAll(): void {
     this.assetsByModId.clear();
+    this.metadataRecords.clear();
     for (const handler of this.handlers.values()) {
       try {
         handler.clearAll();

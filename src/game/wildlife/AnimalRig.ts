@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 import type { AnimalBehaviorState, AnimalSpecies } from './wildlifeTypes';
-import { attachExternalModelByPath } from '../mods/Woa3dModelBuilder';
+import { attachExternalModelByPath, updateModModelAnimations } from '../mods/Woa3dModelBuilder';
 
 export interface WildlifeSharedAssets {
   shadowGeo: THREE.PlaneGeometry;
@@ -1151,6 +1151,9 @@ export class AnimalRig {
     altitude: number,
     seedPhase: number,
   ): void {
+    if (this.hasCustomModel && behaviorState !== 'dead') {
+      updateModModelAnimations(this.customModelPivot, dt);
+    }
     // Death collapse animation (topple sideways & stop all motion)
     if (behaviorState === 'dead') {
       const collapseY =

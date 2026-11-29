@@ -721,20 +721,31 @@ public class LanMultiplayerServer {
         if (cur == null || floor == null) {
             return "Invalid game version \"" + gameVer + "\".";
         }
+        String targetGame = modEntry.optString("targetGameVersion", "").trim();
         String minGame = modEntry.optString("minGameVersion", "").trim();
+        if (minGame.isEmpty()) minGame = modEntry.optString("minimumGameVersion", "").trim();
         String maxGame = modEntry.optString("maxGameVersion", "").trim();
+        if (maxGame.isEmpty()) maxGame = modEntry.optString("maximumGameVersion", "").trim();
         String supported = modEntry.optString("supportedGameVersion", "").trim();
+        if (supported.isEmpty()) supported = targetGame;
 
+        int[] minT = null;
+        int[] maxT = null;
         if (!minGame.isEmpty()) {
-            int[] minT = parseSemverTuple(minGame);
+            minT = parseSemverTuple(minGame);
             if (minT == null) return "Invalid minGameVersion \"" + minGame + "\".";
-            if (compareSemverTuples(cur, minT) < 0) {
-                return "Mod requires World of Adventure " + minGame + " or newer, but this game is " + gameVer + ".";
-            }
         }
         if (!maxGame.isEmpty()) {
-            int[] maxT = parseSemverTuple(maxGame);
+            maxT = parseSemverTuple(maxGame);
             if (maxT == null) return "Invalid maxGameVersion \"" + maxGame + "\".";
+        }
+        if (minT != null && maxT != null && compareSemverTuples(minT, maxT) > 0) {
+            return "Invalid game version bounds: minGameVersion (" + minGame + ") exceeds maxGameVersion (" + maxGame + ").";
+        }
+        if (minT != null && compareSemverTuples(cur, minT) < 0) {
+            return "Mod requires World of Adventure " + minGame + " or newer. Current game version: " + gameVer + ".";
+        }
+        if (maxT != null) {
             if (compareSemverTuples(maxT, floor) < 0) {
                 return "Mod supports up to World of Adventure " + maxGame + ", below minimum supported version " + MINIMUM_SUPPORTED_GAME_VERSION + ".";
             }
@@ -747,7 +758,7 @@ public class LanMultiplayerServer {
                 int[] targetT = parseSemverTuple(supported);
                 if (targetT == null) return "Invalid supportedGameVersion \"" + supported + "\".";
                 if (compareSemverTuples(targetT, cur) > 0) {
-                    return "Mod requires World of Adventure " + supported + " or newer, but this game is " + gameVer + ".";
+                    return "Mod requires World of Adventure " + supported + " or newer. Current game version: " + gameVer + ".";
                 }
                 if (compareSemverTuples(targetT, floor) < 0) {
                     return "Mod targets World of Adventure " + supported + ", below minimum supported version " + MINIMUM_SUPPORTED_GAME_VERSION + " (game is " + gameVer + ").";
@@ -757,11 +768,8 @@ public class LanMultiplayerServer {
             if (!doesVersionSatisfyRange(gameVer, supported)) {
                 return "Mod requires game version \"" + supported + "\", current game version is " + gameVer + ".";
             }
-        } else if (!minGame.isEmpty()) {
-            int[] minT = parseSemverTuple(minGame);
-            if (minT != null && compareSemverTuples(minT, floor) < 0) {
-                return "Mod requires minimum game version " + minGame + ", below minimum supported version " + MINIMUM_SUPPORTED_GAME_VERSION + ".";
-            }
+        } else if (minT != null && compareSemverTuples(minT, floor) < 0) {
+            return "Mod requires minimum game version " + minGame + ", below minimum supported version " + MINIMUM_SUPPORTED_GAME_VERSION + ".";
         }
         return null;
     }
@@ -895,6 +903,18 @@ public class LanMultiplayerServer {
                     clean.put("schemaVersion", entrySchema);
                     clean.put("multiplayerCompatibility", compatMode);
 
+                    String cleanTarget = "";
+                    if (entry.has("targetGameVersion") && !entry.isNull("targetGameVersion")) {
+                        String tgv = entry.optString("targetGameVersion", "").trim();
+                        if (!tgv.isEmpty()) {
+                            if (tgv.length() > 32 || UNSAFE_MOD_VALUE_PATTERN.matcher(tgv).find() || parseSemverTuple(tgv) == null) {
+                                return ModValidationResult.fail(400, "INVALID_MOD_METADATA", "Invalid targetGameVersion for " + modId + ".");
+                            }
+                            cleanTarget = tgv;
+                            clean.put("targetGameVersion", tgv);
+                        }
+                    }
+
                     if (entry.has("supportedGameVersion") && !entry.isNull("supportedGameVersion")) {
                         String sgv = entry.optString("supportedGameVersion", "").trim();
                         if (!sgv.isEmpty()) {
@@ -903,26 +923,32 @@ public class LanMultiplayerServer {
                             }
                             clean.put("supportedGameVersion", sgv);
                         }
+                    } else if (!cleanTarget.isEmpty()) {
+                        clean.put("supportedGameVersion", cleanTarget);
                     }
 
-                    if (entry.has("minGameVersion") && !entry.isNull("minGameVersion")) {
-                        String minGv = entry.optString("minGameVersion", "").trim();
-                        if (!minGv.isEmpty()) {
-                            if (minGv.length() > 32 || UNSAFE_MOD_VALUE_PATTERN.matcher(minGv).find() || parseSemverTuple(minGv) == null) {
-                                return ModValidationResult.fail(400, "INVALID_MOD_METADATA", "Invalid minGameVersion for " + modId + ".");
-                            }
-                            clean.put("minGameVersion", minGv);
+                    String minGv = entry.has("minGameVersion") && !entry.isNull("minGameVersion")
+                            ? entry.optString("minGameVersion", "").trim()
+                            : (entry.has("minimumGameVersion") && !entry.isNull("minimumGameVersion")
+                                    ? entry.optString("minimumGameVersion", "").trim()
+                                    : "");
+                    if (!minGv.isEmpty()) {
+                        if (minGv.length() > 32 || UNSAFE_MOD_VALUE_PATTERN.matcher(minGv).find() || parseSemverTuple(minGv) == null) {
+                            return ModValidationResult.fail(400, "INVALID_MOD_METADATA", "Invalid minGameVersion for " + modId + ".");
                         }
+                        clean.put("minGameVersion", minGv);
                     }
 
-                    if (entry.has("maxGameVersion") && !entry.isNull("maxGameVersion")) {
-                        String maxGv = entry.optString("maxGameVersion", "").trim();
-                        if (!maxGv.isEmpty()) {
-                            if (maxGv.length() > 32 || UNSAFE_MOD_VALUE_PATTERN.matcher(maxGv).find() || parseSemverTuple(maxGv) == null) {
-                                return ModValidationResult.fail(400, "INVALID_MOD_METADATA", "Invalid maxGameVersion for " + modId + ".");
-                            }
-                            clean.put("maxGameVersion", maxGv);
+                    String maxGv = entry.has("maxGameVersion") && !entry.isNull("maxGameVersion")
+                            ? entry.optString("maxGameVersion", "").trim()
+                            : (entry.has("maximumGameVersion") && !entry.isNull("maximumGameVersion")
+                                    ? entry.optString("maximumGameVersion", "").trim()
+                                    : "");
+                    if (!maxGv.isEmpty()) {
+                        if (maxGv.length() > 32 || UNSAFE_MOD_VALUE_PATTERN.matcher(maxGv).find() || parseSemverTuple(maxGv) == null) {
+                            return ModValidationResult.fail(400, "INVALID_MOD_METADATA", "Invalid maxGameVersion for " + modId + ".");
                         }
+                        clean.put("maxGameVersion", maxGv);
                     }
 
                     if (entry.has("compatibilityVersion") && !entry.isNull("compatibilityVersion")) {

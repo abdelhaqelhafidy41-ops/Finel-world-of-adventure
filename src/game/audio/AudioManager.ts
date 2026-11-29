@@ -19,7 +19,10 @@ import {
   createDefaultExtendedSettings,
   loadExtendedSettings,
 } from '../settings/GameSettingsStore';
-import { AUDIO_CUE_REGISTRY } from './AudioRegistry';
+import {
+  AUDIO_CUE_REGISTRY,
+  computeSpatialAudioParams,
+} from './AudioRegistry';
 import type { ModSoundDescriptor } from '../mods/modTypes';
 
 export type AudioSceneMode = 'menu' | 'loading' | 'world' | 'paused';
@@ -154,18 +157,57 @@ export class AudioManager {
             ? 'music'
             : 'sfx';
     const baseVolume = desc?.volume ?? 0.8;
-    const effectiveVol = Math.max(0, Math.min(1, baseVolume * (levels[busKey] ?? 1)));
-    if (effectiveVol <= 0.005 || typeof Audio === 'undefined') {
-      return true;
+    const refDistance = desc?.refDistance ?? 6;
+    const maxDistance = desc?.maxDistance ?? 42;
+    const rolloff = desc?.rolloff ?? 1.15;
+
+    let spatialAttenuation = 1;
+    if (opts.position) {
+      const listener = this.sfx.getListenerState();
+      const sp = computeSpatialAudioParams(
+        opts.position,
+        listener,
+        listener.yaw,
+        refDistance,
+        maxDistance,
+        rolloff,
+      );
+      if (!sp.audible) {
+        return false;
+      }
+      spatialAttenuation = sp.attenuation;
+    }
+
+    const effectiveVol = Math.max(
+      0,
+      Math.min(1, baseVolume * (levels[busKey] ?? 1) * spatialAttenuation),
+    );
+    if (effectiveVol <= 0.005) {
+      return false;
     }
 
     const resolver = AudioManager.externalModAssetUrlProvider;
     if (!resolver) return false;
     void resolver(assetPath)
-      .then((url) => {
+      .then(async (url) => {
         if (!url || this.disposed) return;
+        const playedWebAudio = await this.sfx.playSpatialAudioBuffer(url, {
+          bus: desc?.bus ?? 'effects',
+          volume: baseVolume,
+          position: opts.position,
+          refDistance,
+          maxDistance,
+          rolloff,
+          loop: Boolean(desc?.looping),
+          pitchScale: opts.pitchScale,
+          intensity: opts.intensity,
+        });
+        if (playedWebAudio || typeof Audio === 'undefined' || this.disposed) {
+          return;
+        }
         const audio = new Audio(url);
         audio.volume = effectiveVol;
+        audio.loop = Boolean(desc?.looping);
         void audio.play().catch(() => {});
       })
       .catch(() => {});

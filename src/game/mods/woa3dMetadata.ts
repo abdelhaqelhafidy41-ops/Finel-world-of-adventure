@@ -38,6 +38,8 @@ const MOD_CATEGORY_ALIAS_MAP: Record<string, CanonicalWoa3dCategory> = {
   staff: 'weapons',
   wand: 'weapons',
   mace: 'weapons',
+  melee: 'weapons',
+  ranged: 'weapons',
   decoration: 'decorations',
   decorations: 'decorations',
   decor: 'decorations',
@@ -45,6 +47,9 @@ const MOD_CATEGORY_ALIAS_MAP: Record<string, CanonicalWoa3dCategory> = {
   prop: 'decorations',
   props: 'decorations',
   ornament: 'decorations',
+  ornaments: 'decorations',
+  cosmetic: 'decorations',
+  cosmetics: 'decorations',
   building: 'buildings',
   buildings: 'buildings',
   house: 'buildings',
@@ -62,6 +67,7 @@ const MOD_CATEGORY_ALIAS_MAP: Record<string, CanonicalWoa3dCategory> = {
   tile: 'blocks',
   tiles: 'blocks',
   voxel: 'blocks',
+  voxels: 'blocks',
   item: 'items',
   items: 'items',
   relic: 'items',
@@ -70,7 +76,9 @@ const MOD_CATEGORY_ALIAS_MAP: Record<string, CanonicalWoa3dCategory> = {
   artifacts: 'items',
   armor: 'armor',
   armour: 'armor',
+  armors: 'armor',
   equipment: 'armor',
+  equipments: 'armor',
   tool: 'tools',
   tools: 'tools',
   consumable: 'consumables',
@@ -84,6 +92,7 @@ const MOD_CATEGORY_ALIAS_MAP: Record<string, CanonicalWoa3dCategory> = {
   materials: 'resources',
   character: 'characters',
   characters: 'characters',
+  npc_character: 'characters',
   entity: 'characters',
   entities: 'characters',
   animal: 'animals',
@@ -96,6 +105,7 @@ const MOD_CATEGORY_ALIAS_MAP: Record<string, CanonicalWoa3dCategory> = {
   enemy: 'monsters',
   enemies: 'monsters',
   boss: 'monsters',
+  bosses: 'monsters',
   mob: 'monsters',
   mobs: 'monsters',
   npc: 'npcs',
@@ -107,6 +117,7 @@ const MOD_CATEGORY_ALIAS_MAP: Record<string, CanonicalWoa3dCategory> = {
   trader: 'npcs',
   traders: 'npcs',
   '3d-model': 'models',
+  '3d_model': 'models',
   model: 'models',
   models: 'models',
 };
@@ -189,7 +200,23 @@ export function parseAndValidateWoa3dText(
   }
 
   const rawType = typeof parsed.type === 'string' ? parsed.type.trim().toLowerCase() : '';
-  if (rawType !== '3d-model') {
+  const rawCategory =
+    typeof parsed.category === 'string' ? parsed.category.trim().toLowerCase() : '';
+  const hasModelStructure =
+    Array.isArray(parsed.parts) ||
+    Array.isArray(parsed.meshes) ||
+    Array.isArray(parsed.primitives) ||
+    Array.isArray(parsed.elements) ||
+    Boolean(parsed.geometry && typeof parsed.geometry === 'object') ||
+    VALID_WOA3D_TOP_CATEGORIES.has(rawCategory);
+  const normalizedType =
+    rawType === '3d-model' || rawType === '3d_model' || rawType === 'model'
+      ? '3d-model'
+      : !rawType && hasModelStructure
+        ? '3d-model'
+        : '';
+
+  if (normalizedType !== '3d-model') {
     return {
       ok: false,
       reason: 'wrong_category',
@@ -198,8 +225,6 @@ export function parseAndValidateWoa3dText(
     };
   }
 
-  const rawCategory =
-    typeof parsed.category === 'string' ? parsed.category.trim().toLowerCase() : '';
   if (rawCategory && !VALID_WOA3D_TOP_CATEGORIES.has(rawCategory)) {
     return {
       ok: false,

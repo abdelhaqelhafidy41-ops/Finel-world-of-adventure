@@ -1057,12 +1057,43 @@ function parseConditionNode(
     predicate.multiplayerAuthority = auth;
   }
 
+  const knownFlatKeys = new Set<string>([
+    'playerLevel',
+    'minLevel',
+    'maxLevel',
+    'inventoryContains',
+    'hasItem',
+    'inventoryMissing',
+    'missingItem',
+    'npcId',
+    'npcIds',
+    'entityId',
+    'entityIds',
+    'entityCategory',
+    'entityCategories',
+    'weaponId',
+    'weaponIds',
+    'biome',
+    'biomes',
+    'position',
+    'area',
+    'timeOfDay',
+    'weather',
+    'questStatus',
+    'worldFlags',
+    'requiredFlag',
+    'forbiddenFlag',
+    'playerHealth',
+    'multiplayerAuthority',
+  ]);
+  const unknownFlatKeys = Object.keys(raw).filter((k) => !knownFlatKeys.has(k));
+  if (unknownFlatKeys.length > 0) {
+    const reason = `Unknown condition keys (${unknownFlatKeys.join(', ')}).`;
+    return { node: { kind: 'invalid', reason }, error: reason };
+  }
+
   if (!hasAnyField) {
-    const keys = Object.keys(raw);
-    const reason =
-      keys.length > 0
-        ? `Unknown condition keys (${keys.join(', ')}).`
-        : 'Empty condition object is invalid.';
+    const reason = 'Empty condition object is invalid.';
     return { node: { kind: 'invalid', reason }, error: reason };
   }
 
@@ -1087,13 +1118,19 @@ function parseAuthorityMode(raw: unknown): ModEventMultiplayerAuthority | null {
 function parseInventoryPolicy(raw: unknown): ModEventInventoryFullPolicy | undefined {
   if (typeof raw !== 'string') return undefined;
   const clean = raw.trim().toLowerCase();
-  if (clean === 'spawn_pickup' || clean === 'drop' || clean === 'drop_pickup') {
+  if (
+    clean === 'spawn_pickup' ||
+    clean === 'drop' ||
+    clean === 'drop_pickup' ||
+    clean === 'drop_in_world' ||
+    clean === 'world_pickup'
+  ) {
     return 'spawn_pickup';
   }
-  if (clean === 'pending' || clean === 'queue') {
+  if (clean === 'pending' || clean === 'queue' || clean === 'pending_reward') {
     return 'pending';
   }
-  if (clean === 'fail' || clean === 'reject') {
+  if (clean === 'fail' || clean === 'reject' || clean === 'fail_notify') {
     return 'fail';
   }
   return undefined;
@@ -1669,16 +1706,29 @@ export function sanitizeModEventDefinition(
 
   // Execution mode
   let executionMode: ModEventExecutionMode = 'once_per_world';
-  const rawMode = nonEmptyString(rawEntry.executionMode ?? rawEntry.repeatMode ?? rawEntry.scope)?.toLowerCase();
+  const rawMode = nonEmptyString(
+    rawEntry.executionMode ?? rawEntry.repeatMode ?? rawEntry.scope ?? rawTrigger?.executionMode ?? rawTrigger?.repeatMode,
+  )?.toLowerCase();
   const cooldownSeconds = Math.max(
     0,
-    Math.min(86400, finiteNum(rawEntry.cooldownSeconds ?? rawEntry.cooldown) ?? 0),
+    Math.min(
+      86400,
+      finiteNum(
+        rawEntry.cooldownSeconds ??
+          rawEntry.cooldown ??
+          rawTrigger?.cooldownSeconds ??
+          rawTrigger?.cooldown,
+      ) ?? 0,
+    ),
   );
-  const maxExecutionsRaw = finiteNum(rawEntry.maxExecutions ?? rawEntry.limit);
+  const maxExecutionsRaw = finiteNum(rawEntry.maxExecutions ?? rawEntry.limit ?? rawTrigger?.maxExecutions);
   const maxExecutions =
     maxExecutionsRaw !== undefined && maxExecutionsRaw >= 1
       ? Math.floor(maxExecutionsRaw)
       : undefined;
+  const repeatableFlag = rawEntry.repeatable ?? rawTrigger?.repeatable;
+  const onceFlag = rawEntry.once ?? rawTrigger?.once;
+  const oneTimeFlag = rawEntry.oneTime ?? rawTrigger?.oneTime;
 
   if (
     rawMode === 'once_per_world' ||
@@ -1702,14 +1752,14 @@ export function sanitizeModEventDefinition(
     executionMode = 'max_executions';
   } else if (rawMode === 'repeatable') {
     executionMode = cooldownSeconds > 0 ? 'repeatable_with_cooldown' : 'repeatable';
-  } else if (rawEntry.repeatable === true) {
+  } else if (repeatableFlag === true) {
     executionMode =
       maxExecutions !== undefined
         ? 'max_executions'
         : cooldownSeconds > 0
           ? 'repeatable_with_cooldown'
           : 'repeatable';
-  } else if (rawEntry.once === false && rawEntry.oneTime === false) {
+  } else if (onceFlag === false && oneTimeFlag === false) {
     executionMode = cooldownSeconds > 0 ? 'repeatable_with_cooldown' : 'repeatable';
   } else if (maxExecutions !== undefined && !rawMode) {
     executionMode = 'max_executions';

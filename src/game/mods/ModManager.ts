@@ -52,8 +52,11 @@ import type {
   ModEventDiagnosticEntry,
 } from './ModEventConfig';
 import type { ModSpawnDefinition, ModSpawnDiagnosticEntry } from './ModSpawnConfig';
+import { buildDynamicRuntimeCapabilities } from './modSemver';
 import {
   clearExternalModelCache,
+  setExternalModAnimationProvider,
+  setExternalModMaterialProvider,
   setExternalModModelAssetProvider,
   setExternalModTextureUrlProvider,
   setExternalWoa3dAssetLogger,
@@ -125,6 +128,9 @@ export class ModManager {
     for (const handler of this.contentStore.createHandlers()) {
       this.registry.registerHandler(handler);
     }
+    this.registry.setMetadataSource((modId) =>
+      this.contentStore.getContentMetadataRecords(modId),
+    );
 
     ItemManager.setExternalItemProvider(() => this.contentStore.getAllModItems());
     ItemManager.setExternalLocalizationResolver((lang, key) =>
@@ -145,6 +151,12 @@ export class ModManager {
     );
     setExternalWoa3dModelProvider((modelRef) =>
       this.contentStore.getModModel(modelRef),
+    );
+    setExternalModMaterialProvider((materialId) =>
+      this.contentStore.getModMaterial(materialId),
+    );
+    setExternalModAnimationProvider((animId) =>
+      this.contentStore.getModAnimation(animId),
     );
     setExternalModTextureUrlProvider((canonicalRef) =>
       this.resolveAssetDataUrl(canonicalRef),
@@ -206,6 +218,17 @@ export class ModManager {
 
   public getAssetResolver(): ModAssetResolver {
     return this.assetResolver;
+  }
+
+  public getRuntimeCapabilities(): Set<string> {
+    return buildDynamicRuntimeCapabilities({
+      registeredHandlers: this.registry.getRegisteredContentTypes(),
+      supportsSpatialAudio: true,
+      supports3dModels: true,
+      supportsAnimations: true,
+      supportsSpawning: true,
+      supportsEvents: true,
+    });
   }
 
   public async resolveAssetDataUrl(canonicalRef: string): Promise<string | null> {
@@ -585,6 +608,7 @@ export class ModManager {
           discovered.entries,
           effectiveStateConfig,
           CURRENT_GAME_VERSION,
+          { availableCapabilities: this.getRuntimeCapabilities() },
         );
 
         const recordByModId = new Map<string, ModRecord>();
@@ -917,6 +941,7 @@ export class ModManager {
     const res = await this.storage.importPackageFile(file, {
       existingMods: this.snapshot.mods,
       gameVersion: CURRENT_GAME_VERSION,
+      availableCapabilities: this.getRuntimeCapabilities(),
       onProgress: (progress) => {
         this.setInstallProgress(progress);
       },
@@ -1119,11 +1144,36 @@ export class ModManager {
       if (tex.modId !== modId) continue;
       checkAssetExists(tex.texturePath, tex.id, 'textures', tex.sourceFile, false);
     }
+    const pbrMapKeys = [
+      'map',
+      'normalMap',
+      'roughnessMap',
+      'metalnessMap',
+      'emissiveMap',
+      'alphaMap',
+      'aoMap',
+    ] as const;
+    for (const mat of this.contentStore.getAllModMaterials()) {
+      if (mat.modId !== modId) continue;
+      for (const k of pbrMapKeys) {
+        const ref = mat[k];
+        if (typeof ref === 'string' && ref.trim()) {
+          checkAssetExists(ref, mat.id, 'materials', mat.sourceFile, false);
+        }
+      }
+    }
     for (const model of this.contentStore.getAllModModels()) {
       if (model.modId !== modId || !model.raw) continue;
       const rootTex = model.raw.texture ?? model.raw.texturePath ?? model.raw.map;
       if (typeof rootTex === 'string' && rootTex.trim()) {
         checkAssetExists(rootTex, model.id, 'models', model.relativePath, false);
+      }
+      for (const k of pbrMapKeys) {
+        if (k === 'map') continue;
+        const ref = model.raw[k];
+        if (typeof ref === 'string' && ref.trim()) {
+          checkAssetExists(ref, model.id, 'models', model.relativePath, false);
+        }
       }
       const parts = Array.isArray(model.raw.parts)
         ? model.raw.parts
@@ -1136,6 +1186,13 @@ export class ModManager {
           const pTex = recP.texture ?? recP.texturePath ?? recP.map;
           if (typeof pTex === 'string' && pTex.trim()) {
             checkAssetExists(pTex, model.id, 'models', model.relativePath, false);
+          }
+          for (const k of pbrMapKeys) {
+            if (k === 'map') continue;
+            const pMap = recP[k];
+            if (typeof pMap === 'string' && pMap.trim()) {
+              checkAssetExists(pMap, model.id, 'models', model.relativePath, false);
+            }
           }
         }
       }
@@ -1151,6 +1208,7 @@ export class ModManager {
       modId,
       modVersion: rec.manifest.version,
       declaredRange: rec.manifest.supportedGameVersion || '',
+      ...(rec.manifest.targetGameVersion ? { targetGameVersion: rec.manifest.targetGameVersion } : {}),
       ...(rec.manifest.minGameVersion ? { minGameVersion: rec.manifest.minGameVersion } : {}),
       ...(rec.manifest.maxGameVersion ? { maxGameVersion: rec.manifest.maxGameVersion } : {}),
       modApiVersion: rec.manifest.modApiVersion ?? MOD_API_VERSION,

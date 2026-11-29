@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { NpcBehaviorState, NpcRole } from '../types';
-import { attachExternalModelByPath } from '../mods/Woa3dModelBuilder';
+import { attachExternalModelByPath, updateModModelAnimations } from '../mods/Woa3dModelBuilder';
 
 export interface NpcCustomModelOptions {
   modelPath?: string;
@@ -513,6 +513,9 @@ export class NpcRig {
     horizontalSpeed: number,
   ): void {
     if (this.isFarLod) return;
+    if (this.hasCustomModel && !this.isDeadState) {
+      updateModModelAnimations(this.bodyPivot, dt);
+    }
     this.idlePhase += dt * 2.0;
 
     if (this.isDeadState) {

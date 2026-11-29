@@ -126,9 +126,12 @@ export interface ModManifest {
   author: string;
   description: string;
   supportedGameVersion: string;
+  targetGameVersion?: string;
   compatibilityVersion?: string;
   minGameVersion?: string;
+  minimumGameVersion?: string;
   maxGameVersion?: string;
+  maximumGameVersion?: string;
   modCreatorVersion?: string;
   modApiVersion?: number;
   schemaVersion?: number;
@@ -221,6 +224,7 @@ export interface ModDiagnosticReport {
   modId: string;
   modVersion: string;
   declaredRange: string;
+  targetGameVersion?: string;
   minGameVersion?: string;
   maxGameVersion?: string;
   modApiVersion: number;
@@ -362,6 +366,7 @@ export interface WorldModMetadataEntry {
   loadOrder?: number;
   enabled?: boolean;
   supportedGameVersion?: string;
+  targetGameVersion?: string;
   compatibilityVersion?: string;
   minGameVersion?: string;
   maxGameVersion?: string;
@@ -474,6 +479,15 @@ export interface ModLootTableDescriptor {
   entries: ModLootDropEntry[];
 }
 
+export interface ModContentMetadataRecord {
+  fullId: string;
+  modId: string;
+  canonicalType: string;
+  sourceFile: string;
+  assetReferences: string[];
+  runtimeMetadata?: Record<string, unknown>;
+}
+
 export interface ModSoundDescriptor {
   id: string;
   modId: string;
@@ -483,7 +497,9 @@ export interface ModSoundDescriptor {
   volume: number;
   pitchVariance: number;
   minIntervalMs: number;
+  refDistance?: number;
   maxDistance: number;
+  rolloff?: number;
   looping: boolean;
 }
 
