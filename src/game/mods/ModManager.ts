@@ -29,6 +29,7 @@ import {
 import type { SaveGameData } from '../save/saveTypes';
 import {
   CURRENT_GAME_VERSION,
+  MINIMUM_SUPPORTED_GAME_VERSION,
   MOD_API_VERSION,
   MOD_CONTENT_SCHEMA_VERSION,
   type ModCompatibilityEvaluation,
@@ -168,6 +169,7 @@ export class ModManager {
       writable: false,
       platform: this.storage.getPlatform(),
       gameVersion: CURRENT_GAME_VERSION,
+      minSupportedGameVersion: MINIMUM_SUPPORTED_GAME_VERSION,
       modApiVersion: MOD_API_VERSION,
       schemaVersion: MOD_CONTENT_SCHEMA_VERSION,
       mods: [],
@@ -645,6 +647,7 @@ export class ModManager {
             rec.loaded = false;
             rec.loadedEntriesCount = 0;
             rec.status = 'corrupted';
+            this.syncModDiagnosticReport(rec);
             this.appendLog(
               'error',
               `Mod "${rec.manifest.name}" (${modId}) rolled back due to content errors.`,
@@ -655,6 +658,15 @@ export class ModManager {
             rec.loaded = true;
             rec.loadedEntriesCount = loadRes.loadedEntries;
             activeModIds.push(modId);
+            this.syncModDiagnosticReport(rec);
+            if (rec.compatibilityLevel === 'older_compatible' && rec.compatibilityMessage) {
+              this.appendLog(
+                'info',
+                `"${rec.manifest.name}" (${modId}): ${rec.compatibilityMessage}`,
+                modId,
+                rec.sourceId,
+              );
+            }
             this.appendLog(
               'info',
               `Loaded mod "${rec.manifest.name}" v${rec.manifest.version} (${loadRes.loadedEntries} entries, ${rec.assets.length} assets).`,
@@ -677,6 +689,7 @@ export class ModManager {
               }
             }
           }
+          this.syncModDiagnosticReport(rec);
         }
 
         this.snapshot = {
@@ -686,6 +699,8 @@ export class ModManager {
           modsDir: discovered.modsDir || info.modsDir,
           writable: info.writable,
           platform: info.platform,
+          gameVersion: CURRENT_GAME_VERSION,
+          minSupportedGameVersion: MINIMUM_SUPPORTED_GAME_VERSION,
           mods: records,
           activeModIds,
           loadOrder: activeModIds,
@@ -1126,6 +1141,94 @@ export class ModManager {
       }
     }
     return { diagnostics, structuredErrors };
+  }
+
+  private syncModDiagnosticReport(rec: ModRecord): void {
+    const modId = rec.manifest.modId;
+    const base = rec.diagnosticReport ?? {
+      gameVersion: CURRENT_GAME_VERSION,
+      minSupportedGameVersion: MINIMUM_SUPPORTED_GAME_VERSION,
+      modId,
+      modVersion: rec.manifest.version,
+      declaredRange: rec.manifest.supportedGameVersion || '',
+      ...(rec.manifest.minGameVersion ? { minGameVersion: rec.manifest.minGameVersion } : {}),
+      ...(rec.manifest.maxGameVersion ? { maxGameVersion: rec.manifest.maxGameVersion } : {}),
+      modApiVersion: rec.manifest.modApiVersion ?? MOD_API_VERSION,
+      schemaVersion: rec.manifest.schemaVersion ?? 1,
+      compatibilityLevel: rec.compatibilityLevel ?? (rec.gameCompatible ? 'exact' : 'incompatible'),
+      compatibilityMessage: rec.compatibilityMessage ?? '',
+      declaredCapabilities: rec.capabilityCheck?.declaredCapabilities ?? [],
+      inferredCapabilities: rec.capabilityCheck?.inferredCapabilities ?? [],
+      missingCapabilities: rec.capabilityCheck?.missingCapabilities ?? [],
+      skippedAssets: [],
+      failedHandlers: [],
+      failedSpawns: [],
+      failedEvents: [],
+    };
+
+    const skippedMap = new Map<string, { relativePath: string; reason: string; detail?: string }>();
+    for (const a of rec.incompatibleAssets) {
+      skippedMap.set(`${a.relativePath}:${a.reason}`, {
+        relativePath: a.relativePath,
+        reason: a.reason,
+        ...(a.detail ? { detail: a.detail } : {}),
+      });
+    }
+    for (const err of rec.structuredErrors ?? []) {
+      if (
+        err.assetPath &&
+        (err.errorCode === 'MISSING_MOD_ASSET' ||
+          err.errorCode === 'UNSUPPORTED_3D_MODEL_FORMAT' ||
+          err.errorCode === 'WOA3D_CATEGORY_MISMATCH' ||
+          err.errorCode === 'WOA3D_INVALID_METADATA')
+      ) {
+        skippedMap.set(`${err.assetPath}:${err.errorCode}`, {
+          relativePath: err.assetPath,
+          reason: err.errorCode,
+          detail: err.message,
+        });
+      }
+    }
+
+    const failedHandlersMap = new Map<string, { category: string; code: string; message: string }>();
+    for (const d of rec.diagnostics) {
+      if (
+        d.code === 'UNHANDLED_MOD_CATEGORY' ||
+        d.code === 'HANDLER_LOAD_EXCEPTION' ||
+        (d.severity === 'error' && d.code.includes('HANDLER'))
+      ) {
+        failedHandlersMap.set(`${d.code}:${d.message}`, {
+          category: d.code,
+          code: d.code,
+          message: d.message,
+        });
+      }
+    }
+
+    const spawnDiags = this.getSpawnDiagnostics(modId);
+    const failedSpawns = spawnDiags
+      .filter((s) => s.status === 'failed' || Boolean(s.error))
+      .map((s) => ({
+        spawnId: s.spawnId,
+        contentId: s.contentId,
+        message: s.error ?? `Spawn "${s.spawnId}" failed (${s.errorCode ?? s.status}).`,
+      }));
+
+    const eventDiags = this.getEventDiagnostics(modId);
+    const failedEvents = eventDiags
+      .filter((e) => e.status === 'failed' || Boolean(e.error) || Boolean(e.failedReason))
+      .map((e) => ({
+        eventId: e.eventId,
+        message: e.error ?? e.failedReason ?? `Event "${e.eventId}" failed (${e.errorCode ?? e.status}).`,
+      }));
+
+    rec.diagnosticReport = {
+      ...base,
+      skippedAssets: Array.from(skippedMap.values()),
+      failedHandlers: Array.from(failedHandlersMap.values()),
+      failedSpawns,
+      failedEvents,
+    };
   }
 
   private logRecordIssues(rec: ModRecord): void {

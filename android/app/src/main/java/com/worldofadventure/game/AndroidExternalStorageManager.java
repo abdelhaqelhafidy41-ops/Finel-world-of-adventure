@@ -117,7 +117,10 @@ public final class AndroidExternalStorageManager {
         "dialogues",
         "loot_tables",
         "world_rules",
+        "shaders",
+        "materials",
         "localization",
+        "configuration",
         "spawns",
         "events"
     );
@@ -147,7 +150,13 @@ public final class AndroidExternalStorageManager {
         "world_rules",
         "animations",
         "effects",
+        "shaders",
+        "materials",
         "localization",
+        "configuration",
+        "config",
+        "cfg",
+        "settings",
         "spawns",
         "events"
     ));
@@ -180,7 +189,8 @@ public final class AndroidExternalStorageManager {
         return lower;
     }
 
-    private static final String CURRENT_GAME_VERSION = "1.1.25";
+    private static final String DEFAULT_GAME_VERSION = "1.1.26";
+    private static final String MINIMUM_SUPPORTED_GAME_VERSION = "1.1.24";
     private static final Set<Integer> SUPPORTED_MOD_SCHEMA_VERSIONS = new HashSet<>(Arrays.asList(1, 2));
     private static final String FILE_WOAMOD_META = ".woamod-package.json";
     private static final String STAGING_DIR_PREFIX = ".woamod-staging-";
@@ -199,21 +209,46 @@ public final class AndroidExternalStorageManager {
         Map<String, String> map = new HashMap<>();
         map.put(".json", "application/json");
         map.put(".txt", "text/plain");
+        map.put(".md", "text/markdown");
+        map.put(".yaml", "application/yaml");
+        map.put(".yml", "application/yaml");
+        map.put(".toml", "application/toml");
+        map.put(".ini", "text/plain");
+        map.put(".cfg", "text/plain");
+        map.put(".lang", "text/plain");
+        map.put(".po", "text/plain");
         map.put(".png", "image/png");
         map.put(".jpg", "image/jpeg");
         map.put(".jpeg", "image/jpeg");
         map.put(".webp", "image/webp");
         map.put(".avif", "image/avif");
+        map.put(".bmp", "image/bmp");
+        map.put(".gif", "image/gif");
+        map.put(".tga", "image/x-tga");
+        map.put(".ktx2", "image/ktx2");
+        map.put(".dds", "application/octet-stream");
         map.put(".ogg", "audio/ogg");
         map.put(".mp3", "audio/mpeg");
         map.put(".wav", "audio/wav");
         map.put(".m4a", "audio/mp4");
+        map.put(".aac", "audio/aac");
+        map.put(".flac", "audio/flac");
+        map.put(".webm", "audio/webm");
         map.put(".glb", "model/gltf-binary");
         map.put(".gltf", "model/gltf+json");
         map.put(".obj", "text/plain");
         map.put(".mtl", "text/plain");
         map.put(".bin", "application/octet-stream");
         map.put(".woa3d", "application/json");
+        map.put(".anim", "application/json");
+        map.put(".glsl", "text/plain");
+        map.put(".vert", "text/plain");
+        map.put(".frag", "text/plain");
+        map.put(".wgsl", "text/plain");
+        map.put(".ttf", "font/ttf");
+        map.put(".otf", "font/otf");
+        map.put(".woff", "font/woff");
+        map.put(".woff2", "font/woff2");
         return map;
     }
 
@@ -2562,6 +2597,82 @@ public final class AndroidExternalStorageManager {
         return true;
     }
 
+    private String resolveCurrentGameVersion() {
+        try {
+            if (appContext != null && appContext.getPackageManager() != null) {
+                String v = appContext.getPackageManager().getPackageInfo(appContext.getPackageName(), 0).versionName;
+                if (v != null && parseBasicSemver(v.trim()) != null) {
+                    return v.trim();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return DEFAULT_GAME_VERSION;
+    }
+
+    private static boolean isBareSemverToken(String raw) {
+        if (raw == null) return false;
+        return raw.trim().matches("^v?(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$");
+    }
+
+    private String evaluateModGameVersionCompatibility(
+        String supportedGameVer,
+        String minGameVer,
+        String maxGameVer,
+        String currentVer
+    ) {
+        int[] curSem = parseBasicSemver(currentVer);
+        int[] floorSem = parseBasicSemver(MINIMUM_SUPPORTED_GAME_VERSION);
+        if (curSem == null || floorSem == null) {
+            return "Invalid runtime version state.";
+        }
+        if (minGameVer != null && !minGameVer.isEmpty()) {
+            int[] minSem = parseBasicSemver(minGameVer);
+            if (minSem == null) {
+                return "Invalid minGameVersion \"" + minGameVer + "\".";
+            }
+            if (compareBasicSemver(curSem, minSem) < 0) {
+                return "This mod requires World of Adventure " + minGameVer + " or newer. Your game version is " + currentVer + ".";
+            }
+        }
+        if (maxGameVer != null && !maxGameVer.isEmpty()) {
+            int[] maxSem = parseBasicSemver(maxGameVer);
+            if (maxSem == null) {
+                return "Invalid maxGameVersion \"" + maxGameVer + "\".";
+            }
+            if (compareBasicSemver(maxSem, floorSem) < 0) {
+                return "Mod supports up to " + maxGameVer + ", below minimum supported version " + MINIMUM_SUPPORTED_GAME_VERSION + ".";
+            }
+            if (compareBasicSemver(curSem, maxSem) > 0) {
+                return "This mod supports World of Adventure up to " + maxGameVer + ". Your game version is " + currentVer + ".";
+            }
+        }
+        if (supportedGameVer != null && !supportedGameVer.isEmpty()) {
+            if (isBareSemverToken(supportedGameVer)) {
+                int[] targetSem = parseBasicSemver(supportedGameVer);
+                if (targetSem == null) {
+                    return "Invalid supportedGameVersion \"" + supportedGameVer + "\".";
+                }
+                if (compareBasicSemver(targetSem, curSem) > 0) {
+                    return "This mod requires World of Adventure " + supportedGameVer + " or newer. Your game version is " + currentVer + ".";
+                }
+                if (compareBasicSemver(targetSem, floorSem) < 0) {
+                    return "Mod targets World of Adventure " + supportedGameVer + " (minimum supported: " + MINIMUM_SUPPORTED_GAME_VERSION + ").";
+                }
+                return null;
+            }
+            if (!satisfiesBasicSemverRange(currentVer, supportedGameVer)) {
+                return "Requires " + supportedGameVer + ", current version is " + currentVer + ".";
+            }
+        } else if (minGameVer != null && !minGameVer.isEmpty()) {
+            int[] minSem = parseBasicSemver(minGameVer);
+            if (minSem != null && compareBasicSemver(minSem, floorSem) < 0) {
+                return "Mod requires " + minGameVer + ", below minimum supported version " + MINIMUM_SUPPORTED_GAME_VERSION + ".";
+            }
+        }
+        return null;
+    }
+
     private String getOrCreateSafNestedDir(Uri treeUri, String parentDocId, String relDirPath) throws Exception {
         String cur = parentDocId;
         String[] segs = relDirPath.split("/");
@@ -2739,7 +2850,7 @@ public final class AndroidExternalStorageManager {
                         return "{\"ok\":false,\"error\":\"MANIFEST_TOO_LARGE_OR_INVALID\"}";
                     }
                     manifestBytes = content;
-                } else if ((MOD_CONTENT_FOLDERS.contains(topFolder) && ".json".equals(ext)) || ".woa3d".equals(ext)) {
+                } else if (((MOD_CONTENT_FOLDERS.contains(topFolder) || MOD_CONTAINER_FOLDERS.contains(topFolder)) && ".json".equals(ext)) || ".woa3d".equals(ext)) {
                     if (content.length > MAX_MOD_JSON_BYTES) {
                         return "{\"ok\":false,\"error\":\"ZIP_ENTRY_TOO_LARGE\"}";
                     }
@@ -2776,24 +2887,12 @@ public final class AndroidExternalStorageManager {
                 return "{\"ok\":false,\"error\":\"REQUIRED_FILES_MISSING\",\"detail\":\"Missing required manifest fields or standard mod folders\"}";
             }
 
-            if (!satisfiesBasicSemverRange(CURRENT_GAME_VERSION, supportedGameVer)) {
-                return "{\"ok\":false,\"error\":\"UNSUPPORTED_GAME_VERSION\",\"detail\":" + JSONObject.quote("Requires " + supportedGameVer + ", current version is " + CURRENT_GAME_VERSION) + "}";
-            }
-
+            String currentGameVersion = resolveCurrentGameVersion();
             String minGameVer = manifest.optString("minGameVersion", "").trim();
             String maxGameVer = manifest.optString("maxGameVersion", "").trim();
-            int[] curSem = parseBasicSemver(CURRENT_GAME_VERSION);
-            if (!minGameVer.isEmpty()) {
-                int[] minSem = parseBasicSemver(minGameVer);
-                if (minSem == null || (curSem != null && compareBasicSemver(curSem, minSem) < 0)) {
-                    return "{\"ok\":false,\"error\":\"UNSUPPORTED_GAME_VERSION\",\"detail\":" + JSONObject.quote("Requires >= " + minGameVer + ", current version is " + CURRENT_GAME_VERSION) + "}";
-                }
-            }
-            if (!maxGameVer.isEmpty()) {
-                int[] maxSem = parseBasicSemver(maxGameVer);
-                if (maxSem == null || (curSem != null && compareBasicSemver(curSem, maxSem) > 0)) {
-                    return "{\"ok\":false,\"error\":\"UNSUPPORTED_GAME_VERSION\",\"detail\":" + JSONObject.quote("Supports <= " + maxGameVer + ", current version is " + CURRENT_GAME_VERSION) + "}";
-                }
+            String compatErr = evaluateModGameVersionCompatibility(supportedGameVer, minGameVer, maxGameVer, currentGameVersion);
+            if (compatErr != null) {
+                return "{\"ok\":false,\"error\":\"UNSUPPORTED_GAME_VERSION\",\"detail\":" + JSONObject.quote(compatErr) + "}";
             }
 
             int reqSchema = manifest.has("schemaVersion") && !manifest.isNull("schemaVersion")

@@ -28,6 +28,7 @@ const SEMANTIC_TYPE_ALIAS_MAP: Record<string, ModContentType> = {
   staff: 'weapons',
   wand: 'weapons',
   mace: 'weapons',
+  blade: 'weapons',
   blades: 'weapons',
 
   armor: 'armor',
@@ -57,14 +58,34 @@ const SEMANTIC_TYPE_ALIAS_MAP: Record<string, ModContentType> = {
 
   resource: 'resources',
   resources: 'resources',
-  material: 'resources',
-  materials: 'resources',
   ore: 'resources',
   ores: 'resources',
   mineral: 'resources',
   minerals: 'resources',
   ingot: 'resources',
   ingots: 'resources',
+  material_resource: 'resources',
+
+  shader: 'shaders',
+  shaders: 'shaders',
+  glsl: 'shaders',
+  wgsl: 'shaders',
+  vfx_shader: 'shaders',
+
+  material: 'materials',
+  materials: 'materials',
+  pbr: 'materials',
+  surface: 'materials',
+  surfaces: 'materials',
+
+  config: 'configuration',
+  cfg: 'configuration',
+  setting: 'configuration',
+  settings: 'configuration',
+  mod_config: 'configuration',
+  modconfig: 'configuration',
+  configuration: 'configuration',
+  options: 'configuration',
 
   recipe: 'recipes',
   recipes: 'recipes',
@@ -227,6 +248,10 @@ const GENERIC_WRAPPER_KEYS = new Set([
   'definitions',
   'content',
   'data',
+  'registry',
+  'registries',
+  'bundle',
+  'modcontent',
   'list',
   'rows',
 ]);
@@ -413,6 +438,36 @@ export function inferSemanticTypeFromRecord(
           return 'armor';
         }
       }
+      if (norm === 'materials') {
+        const isSurfaceMaterial =
+          obj.roughness !== undefined ||
+          obj.metalness !== undefined ||
+          obj.metallic !== undefined ||
+          obj.normalMap !== undefined ||
+          obj.emissiveMap !== undefined ||
+          obj.albedo !== undefined ||
+          obj.shader !== undefined ||
+          isPlainRecord(obj.uniforms);
+        if (isSurfaceMaterial) {
+          return 'materials';
+        }
+        const looksLikeInventoryItem =
+          pathHint === 'items' ||
+          pathHint === 'resources' ||
+          obj.stackable !== undefined ||
+          obj.maxStack !== undefined ||
+          obj.icon !== undefined ||
+          obj.buyValue !== undefined ||
+          obj.sellValue !== undefined ||
+          obj.rarity !== undefined ||
+          obj.craftable !== undefined;
+        if (looksLikeInventoryItem) {
+          return pathHint === 'resources' ? 'resources' : 'items';
+        }
+        if (pathHint === 'materials') {
+          return 'materials';
+        }
+      }
       return norm;
     }
   }
@@ -530,8 +585,37 @@ export function inferSemanticTypeFromRecord(
     if (obj.context !== undefined || obj.fadeSeconds !== undefined) return 'music';
     return 'sounds';
   }
-  if (obj.texturePath !== undefined && obj.id !== undefined && obj.damage === undefined) {
+  if (
+    obj.vertexShader !== undefined ||
+    obj.fragmentShader !== undefined ||
+    obj.shaderPath !== undefined ||
+    obj.shaderSource !== undefined ||
+    isPlainRecord(obj.uniforms)
+  ) {
+    return 'shaders';
+  }
+  if (
+    obj.roughness !== undefined ||
+    obj.metalness !== undefined ||
+    obj.normalMap !== undefined ||
+    obj.emissiveMap !== undefined ||
+    obj.albedo !== undefined ||
+    obj.shader !== undefined
+  ) {
+    return 'materials';
+  }
+  if (pathHint === 'materials' && (obj.value !== undefined || obj.stackable !== undefined || obj.rarity !== undefined || obj.icon !== undefined)) {
+    return 'resources';
+  }
+  if (
+    obj.texturePath !== undefined &&
+    obj.id !== undefined &&
+    obj.damage === undefined
+  ) {
     return pathHint ?? 'textures';
+  }
+  if (pathHint === 'configuration') {
+    return 'configuration';
   }
 
   return pathHint ?? null;
@@ -580,6 +664,7 @@ export interface ResolvedContentBucket {
 
 /**
  * Resolves any ParsedModContentFile (including files inside `data/`, `content/`,
+ * nested wrapper objects like `{ registry: { weapons: [...] } }`, config files,
  * multi-category bundle JSONs, arrays, and single-object definitions) into clean
  * semantic `ParsedModContentFile` chunks with zero `"data"` category leakage.
  */
@@ -588,11 +673,14 @@ export function resolveParsedModContentFiles(
 ): ResolvedContentBucket[] {
   const out: ResolvedContentBucket[] = [];
 
-  for (const file of rawFiles) {
-    const rawCatLower = file.category.trim().toLowerCase();
-    const pathHint = inferSemanticTypeFromPath(file.relativePath);
-    const directSemantic = normalizeSemanticContentType(rawCatLower);
-    const fileSemanticHint: ModContentType | null = directSemantic ?? pathHint;
+  const resolveSinglePayload = (
+    rawFileCategory: string,
+    relativePath: string,
+    payloadData: unknown,
+    fileSemanticHint: ModContentType | null,
+    depth: number,
+  ) => {
+    const rawCatLower = rawFileCategory.trim().toLowerCase();
 
     const pushBucket = (
       category: ModContentType,
@@ -602,32 +690,43 @@ export function resolveParsedModContentFiles(
       out.push({
         file: {
           category,
-          relativePath: file.relativePath,
+          relativePath,
           data: payload,
         },
-        rawFileCategory: file.category,
+        rawFileCategory,
         resolvedCategory: category,
         entryCount,
       });
     };
 
-    if (Array.isArray(file.data)) {
-      if (file.data.length === 0) {
+    if (depth > 4) {
+      if (fileSemanticHint) {
+        pushBucket(fileSemanticHint, payloadData, 1);
+      } else {
+        pushBucket('configuration', payloadData, 1);
+      }
+      return;
+    }
+
+    if (Array.isArray(payloadData)) {
+      if (payloadData.length === 0) {
         if (fileSemanticHint) {
           pushBucket(fileSemanticHint, { [fileSemanticHint]: [] }, 0);
+        } else if (isContainerFolderName(rawCatLower)) {
+          pushBucket('configuration', { entries: [] }, 0);
         } else {
           out.push({
-            file: { ...file, category: 'items' },
-            rawFileCategory: file.category,
+            file: { category: 'items', relativePath, data: payloadData },
+            rawFileCategory,
             resolvedCategory: null,
             entryCount: 0,
           });
         }
-        continue;
+        return;
       }
 
       const byCat = new Map<ModContentType, Record<string, unknown>[]>();
-      for (const item of file.data) {
+      for (const item of payloadData) {
         if (!isPlainRecord(item)) continue;
         const cat = inferSemanticTypeFromRecord(item, fileSemanticHint) ?? 'items';
         const list = byCat.get(cat) ?? [];
@@ -637,52 +736,67 @@ export function resolveParsedModContentFiles(
 
       if (byCat.size === 0) {
         out.push({
-          file,
-          rawFileCategory: file.category,
+          file: { category: fileSemanticHint ?? 'items', relativePath, data: payloadData },
+          rawFileCategory,
           resolvedCategory: null,
           entryCount: 0,
           error: {
             contentType: rawCatLower,
-            dataFile: file.relativePath,
+            dataFile: relativePath,
             errorCode: 'UNRECOGNIZED_CONTENT_ARRAY',
-            message: `Content array in "${file.relativePath}" contains no recognizable definition objects.`,
+            message: `Content array in "${relativePath}" contains no recognizable definition objects.`,
           },
         });
-        continue;
+        return;
       }
 
       for (const [cat, entries] of byCat.entries()) {
         pushBucket(cat, { [cat]: entries }, entries.length);
       }
-      continue;
+      return;
     }
 
-    if (!isPlainRecord(file.data)) {
+    if (!isPlainRecord(payloadData)) {
       out.push({
-        file,
-        rawFileCategory: file.category,
+        file: {
+          category: fileSemanticHint ?? 'configuration',
+          relativePath,
+          data: payloadData,
+        },
+        rawFileCategory,
         resolvedCategory: null,
         entryCount: 0,
         error: {
           contentType: rawCatLower,
-          dataFile: file.relativePath,
+          dataFile: relativePath,
           errorCode: 'INVALID_CONTENT_ROOT',
-          message: `Content file "${file.relativePath}" must contain a JSON object or array.`,
+          message: `Content file "${relativePath}" must contain a JSON object or array.`,
         },
       });
-      continue;
+      return;
     }
 
-    const obj = file.data;
+    const obj = payloadData;
 
     // Localization maps (`{ en: { ... }, ar: { ... } }` or `{ translations: { en: { ... } } }`)
     if (fileSemanticHint === 'localization' || isLocalizationPayload(obj)) {
       pushBucket('localization', obj, Object.keys(obj).length);
-      continue;
+      return;
+    }
+
+    // Explicit configuration files (`data/config.json`, `data/settings.json`) without entity collections
+    if (fileSemanticHint === 'configuration') {
+      const hasAnyEntityArray = Object.entries(obj).some(([k, v]) => {
+        const sem = normalizeSemanticContentType(k);
+        return Boolean(sem && sem !== 'configuration' && Array.isArray(v));
+      });
+      if (!hasAnyEntityArray) {
+        pushBucket('configuration', obj, Object.keys(obj).length > 0 ? 1 : 0);
+        return;
+      }
     }
 
     // Single definition object (`{ id: "...", drops: [...], ... }` or `{ id: "...", rolls: 1, items: [...] }`)
-    // Check before collection-key unwrapping so sub-arrays (`drops`, `items`, `effects`, `sounds`) are not shredded into separate categories.
     const looksLikeSingleEntityDef =
       typeof obj.id === 'string' ||
       typeof obj.spawnId === 'string' ||
@@ -696,11 +810,11 @@ export function resolveParsedModContentFiles(
       const inferredSingleDef = inferSemanticTypeFromRecord(obj, fileSemanticHint);
       if (inferredSingleDef) {
         pushBucket(inferredSingleDef, { [inferredSingleDef]: [obj] }, 1);
-        continue;
+        return;
       }
     }
 
-    // Check top-level keys that name semantic categories or generic array wrappers
+    // Recursively unwrap nested container wrapper objects (`{ registry: { weapons: [...] } }`, `{ content: { ... } }`)
     const groupedBySemanticKey = new Map<ModContentType, unknown[]>();
     const nonCollectionKeys: string[] = [];
     let matchedExplicitSemanticContainer = false;
@@ -711,7 +825,6 @@ export function resolveParsedModContentFiles(
 
       if (semanticFromKey && Array.isArray(val)) {
         matchedExplicitSemanticContainer = true;
-        // If `items` key is inside a specific folder like `weapons/` or `data/weapons.json`, refine per element
         for (const el of val) {
           if (isPlainRecord(el)) {
             const elSemantic =
@@ -719,7 +832,9 @@ export function resolveParsedModContentFiles(
                 ? inferSemanticTypeFromRecord(el, fileSemanticHint) ?? semanticFromKey
                 : semanticFromKey === 'items'
                   ? inferSemanticTypeFromRecord(el, 'items') ?? 'items'
-                  : semanticFromKey;
+                  : semanticFromKey === 'materials'
+                    ? inferSemanticTypeFromRecord(el, 'materials') ?? 'resources'
+                    : semanticFromKey;
             const list = groupedBySemanticKey.get(elSemantic) ?? [];
             list.push(el);
             groupedBySemanticKey.set(elSemantic, list);
@@ -738,7 +853,13 @@ export function resolveParsedModContentFiles(
         continue;
       }
 
-      if (GENERIC_WRAPPER_KEYS.has(keyLow) && Array.isArray(val)) {
+      if (semanticFromKey && isPlainRecord(val) && semanticFromKey === 'configuration') {
+        matchedExplicitSemanticContainer = true;
+        pushBucket('configuration', val, Object.keys(val).length > 0 ? 1 : 0);
+        continue;
+      }
+
+      if ((GENERIC_WRAPPER_KEYS.has(keyLow) || isContainerFolderName(keyLow)) && Array.isArray(val)) {
         matchedExplicitSemanticContainer = true;
         for (const el of val) {
           if (!isPlainRecord(el)) continue;
@@ -750,6 +871,12 @@ export function resolveParsedModContentFiles(
         continue;
       }
 
+      if ((GENERIC_WRAPPER_KEYS.has(keyLow) || isContainerFolderName(keyLow)) && isPlainRecord(val)) {
+        matchedExplicitSemanticContainer = true;
+        resolveSinglePayload(rawFileCategory, relativePath, val, fileSemanticHint, depth + 1);
+        continue;
+      }
+
       nonCollectionKeys.push(key);
     }
 
@@ -758,10 +885,10 @@ export function resolveParsedModContentFiles(
         for (const [cat, entries] of groupedBySemanticKey.entries()) {
           pushBucket(cat, { [cat]: entries }, entries.length);
         }
-      } else if (fileSemanticHint) {
+      } else if (fileSemanticHint && out.every((b) => b.file.relativePath !== relativePath)) {
         pushBucket(fileSemanticHint, { [fileSemanticHint]: [] }, 0);
       }
-      continue;
+      return;
     }
 
     // Handle package/index metadata manifests inside data/ (e.g., data/index.json listing files)
@@ -771,19 +898,28 @@ export function resolveParsedModContentFiles(
       obj.id === undefined &&
       obj.name === undefined
     ) {
-      // Benign content index file
-      pushBucket('items', { items: [] }, 0);
-      continue;
+      pushBucket('configuration', obj, obj.files.length);
+      return;
     }
 
-    // Single definition object (`{ id: "...", name: "...", ... }`) or map-of-records
+    // Single definition object (`{ id: "...", name: "...", ... }`)
     const inferredSingle = inferSemanticTypeFromRecord(obj, fileSemanticHint);
-    if (inferredSingle && (obj.id !== undefined || obj.spawnId !== undefined || obj.trigger !== undefined || obj.name !== undefined || obj.nameEn !== undefined || obj.ingredients !== undefined || obj.stages !== undefined || obj.entries !== undefined)) {
+    if (
+      inferredSingle &&
+      (obj.id !== undefined ||
+        obj.spawnId !== undefined ||
+        obj.trigger !== undefined ||
+        obj.name !== undefined ||
+        obj.nameEn !== undefined ||
+        obj.ingredients !== undefined ||
+        obj.stages !== undefined ||
+        obj.entries !== undefined)
+    ) {
       pushBucket(inferredSingle, { [inferredSingle]: [obj] }, 1);
-      continue;
+      return;
     }
 
-    // Check if object is a dictionary of `{ someId: { id: ... } }`
+    // Check if object is a dictionary of `{ someId: { id: ... } }` or semantic sub-dictionaries
     const recordValues = nonCollectionKeys
       .map((k) => [k, obj[k]] as const)
       .filter(([, v]) => isPlainRecord(v));
@@ -791,6 +927,11 @@ export function resolveParsedModContentFiles(
       const mapByCat = new Map<ModContentType, Record<string, unknown>[]>();
       for (const [entryKey, recVal] of recordValues) {
         const rec = recVal as Record<string, unknown>;
+        const recKeySem = normalizeSemanticContentType(entryKey);
+        if (recKeySem && Object.values(rec).some((sub) => Array.isArray(sub) || isPlainRecord(sub))) {
+          resolveSinglePayload(rawFileCategory, relativePath, { [entryKey]: rec }, recKeySem, depth + 1);
+          continue;
+        }
         const withId = rec.id !== undefined ? rec : { id: entryKey, ...rec };
         const cat = inferSemanticTypeFromRecord(withId, fileSemanticHint) ?? 'items';
         const list = mapByCat.get(cat) ?? [];
@@ -800,27 +941,83 @@ export function resolveParsedModContentFiles(
       for (const [cat, entries] of mapByCat.entries()) {
         pushBucket(cat, { [cat]: entries }, entries.length);
       }
-      continue;
+      if (mapByCat.size > 0 || out.some((b) => b.file.relativePath === relativePath)) {
+        return;
+      }
     }
 
     if (fileSemanticHint) {
-      // Preserve single object payload for custom handlers (e.g. world_rules global config object)
-      pushBucket(fileSemanticHint, file.data, Object.keys(obj).length > 0 ? 1 : 0);
-      continue;
+      pushBucket(fileSemanticHint, obj, Object.keys(obj).length > 0 ? 1 : 0);
+      return;
+    }
+
+    // Container files with structured settings/metadata fall back to safe `configuration` handler instead of failing with "Unsupported mod category 'data'"
+    if (isContainerFolderName(rawCatLower)) {
+      pushBucket('configuration', obj, Object.keys(obj).length > 0 ? 1 : 0);
+      return;
     }
 
     out.push({
-      file,
-      rawFileCategory: file.category,
+      file: { category: rawCatLower || 'items', relativePath, data: payloadData },
+      rawFileCategory,
       resolvedCategory: null,
       entryCount: 0,
       error: {
         contentType: rawCatLower,
-        dataFile: file.relativePath,
+        dataFile: relativePath,
         errorCode: 'UNKNOWN_MOD_CONTENT_TYPE',
-        message: `Could not determine semantic content type for "${file.relativePath}" (folder category "${file.category}").`,
+        message: `Could not determine semantic content type for "${relativePath}" (folder category "${rawFileCategory}").`,
       },
     });
+  };
+
+  for (const file of rawFiles) {
+    const rawCatLower = file.category.trim().toLowerCase();
+    const pathHint = inferSemanticTypeFromPath(file.relativePath);
+    const directSemantic = normalizeSemanticContentType(rawCatLower);
+    const fileSemanticHint: ModContentType | null = directSemantic ?? pathHint;
+    resolveSinglePayload(file.category, file.relativePath, file.data, fileSemanticHint, 0);
+  }
+
+  return out;
+}
+
+/**
+ * Extracts flattened typed records for cross-referencing (e.g. .woa3d validation)
+ * using the exact same recursive semantic resolver used by the runtime loader.
+ */
+export function extractTypedContentEntriesForValidation(
+  rawFiles: ParsedModContentFile[],
+): Array<{ category: string; relativePath: string; entry: Record<string, unknown> }> {
+  const resolved = resolveParsedModContentFiles(rawFiles);
+  const out: Array<{ category: string; relativePath: string; entry: Record<string, unknown> }> = [];
+
+  for (const bucket of resolved) {
+    if (!bucket.resolvedCategory) continue;
+    const category = bucket.resolvedCategory;
+    const data = bucket.file.data;
+    if (Array.isArray(data)) {
+      for (const item of data) {
+        if (isPlainRecord(item)) {
+          out.push({ category, relativePath: bucket.file.relativePath, entry: item });
+        }
+      }
+    } else if (isPlainRecord(data)) {
+      let pushed = false;
+      for (const val of Object.values(data)) {
+        if (Array.isArray(val)) {
+          for (const item of val) {
+            if (isPlainRecord(item)) {
+              out.push({ category, relativePath: bucket.file.relativePath, entry: item });
+              pushed = true;
+            }
+          }
+        }
+      }
+      if (!pushed) {
+        out.push({ category, relativePath: bucket.file.relativePath, entry: data });
+      }
+    }
   }
 
   return out;

@@ -1597,6 +1597,8 @@ export interface UiStrings {
   modsFilterEmptyHint: string;
   modsCompatibilityLabel: string;
   modsCompatibleBadge: string;
+  modsOlderCompatibleBadge: string;
+  modsOlderCompatibleHint: string;
   modsUnsupportedVersionBadge: string;
   modsModIdLabel: string;
   modsVersionLabel: string;
@@ -1617,6 +1619,17 @@ export interface UiStrings {
   modsNoResolutionTraces: string;
   modsResolutionEntriesCount: (count: number) => string;
   modsStructuredDiagnosticsTitle: string;
+  modsDiagnosticReportTitle: string;
+  modsDiagnosticGameVerLabel: string;
+  modsDiagnosticMinGameVerLabel: string;
+  modsDiagnosticTargetVerLabel: string;
+  modsDiagnosticApiSchemaLabel: string;
+  modsDiagnosticCapabilitiesLabel: string;
+  modsDiagnosticMissingCapsLabel: string;
+  modsDiagnosticSkippedAssetsLabel: string;
+  modsDiagnosticFailedHandlersLabel: string;
+  modsDiagnosticFailedSpawnsLabel: string;
+  modsDiagnosticFailedEventsLabel: string;
   modsDiagnosticContentLabel: string;
   modsDiagnosticTypeLabel: string;
   modsDiagnosticFileLabel: string;
@@ -3034,6 +3047,8 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     modsFilterEmptyHint: 'Switch filters or install/enable a local mod to view entries here.',
     modsCompatibilityLabel: 'Compatibility',
     modsCompatibleBadge: 'Compatible',
+    modsOlderCompatibleBadge: 'Compatible (Older Version)',
+    modsOlderCompatibleHint: 'Compatible mod. This mod was created for an older compatible game version.',
     modsUnsupportedVersionBadge: 'Unsupported Version',
     modsModIdLabel: 'Mod ID',
     modsVersionLabel: 'Version',
@@ -3054,6 +3069,17 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     modsNoResolutionTraces: 'No data files parsed in this mod package.',
     modsResolutionEntriesCount: (count) => `${count} ${count === 1 ? 'entry' : 'entries'}`,
     modsStructuredDiagnosticsTitle: 'Structured Content & Asset Diagnostics',
+    modsDiagnosticReportTitle: 'Compatibility & Capability Report',
+    modsDiagnosticGameVerLabel: 'Game Version',
+    modsDiagnosticMinGameVerLabel: 'Minimum Supported',
+    modsDiagnosticTargetVerLabel: 'Declared Target / Range',
+    modsDiagnosticApiSchemaLabel: 'API / Schema Version',
+    modsDiagnosticCapabilitiesLabel: 'Required Capabilities',
+    modsDiagnosticMissingCapsLabel: 'Missing Capabilities',
+    modsDiagnosticSkippedAssetsLabel: 'Skipped Assets',
+    modsDiagnosticFailedHandlersLabel: 'Failed Handlers',
+    modsDiagnosticFailedSpawnsLabel: 'Failed Spawns',
+    modsDiagnosticFailedEventsLabel: 'Failed Events',
     modsDiagnosticContentLabel: 'Content',
     modsDiagnosticTypeLabel: 'Type',
     modsDiagnosticFileLabel: 'Data File',
@@ -4528,6 +4554,8 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     modsFilterEmptyHint: 'بدّل التصنيف أو قم بتثبيت/تفعيل مود محلي لعرضه هنا.',
     modsCompatibilityLabel: 'التوافق',
     modsCompatibleBadge: 'متوافق',
+    modsOlderCompatibleBadge: 'متوافق (إصدار أقدم)',
+    modsOlderCompatibleHint: 'مود متوافق. تم إنشاء هذا المود لإصدار أقدم متوافق من اللعبة.',
     modsUnsupportedVersionBadge: 'إصدار غير مدعوم',
     modsModIdLabel: 'معرف المود',
     modsVersionLabel: 'الإصدار',
@@ -4548,6 +4576,17 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     modsNoResolutionTraces: 'لم يتم تحليل أي ملفات بيانات في حزمة المود هذه.',
     modsResolutionEntriesCount: (count) => (count === 1 ? 'عنصر واحد' : `${count} عناصر`),
     modsStructuredDiagnosticsTitle: 'التشخيص الهيكلي للمحتوى والأصول',
+    modsDiagnosticReportTitle: 'تقرير التوافق والقدرات',
+    modsDiagnosticGameVerLabel: 'إصدار اللعبة',
+    modsDiagnosticMinGameVerLabel: 'الحد الأدنى المدعوم',
+    modsDiagnosticTargetVerLabel: 'الإصدار أو النطاق المطلوب',
+    modsDiagnosticApiSchemaLabel: 'إصدار الواجهة / المخطط',
+    modsDiagnosticCapabilitiesLabel: 'القدرات المطلوبة',
+    modsDiagnosticMissingCapsLabel: 'قدرات مفقودة',
+    modsDiagnosticSkippedAssetsLabel: 'أصول متجاوزة',
+    modsDiagnosticFailedHandlersLabel: 'معالجات فاشلة',
+    modsDiagnosticFailedSpawnsLabel: 'نقاط ظهور فاشلة',
+    modsDiagnosticFailedEventsLabel: 'أحداث فاشلة',
     modsDiagnosticContentLabel: 'المحتوى',
     modsDiagnosticTypeLabel: 'النوع',
     modsDiagnosticFileLabel: 'ملف البيانات',

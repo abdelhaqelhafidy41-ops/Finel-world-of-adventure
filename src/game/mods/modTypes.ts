@@ -1,10 +1,24 @@
+import {
+  CURRENT_GAME_VERSION,
+  MINIMUM_SUPPORTED_GAME_VERSION,
+  getCurrentGameVersion,
+} from '../../../shared/gameVersion';
+import {
+  MOD_API_VERSION,
+  SUPPORTED_MOD_SCHEMA_VERSIONS,
+  type ModCapabilityEvaluationResult,
+  type ModCompatibilityLevel,
+} from '../../../shared/modCompatibility';
 import type { ModSoundCueMap } from '../inventory/inventoryTypes';
 
-export const CURRENT_GAME_VERSION = '1.1.25';
-export const MINIMUM_SUPPORTED_GAME_VERSION = '1.1.24';
-export const MOD_API_VERSION = 1;
+export {
+  CURRENT_GAME_VERSION,
+  MINIMUM_SUPPORTED_GAME_VERSION,
+  MOD_API_VERSION,
+  SUPPORTED_MOD_SCHEMA_VERSIONS,
+  getCurrentGameVersion,
+};
 export const MOD_CONTENT_SCHEMA_VERSION = 2;
-export const SUPPORTED_MOD_SCHEMA_VERSIONS: readonly number[] = [1, 2];
 export const MOD_PACKAGE_EXTENSION = '.woamod';
 
 export type ModInstallKind = 'development' | 'woamod';
@@ -47,7 +61,10 @@ export const MOD_CONTENT_TYPES = [
   'models',
   'animations',
   'effects',
+  'shaders',
+  'materials',
   'localization',
+  'configuration',
   'spawns',
   'events',
 ] as const;
@@ -63,6 +80,8 @@ export const STANDARD_MOD_FOLDERS = [
   'music',
   'animations',
   'effects',
+  'shaders',
+  'materials',
   'items',
   'weapons',
   'armor',
@@ -85,6 +104,7 @@ export const STANDARD_MOD_FOLDERS = [
   'loot_tables',
   'world_rules',
   'localization',
+  'configuration',
   'spawns',
   'events',
 ] as const;
@@ -112,6 +132,8 @@ export interface ModManifest {
   modCreatorVersion?: string;
   modApiVersion?: number;
   schemaVersion?: number;
+  requiredCapabilities?: string[];
+  features?: string[];
   multiplayerCompatibility?: ModMultiplayerCompatibility;
   modTypes: string[];
   categories: string[];
@@ -193,6 +215,42 @@ export interface ModContentResolutionTrace {
   error?: ModStructuredError;
 }
 
+export interface ModDiagnosticReport {
+  gameVersion: string;
+  minSupportedGameVersion: string;
+  modId: string;
+  modVersion: string;
+  declaredRange: string;
+  minGameVersion?: string;
+  maxGameVersion?: string;
+  modApiVersion: number;
+  schemaVersion: number;
+  compatibilityLevel: ModCompatibilityLevel;
+  compatibilityMessage: string;
+  declaredCapabilities: string[];
+  inferredCapabilities: string[];
+  missingCapabilities: string[];
+  skippedAssets: Array<{
+    relativePath: string;
+    reason: string;
+    detail?: string;
+  }>;
+  failedHandlers: Array<{
+    category: string;
+    code: string;
+    message: string;
+  }>;
+  failedSpawns: Array<{
+    spawnId?: string;
+    contentId?: string;
+    message: string;
+  }>;
+  failedEvents: Array<{
+    eventId?: string;
+    message: string;
+  }>;
+}
+
 export interface ModRecord {
   /** Deterministic key for UI rendering (unique even across duplicate modIds) */
   entryKey: string;
@@ -208,6 +266,10 @@ export interface ModRecord {
   manifest: ModManifest;
   hasValidManifest: boolean;
   gameCompatible: boolean;
+  compatibilityLevel?: ModCompatibilityLevel;
+  compatibilityMessage?: string;
+  capabilityCheck?: ModCapabilityEvaluationResult;
+  diagnosticReport?: ModDiagnosticReport;
   presentFolders: string[];
   missingStandardFolders: StandardModFolder[];
   contentFileCount: number;
@@ -301,6 +363,8 @@ export interface WorldModMetadataEntry {
   enabled?: boolean;
   supportedGameVersion?: string;
   compatibilityVersion?: string;
+  minGameVersion?: string;
+  maxGameVersion?: string;
   dependencies?: ModDependency[];
   compatible?: boolean;
   modApiVersion?: number;
@@ -381,6 +445,7 @@ export interface ModsSnapshot {
   writable: boolean;
   platform: 'electron' | 'android' | 'web';
   gameVersion: string;
+  minSupportedGameVersion?: string;
   modApiVersion: number;
   schemaVersion: number;
   mods: ModRecord[];

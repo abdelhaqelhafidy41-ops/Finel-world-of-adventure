@@ -1,5 +1,5 @@
 import { parseNamespacedId } from './ModNamespaceRegistry';
-import { satisfiesSemverRange } from './modSemver';
+import { isModCompatible, satisfiesSemverRange } from './modSemver';
 import type { SaveGameData } from '../save/saveTypes';
 import {
   CURRENT_GAME_VERSION,
@@ -115,6 +115,8 @@ export function captureWorldModMetadata(
       loadOrder: idx,
       enabled: true,
       supportedGameVersion: mod.manifest.supportedGameVersion,
+      ...(mod.manifest.minGameVersion ? { minGameVersion: mod.manifest.minGameVersion } : {}),
+      ...(mod.manifest.maxGameVersion ? { maxGameVersion: mod.manifest.maxGameVersion } : {}),
       ...(mod.manifest.compatibilityVersion
         ? { compatibilityVersion: mod.manifest.compatibilityVersion }
         : {}),
@@ -185,6 +187,12 @@ export function captureWorldModMetadata(
       enabled: entry.enabled,
       supportedGameVersion:
         installed?.manifest.supportedGameVersion ?? preserved?.supportedGameVersion,
+      ...((installed?.manifest.minGameVersion ?? preserved?.minGameVersion)
+        ? { minGameVersion: installed?.manifest.minGameVersion ?? preserved?.minGameVersion }
+        : {}),
+      ...((installed?.manifest.maxGameVersion ?? preserved?.maxGameVersion)
+        ? { maxGameVersion: installed?.manifest.maxGameVersion ?? preserved?.maxGameVersion }
+        : {}),
       ...(compatibilityVersion ? { compatibilityVersion } : {}),
       ...(deps && deps.length > 0 ? { dependencies: deps } : {}),
       compatible: installed
@@ -269,7 +277,7 @@ export function evaluateSaveModCompatibility(
 
   if (
     typeof saveModMeta.schemaVersion === 'number' &&
-    !SUPPORTED_MOD_SCHEMA_VERSIONS.includes(saveModMeta.schemaVersion)
+    !(SUPPORTED_MOD_SCHEMA_VERSIONS as readonly number[]).includes(saveModMeta.schemaVersion)
   ) {
     issues.push({
       modId: '__mod_schema__',
@@ -624,7 +632,7 @@ export function evaluateMultiplayerModCompatibility(
     }
     if (
       typeof remoteMeta.schemaVersion === 'number' &&
-      !SUPPORTED_MOD_SCHEMA_VERSIONS.includes(remoteMeta.schemaVersion)
+      !(SUPPORTED_MOD_SCHEMA_VERSIONS as readonly number[]).includes(remoteMeta.schemaVersion)
     ) {
       issues.push({
         modId: '__mod_schema__',
@@ -694,18 +702,20 @@ export function evaluateMultiplayerModCompatibility(
 
     if (
       compat === 'required' &&
-      active.manifest.supportedGameVersion &&
-      !satisfiesSemverRange(effectiveGameVersion, active.manifest.supportedGameVersion)
+      (active.manifest.supportedGameVersion || active.manifest.minGameVersion || active.manifest.maxGameVersion)
     ) {
-      issues.push({
-        modId: remoteMod.modId,
-        modName: remoteMod.name,
-        code: 'unsupported_mod',
-        severity,
-        expectedVersion: effectiveGameVersion,
-        actualVersion: active.manifest.supportedGameVersion,
-        message: `Mod "${remoteMod.name}" does not support game version ${effectiveGameVersion} (supports ${active.manifest.supportedGameVersion}).`,
-      });
+      const gameCompat = isModCompatible(active.manifest, effectiveGameVersion);
+      if (!gameCompat.compatible) {
+        issues.push({
+          modId: remoteMod.modId,
+          modName: remoteMod.name,
+          code: 'unsupported_mod',
+          severity,
+          expectedVersion: effectiveGameVersion,
+          actualVersion: active.manifest.supportedGameVersion || active.manifest.maxGameVersion || active.manifest.minGameVersion,
+          message: gameCompat.diagnosticMessage,
+        });
+      }
     }
 
     if (

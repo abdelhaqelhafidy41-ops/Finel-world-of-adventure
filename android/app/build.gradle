@@ -74,11 +74,22 @@ android {
     }
 
     defaultConfig {
+        def pkgJsonFile = file("../../package.json")
+        def pkgJsonVersion = null
+        if (pkgJsonFile.exists()) {
+            try {
+                def parsedPkg = new groovy.json.JsonSlurper().parse(pkgJsonFile)
+                if (parsedPkg?.version instanceof String && !parsedPkg.version.trim().isEmpty()) {
+                    pkgJsonVersion = parsedPkg.version.trim()
+                }
+            } catch (Exception ignored) {
+            }
+        }
         applicationId "com.worldofadventure.game"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode (System.getenv("ANDROID_VERSION_CODE")?.isInteger() ? System.getenv("ANDROID_VERSION_CODE").toInteger() : 1)
-        versionName (System.getenv("ANDROID_VERSION_NAME") ?: "1.0")
+        versionName (System.getenv("ANDROID_VERSION_NAME") ?: pkgJsonVersion ?: "1.1.26")
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

@@ -49,13 +49,14 @@ public class LanMultiplayerServer {
     private static final int CURRENT_MOD_API_VERSION = 1;
     private static final int CURRENT_MOD_SCHEMA_VERSION = 2;
     private static final Set<Integer> SUPPORTED_MOD_SCHEMA_VERSIONS = new HashSet<>(java.util.Arrays.asList(1, 2));
-    private static final String CURRENT_GAME_VERSION = "1.1.25";
+    private static final String DEFAULT_GAME_VERSION = "1.1.26";
+    private static final String MINIMUM_SUPPORTED_GAME_VERSION = "1.1.24";
     private static final int MAX_MOD_METADATA_BYTES = 16384;
     private static final int MAX_MODS_PER_METADATA = 64;
     private static final int MAX_DEPS_PER_MOD = 32;
     private static final int MAX_HTTP_BODY_BYTES = 65536;
     private static final Pattern SAFE_MOD_ID_PATTERN = Pattern.compile("^[a-z0-9][a-z0-9._-]{1,63}$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern SEMVER_EXACT_PATTERN = Pattern.compile("^(\\d+)\\.(\\d+)\\.(\\d+)(?:-([0-9A-Za-z.-]+))?$");
+    private static final Pattern SEMVER_EXACT_PATTERN = Pattern.compile("^v?(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-([0-9A-Za-z.-]+))?(?:\\+[0-9A-Za-z.-]+)?$");
     private static final Pattern SEMVER_RANGE_TOKEN_PATTERN = Pattern.compile("^(?:\\*|[xX]|(?:>=|<=|>|<|=|\\^|~)?\\d+(?:\\.(?:\\d+|[xX*]))?(?:\\.(?:\\d+|[xX*]))?(?:-[0-9A-Za-z.-]+)?)$");
     private static final Pattern UNSAFE_MOD_VALUE_PATTERN = Pattern.compile("(\\.\\.|[/\\\\]|\\.(js|mjs|cjs|ts|tsx|jsx|wasm|exe|apk|dll|so|sh|bat|ps1|py|jar)\\b)", Pattern.CASE_INSENSITIVE);
     private static final Set<String> VALID_MOD_COMPAT_MODES = new HashSet<>(java.util.Arrays.asList("required", "optional", "client_only"));
@@ -700,6 +701,71 @@ public class LanMultiplayerServer {
         return true;
     }
 
+    private String getCurrentGameVersion() {
+        try {
+            if (appContext != null && appContext.getPackageManager() != null) {
+                String v = appContext.getPackageManager().getPackageInfo(appContext.getPackageName(), 0).versionName;
+                if (v != null && parseSemverTuple(v.trim()) != null) {
+                    return v.trim();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return DEFAULT_GAME_VERSION;
+    }
+
+    private String checkModGameVersionCompatibility(JSONObject modEntry, String gameVer) {
+        if (modEntry == null) return null;
+        int[] cur = parseSemverTuple(gameVer);
+        int[] floor = parseSemverTuple(MINIMUM_SUPPORTED_GAME_VERSION);
+        if (cur == null || floor == null) {
+            return "Invalid game version \"" + gameVer + "\".";
+        }
+        String minGame = modEntry.optString("minGameVersion", "").trim();
+        String maxGame = modEntry.optString("maxGameVersion", "").trim();
+        String supported = modEntry.optString("supportedGameVersion", "").trim();
+
+        if (!minGame.isEmpty()) {
+            int[] minT = parseSemverTuple(minGame);
+            if (minT == null) return "Invalid minGameVersion \"" + minGame + "\".";
+            if (compareSemverTuples(cur, minT) < 0) {
+                return "Mod requires World of Adventure " + minGame + " or newer, but this game is " + gameVer + ".";
+            }
+        }
+        if (!maxGame.isEmpty()) {
+            int[] maxT = parseSemverTuple(maxGame);
+            if (maxT == null) return "Invalid maxGameVersion \"" + maxGame + "\".";
+            if (compareSemverTuples(maxT, floor) < 0) {
+                return "Mod supports up to World of Adventure " + maxGame + ", below minimum supported version " + MINIMUM_SUPPORTED_GAME_VERSION + ".";
+            }
+            if (compareSemverTuples(cur, maxT) > 0) {
+                return "Mod maxGameVersion " + maxGame + " is older than current game version " + gameVer + ".";
+            }
+        }
+        if (!supported.isEmpty()) {
+            if (SEMVER_EXACT_PATTERN.matcher(supported).matches()) {
+                int[] targetT = parseSemverTuple(supported);
+                if (targetT == null) return "Invalid supportedGameVersion \"" + supported + "\".";
+                if (compareSemverTuples(targetT, cur) > 0) {
+                    return "Mod requires World of Adventure " + supported + " or newer, but this game is " + gameVer + ".";
+                }
+                if (compareSemverTuples(targetT, floor) < 0) {
+                    return "Mod targets World of Adventure " + supported + ", below minimum supported version " + MINIMUM_SUPPORTED_GAME_VERSION + " (game is " + gameVer + ").";
+                }
+                return null;
+            }
+            if (!doesVersionSatisfyRange(gameVer, supported)) {
+                return "Mod requires game version \"" + supported + "\", current game version is " + gameVer + ".";
+            }
+        } else if (!minGame.isEmpty()) {
+            int[] minT = parseSemverTuple(minGame);
+            if (minT != null && compareSemverTuples(minT, floor) < 0) {
+                return "Mod requires minimum game version " + minGame + ", below minimum supported version " + MINIMUM_SUPPORTED_GAME_VERSION + ".";
+            }
+        }
+        return null;
+    }
+
     private ModValidationResult validateUntrustedModMetadata(Object rawObj) {
         if (rawObj == null || rawObj == JSONObject.NULL) {
             return ModValidationResult.success(null);
@@ -743,7 +809,7 @@ public class LanMultiplayerServer {
                 }
             }
 
-            String savedAtGameVersion = CURRENT_GAME_VERSION;
+            String savedAtGameVersion = getCurrentGameVersion();
             if (raw.has("savedAtGameVersion") && !raw.isNull("savedAtGameVersion")) {
                 Object gvObj = raw.opt("savedAtGameVersion");
                 if (!(gvObj instanceof String)) {
@@ -836,6 +902,26 @@ public class LanMultiplayerServer {
                                 return ModValidationResult.fail(400, "INVALID_MOD_METADATA", "Invalid supportedGameVersion for " + modId + ".");
                             }
                             clean.put("supportedGameVersion", sgv);
+                        }
+                    }
+
+                    if (entry.has("minGameVersion") && !entry.isNull("minGameVersion")) {
+                        String minGv = entry.optString("minGameVersion", "").trim();
+                        if (!minGv.isEmpty()) {
+                            if (minGv.length() > 32 || UNSAFE_MOD_VALUE_PATTERN.matcher(minGv).find() || parseSemverTuple(minGv) == null) {
+                                return ModValidationResult.fail(400, "INVALID_MOD_METADATA", "Invalid minGameVersion for " + modId + ".");
+                            }
+                            clean.put("minGameVersion", minGv);
+                        }
+                    }
+
+                    if (entry.has("maxGameVersion") && !entry.isNull("maxGameVersion")) {
+                        String maxGv = entry.optString("maxGameVersion", "").trim();
+                        if (!maxGv.isEmpty()) {
+                            if (maxGv.length() > 32 || UNSAFE_MOD_VALUE_PATTERN.matcher(maxGv).find() || parseSemverTuple(maxGv) == null) {
+                                return ModValidationResult.fail(400, "INVALID_MOD_METADATA", "Invalid maxGameVersion for " + modId + ".");
+                            }
+                            clean.put("maxGameVersion", maxGv);
                         }
                     }
 
@@ -1023,15 +1109,17 @@ public class LanMultiplayerServer {
             String expectedRange = hostCompatRange.isEmpty() ? hostVer : hostCompatRange;
             hostRequiredIds.add(modId);
 
+            String effectiveGameVersion = hostMeta != null ? hostMeta.optString("savedAtGameVersion", getCurrentGameVersion()) : getCurrentGameVersion();
             String hostSupportedGame = hm.optString("supportedGameVersion", "").trim();
-            if (!hostSupportedGame.isEmpty() && !doesVersionSatisfyRange(CURRENT_GAME_VERSION, hostSupportedGame)) {
+            String hostGameCompatErr = checkModGameVersionCompatibility(hm, effectiveGameVersion);
+            if (hostGameCompatErr != null) {
                 JSONObject issue = new JSONObject();
                 issue.put("modId", modId);
                 issue.put("modName", modName);
                 issue.put("code", "unsupported_mod");
-                issue.put("expectedVersion", hostSupportedGame);
-                issue.put("actualVersion", CURRENT_GAME_VERSION);
-                issue.put("message", "Mod \"" + modName + "\" (" + modId + ") does not support game version " + CURRENT_GAME_VERSION + ".");
+                issue.put("expectedVersion", !hostSupportedGame.isEmpty() ? hostSupportedGame : effectiveGameVersion);
+                issue.put("actualVersion", effectiveGameVersion);
+                issue.put("message", hostGameCompatErr);
                 issues.put(issue);
             }
 
@@ -1060,14 +1148,15 @@ public class LanMultiplayerServer {
                 issues.put(issue);
             }
             String clientSupportedGame = cm.optString("supportedGameVersion", "").trim();
-            if (!clientSupportedGame.isEmpty() && !doesVersionSatisfyRange(CURRENT_GAME_VERSION, clientSupportedGame)) {
+            String clientGameCompatErr = checkModGameVersionCompatibility(cm, effectiveGameVersion);
+            if (clientGameCompatErr != null) {
                 JSONObject issue = new JSONObject();
                 issue.put("modId", modId);
                 issue.put("modName", modName);
                 issue.put("code", "unsupported_mod");
-                issue.put("expectedVersion", clientSupportedGame);
-                issue.put("actualVersion", CURRENT_GAME_VERSION);
-                issue.put("message", "Installed mod \"" + modName + "\" does not support game version " + CURRENT_GAME_VERSION + ".");
+                issue.put("expectedVersion", !clientSupportedGame.isEmpty() ? clientSupportedGame : effectiveGameVersion);
+                issue.put("actualVersion", effectiveGameVersion);
+                issue.put("message", clientGameCompatErr);
                 issues.put(issue);
             }
             int hApi = hm.optInt("modApiVersion", CURRENT_MOD_API_VERSION);

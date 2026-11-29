@@ -14,7 +14,7 @@ import {
   type ModRecord,
 } from './modTypes';
 import {
-  compareSemver,
+  isModCompatible,
   isValidSemverRangeSyntax,
   parseSemver,
   satisfiesSemverRange,
@@ -25,7 +25,10 @@ import {
   normalizeModRelativeAssetPathForLookup,
   parseAndValidateWoa3dText,
 } from './woa3dMetadata';
-import { resolveContentEntrySemanticCategory } from './ModContentTypeResolver';
+import {
+  extractTypedContentEntriesForValidation,
+  resolveContentEntrySemanticCategory,
+} from './ModContentTypeResolver';
 
 export const MAX_WOAMOD_ARCHIVE_BYTES = 150 * 1024 * 1024;
 export const MAX_WOAMOD_UNCOMPRESSED_TOTAL_BYTES = 300 * 1024 * 1024;
@@ -111,7 +114,10 @@ const MOD_CONTENT_FOLDERS = new Set<string>([
   'textures',
   'animations',
   'effects',
+  'shaders',
+  'materials',
   'localization',
+  'configuration',
   'spawns',
   'events',
 ]);
@@ -541,6 +547,9 @@ function normalizeManifestFromObject(
         ? parsed.creatorVersion.trim()
         : undefined;
 
+  const requiredCapabilities = normalizeStrings(parsed.requiredCapabilities);
+  const features = normalizeStrings(parsed.features);
+
   return {
     manifest: {
       modId,
@@ -554,6 +563,8 @@ function normalizeManifestFromObject(
       ...(modCreatorVersion ? { modCreatorVersion } : {}),
       modApiVersion,
       schemaVersion,
+      ...(requiredCapabilities.length > 0 ? { requiredCapabilities } : {}),
+      ...(features.length > 0 ? { features } : {}),
       ...(multiplayerCompatibility ? { multiplayerCompatibility } : {}),
       modTypes: modTypes.length > 0 ? modTypes : categories,
       categories: categories.length > 0 ? categories : modTypes,
@@ -802,55 +813,38 @@ export async function validateWoamodArchiveBytes(
     };
   }
 
-  // Validate supported game version, schemaVersion, and modApiVersion
-  if (!satisfiesSemverRange(gameVersion, manifest.supportedGameVersion)) {
-    return {
-      ok: false,
-      errorCode: 'UNSUPPORTED_GAME_VERSION',
-      message: `Requires game version ${manifest.supportedGameVersion} (current version is ${gameVersion}).`,
-      detail: `modId=${manifest.modId}`,
-      manifest,
-    };
-  }
+  const compatResult = isModCompatible(
+    {
+      modId: manifest.modId,
+      name: manifest.name,
+      supportedGameVersion: manifest.supportedGameVersion,
+      minGameVersion: manifest.minGameVersion,
+      maxGameVersion: manifest.maxGameVersion,
+      modApiVersion: manifest.modApiVersion,
+      schemaVersion: manifest.schemaVersion,
+      requiredCapabilities: manifest.requiredCapabilities,
+      features: manifest.features,
+    },
+    gameVersion,
+    {
+      minSupportedGameVersion: MINIMUM_SUPPORTED_GAME_VERSION,
+      currentModApiVersion: MOD_API_VERSION,
+      supportedSchemaVersions: SUPPORTED_MOD_SCHEMA_VERSIONS,
+    },
+  );
 
-  const curSemver = parseSemver(gameVersion);
-  const floorSemver = parseSemver(MINIMUM_SUPPORTED_GAME_VERSION);
-  const minSemver = manifest.minGameVersion ? parseSemver(manifest.minGameVersion) : null;
-  const maxSemver = manifest.maxGameVersion ? parseSemver(manifest.maxGameVersion) : null;
-  if (
-    (manifest.minGameVersion && !minSemver) ||
-    (manifest.maxGameVersion && !maxSemver) ||
-    (curSemver && minSemver && compareSemver(curSemver, minSemver) < 0) ||
-    (curSemver && maxSemver && compareSemver(curSemver, maxSemver) > 0) ||
-    (floorSemver && maxSemver && compareSemver(maxSemver, floorSemver) < 0)
-  ) {
+  if (!compatResult.compatible) {
+    const errorCode =
+      compatResult.reasonCode === 'UNSUPPORTED_MOD_SCHEMA_VERSION'
+        ? 'UNSUPPORTED_MOD_SCHEMA_VERSION'
+        : compatResult.reasonCode === 'MISSING_RUNTIME_CAPABILITY'
+          ? 'MISSING_RUNTIME_CAPABILITY'
+          : 'UNSUPPORTED_GAME_VERSION';
     return {
       ok: false,
-      errorCode: 'UNSUPPORTED_GAME_VERSION',
-      message: `Game version ${gameVersion} (min supported ${MINIMUM_SUPPORTED_GAME_VERSION}) is outside package bounds (${manifest.minGameVersion ?? '*'} .. ${manifest.maxGameVersion ?? '*'}).`,
-      detail: `modId=${manifest.modId}`,
-      manifest,
-    };
-  }
-
-  const reqApi = manifest.modApiVersion ?? MOD_API_VERSION;
-  if (reqApi < 1 || reqApi > MOD_API_VERSION) {
-    return {
-      ok: false,
-      errorCode: 'UNSUPPORTED_GAME_VERSION',
-      message: `Requires Mod API v${reqApi} (current Mod API is v${MOD_API_VERSION}).`,
-      detail: `modId=${manifest.modId}`,
-      manifest,
-    };
-  }
-
-  const reqSchema = manifest.schemaVersion ?? MOD_CONTENT_SCHEMA_VERSION;
-  if (!Number.isInteger(reqSchema) || !SUPPORTED_MOD_SCHEMA_VERSIONS.includes(reqSchema)) {
-    return {
-      ok: false,
-      errorCode: 'UNSUPPORTED_MOD_SCHEMA_VERSION',
-      message: `Mod content schemaVersion v${String(reqSchema)} is not supported (supported: v${SUPPORTED_MOD_SCHEMA_VERSIONS.join(', v')}).`,
-      detail: `modId=${manifest.modId}`,
+      errorCode,
+      message: compatResult.playerMessage,
+      detail: `${compatResult.diagnosticMessage} (modId=${manifest.modId})`,
       manifest,
     };
   }
@@ -977,23 +971,6 @@ export async function validateWoamodArchiveBytes(
   }
 
   // Validate all content JSON files inside the package so corrupt JSON never installs
-  const collectContentObjects = (data: unknown): Array<Record<string, unknown>> => {
-    if (Array.isArray(data)) {
-      return data.filter(isPlainRecord);
-    }
-    if (!isPlainRecord(data)) return [];
-    const list: Array<Record<string, unknown>> = [];
-    for (const val of Object.values(data)) {
-      if (Array.isArray(val)) {
-        for (const item of val) {
-          if (isPlainRecord(item)) list.push(item);
-        }
-      }
-    }
-    if (list.length === 0) list.push(data);
-    return list;
-  };
-
   for (let i = 0; i < contentJsonEntries.length; i++) {
     const item = contentJsonEntries[i];
     if (contentJsonEntries.length > 0) {
@@ -1020,7 +997,10 @@ export async function validateWoamodArchiveBytes(
     }
 
     if (woa3dByLookupPath.size > 0) {
-      for (const contentObj of collectContentObjects(parsedContent)) {
+      const typedEntries = extractTypedContentEntriesForValidation([
+        { category: item.category, relativePath: item.rel, data: parsedContent },
+      ]);
+      for (const { category: resolvedCat, relativePath, entry: contentObj } of typedEntries) {
         const modelRef = extractModelReferenceFromContent(contentObj);
         if (!modelRef) continue;
         const lookupKey = normalizeModRelativeAssetPathForLookup(modelRef, manifest.modId);
@@ -1028,8 +1008,8 @@ export async function validateWoamodArchiveBytes(
         const woaInfo = woa3dByLookupPath.get(lookupKey);
         if (!woaInfo) continue;
         const entrySemanticCat = resolveContentEntrySemanticCategory(
-          item.category,
-          item.rel,
+          resolvedCat,
+          relativePath,
           contentObj,
         );
         if (

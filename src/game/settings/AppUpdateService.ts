@@ -1,3 +1,4 @@
+import { CURRENT_GAME_VERSION } from '../../../shared/gameVersion';
 import {
   resolveMultiplayerServerUrl,
   resolvePublicAppUrl,
@@ -51,7 +52,7 @@ export function getInstalledAppVersion(): string {
             ?.VITE_APP_VERSION ?? '',
         ).trim()
       : '';
-  return raw || '1.0.0';
+  return raw || CURRENT_GAME_VERSION;
 }
 
 /**
@@ -351,7 +352,7 @@ export async function checkForAppUpdate(options?: {
 
   const installedVersion = normalizeSemver(
     options?.installedVersion ?? getInstalledAppVersion(),
-  ) ?? '1.0.0';
+  ) ?? CURRENT_GAME_VERSION;
   const suppressedVersion =
     options?.suppressedVersion !== undefined
       ? options.suppressedVersion

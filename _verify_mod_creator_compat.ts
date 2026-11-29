@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   CURRENT_GAME_VERSION,
+  MINIMUM_SUPPORTED_GAME_VERSION,
   MOD_API_VERSION,
   MOD_CONTENT_SCHEMA_VERSION,
   SUPPORTED_MOD_SCHEMA_VERSIONS,
@@ -11,6 +12,7 @@ import {
 } from './src/game/mods/modTypes';
 import {
   compareSemver,
+  isModCompatible,
   parseSemver,
   satisfiesSemverRange,
 } from './src/game/mods/modSemver';
@@ -226,22 +228,23 @@ function defaultStateConfig(): ModStateConfig {
 }
 
 async function run(): Promise<void> {
-  // 1. Authoritative version constants & package.json separation
+  // 1. Authoritative version constants synced with package.json
   const pkgJson = JSON.parse(
     fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf-8'),
   ) as { version: string };
-  assert.equal(pkgJson.version, '1.0.0', 'package.json app version remains 1.0.0');
-  assert.equal(CURRENT_GAME_VERSION, '1.1.25', 'CURRENT_GAME_VERSION must be 1.1.25');
+  assert.equal(CURRENT_GAME_VERSION, pkgJson.version, 'CURRENT_GAME_VERSION must equal package.json version');
+  assert.equal(MINIMUM_SUPPORTED_GAME_VERSION, '1.1.24', 'MINIMUM_SUPPORTED_GAME_VERSION must be 1.1.24');
   assert.equal(MOD_CONTENT_SCHEMA_VERSION, 2, 'MOD_CONTENT_SCHEMA_VERSION must be 2');
   assert.deepEqual([...SUPPORTED_MOD_SCHEMA_VERSIONS], [1, 2], 'Supported schema versions must be [1, 2]');
 
-  const v1125 = parseSemver('1.1.25');
-  const v1124 = parseSemver('1.1.24');
-  assert(v1125 && v1124);
-  assert(compareSemver(v1125, v1124) > 0, '1.1.25 > 1.1.24');
-  assert.equal(satisfiesSemverRange('1.1.25', '>=1.1.24'), true);
-  assert.equal(satisfiesSemverRange('1.1.25', '1.1.25'), true);
+  assert(parseSemver(CURRENT_GAME_VERSION));
+  assert(compareSemver(CURRENT_GAME_VERSION, MINIMUM_SUPPORTED_GAME_VERSION) >= 0, 'CURRENT_GAME_VERSION >= min floor');
+  assert.equal(compareSemver('1.1.25', '1.1.24') > 0, true, '1.1.25 > 1.1.24');
+  assert.equal(compareSemver('1.1.9', '1.1.10') < 0, true, '1.1.9 < 1.1.10 numerically');
+  assert.equal(satisfiesSemverRange(CURRENT_GAME_VERSION, '>=1.1.24'), true);
+  assert.equal(satisfiesSemverRange(CURRENT_GAME_VERSION, CURRENT_GAME_VERSION), true);
   assert.equal(satisfiesSemverRange('1.1.25', '1.1.24'), false);
+  assert.equal(isModCompatible({ supportedGameVersion: '1.1.24' }, CURRENT_GAME_VERSION).compatible, true);
 
   // 2. Skyreach Relics Mod Creator v2 package + .woa3d models (Weapon & Decoration)
   const skyreachArchive = buildZipArchive({
@@ -525,7 +528,7 @@ async function run(): Promise<void> {
   assert.equal(mpReport.compatible, true, `MP check failed: ${JSON.stringify(mpReport)}`);
 
   // 6. Failure & diagnostic verification
-  // 6a. Future game version shows current version 1.1.25 (never 1.0.0)
+  // 6a. Future game version shows current authoritative game version (never 1.0.0)
   const futureGameArchive = buildZipArchive({
     'mod.json': JSON.stringify({
       modId: 'future.mod',
@@ -543,8 +546,8 @@ async function run(): Promise<void> {
   assert.equal(futureVal.ok, false);
   assert.equal(futureVal.errorCode, 'UNSUPPORTED_GAME_VERSION');
   assert(
-    futureVal.message?.includes('current version is 1.1.25'),
-    `Expected "current version is 1.1.25", got "${futureVal.message}"`,
+    futureVal.message?.includes(`Your game version is ${CURRENT_GAME_VERSION}.`),
+    `Expected "Your game version is ${CURRENT_GAME_VERSION}.", got "${futureVal.message}"`,
   );
   assert(!futureVal.message?.includes('1.0.0'));
 

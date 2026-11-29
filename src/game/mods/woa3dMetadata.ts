@@ -25,12 +25,19 @@ const MOD_CATEGORY_ALIAS_MAP: Record<string, CanonicalWoa3dCategory> = {
   weapon: 'weapons',
   weapons: 'weapons',
   sword: 'weapons',
+  blade: 'weapons',
+  blades: 'weapons',
+  greatsword: 'weapons',
+  katana: 'weapons',
   axe: 'weapons',
   bow: 'weapons',
   spear: 'weapons',
   crossbow: 'weapons',
   knife: 'weapons',
+  dagger: 'weapons',
   staff: 'weapons',
+  wand: 'weapons',
+  mace: 'weapons',
   decoration: 'decorations',
   decorations: 'decorations',
   decor: 'decorations',
@@ -40,12 +47,16 @@ const MOD_CATEGORY_ALIAS_MAP: Record<string, CanonicalWoa3dCategory> = {
   ornament: 'decorations',
   building: 'buildings',
   buildings: 'buildings',
+  house: 'buildings',
+  houses: 'buildings',
   structure: 'structures',
   structures: 'structures',
   ruin: 'structures',
   ruins: 'structures',
   monument: 'structures',
   shrine: 'structures',
+  tower: 'structures',
+  towers: 'structures',
   block: 'blocks',
   blocks: 'blocks',
   tile: 'blocks',
@@ -73,6 +84,8 @@ const MOD_CATEGORY_ALIAS_MAP: Record<string, CanonicalWoa3dCategory> = {
   materials: 'resources',
   character: 'characters',
   characters: 'characters',
+  entity: 'characters',
+  entities: 'characters',
   animal: 'animals',
   animals: 'animals',
   creature: 'animals',
@@ -83,9 +96,16 @@ const MOD_CATEGORY_ALIAS_MAP: Record<string, CanonicalWoa3dCategory> = {
   enemy: 'monsters',
   enemies: 'monsters',
   boss: 'monsters',
+  mob: 'monsters',
+  mobs: 'monsters',
   npc: 'npcs',
   npcs: 'npcs',
   villager: 'npcs',
+  villagers: 'npcs',
+  merchant: 'npcs',
+  merchants: 'npcs',
+  trader: 'npcs',
+  traders: 'npcs',
   '3d-model': 'models',
   model: 'models',
   models: 'models',
@@ -231,7 +251,18 @@ export function isWoa3dCompatibleWithContent(
   if (modelCat === 'models') return true;
   if (modelCat === contentCat) return true;
 
-  if (contentCat === 'creatures' && modelCat === 'animals') return true;
+  if (
+    (contentCat === 'creatures' && modelCat === 'animals') ||
+    (contentCat === 'animals' && modelCat === 'creatures')
+  ) {
+    return true;
+  }
+  if (
+    (contentCat === 'npcs' && modelCat === 'characters') ||
+    (contentCat === 'characters' && modelCat === 'npcs')
+  ) {
+    return true;
+  }
   if (
     (contentCat === 'buildings' && modelCat === 'structures') ||
     (contentCat === 'structures' && modelCat === 'buildings')

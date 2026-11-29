@@ -7,7 +7,10 @@ import type {
 import { resolveParsedModContentFiles } from './ModContentTypeResolver';
 
 const CATEGORY_LOAD_PRIORITY: ReadonlyArray<string> = [
+  'configuration',
   'textures',
+  'materials',
+  'shaders',
   'sounds',
   'music',
   'animations',

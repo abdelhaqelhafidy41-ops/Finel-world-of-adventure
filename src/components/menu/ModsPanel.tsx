@@ -23,6 +23,7 @@ import {
 import { UI_TEXT, type Language } from '../../game/i18n/translations';
 import {
   getModManager,
+  MINIMUM_SUPPORTED_GAME_VERSION,
   STANDARD_MOD_FOLDERS,
   type ModInstallStage,
   type ModRecord,
@@ -320,10 +321,11 @@ export const ModsPanel: React.FC<ModsPanelProps> = ({
       msgs.push(t.modsClearSummaryInvalidMod);
     } else if (mod.status === 'incompatible') {
       msgs.push(
-        t.modsClearSummaryUnsupportedVersion(
-          mod.manifest.supportedGameVersion,
-          snap.gameVersion,
-        ),
+        mod.compatibilityMessage ||
+          t.modsClearSummaryUnsupportedVersion(
+            mod.manifest.supportedGameVersion,
+            snap.gameVersion,
+          ),
       );
     } else if (
       mod.status === 'missing_dependency' ||
@@ -389,12 +391,14 @@ export const ModsPanel: React.FC<ModsPanelProps> = ({
               {t.modsSubtitle}
             </p>
           </div>
-          <span
-            dir="ltr"
-            className="text-[11px] font-mono-num px-2.5 py-1 rounded-lg bg-[#12221a] border border-white/10 text-[#d3e2d3] self-start shrink-0"
-          >
-            v{snap.gameVersion}
-          </span>
+          <div dir="ltr" className="flex flex-wrap items-center gap-1.5 self-start shrink-0">
+            <span className="text-[11px] font-mono-num px-2.5 py-1 rounded-lg bg-[#12221a] border border-white/10 text-[#d3e2d3]">
+              v{snap.gameVersion}
+            </span>
+            <span className="text-[11px] font-mono-num px-2 py-1 rounded-lg bg-[#0d1913] border border-white/10 text-[#9ab49e]">
+              min v{snap.minSupportedGameVersion || MINIMUM_SUPPORTED_GAME_VERSION}
+            </span>
+          </div>
         </div>
 
         {/* Directory path + Open Mods Folder */}
@@ -747,20 +751,26 @@ export const ModsPanel: React.FC<ModsPanelProps> = ({
                       </span>
                       <span
                         className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border ${
-                          mod.gameCompatible
-                            ? 'bg-[#14281f] border-[#2f5b43] text-[#9de3af]'
-                            : 'bg-[#3b2e16] border-[#d69e36]/50 text-[#f3ca6e]'
+                          !mod.gameCompatible
+                            ? 'bg-[#3b2e16] border-[#d69e36]/50 text-[#f3ca6e]'
+                            : mod.compatibilityLevel === 'older_compatible'
+                              ? 'bg-[#13292b] border-[#38888d]/45 text-[#93e1e8]'
+                              : 'bg-[#14281f] border-[#2f5b43] text-[#9de3af]'
                         }`}
                       >
-                        {mod.gameCompatible ? (
-                          <ShieldCheck className="w-3 h-3" />
-                        ) : (
+                        {!mod.gameCompatible ? (
                           <AlertTriangle className="w-3 h-3" />
+                        ) : mod.compatibilityLevel === 'older_compatible' ? (
+                          <Info className="w-3 h-3" />
+                        ) : (
+                          <ShieldCheck className="w-3 h-3" />
                         )}
                         <span>
-                          {mod.gameCompatible
-                            ? t.modsCompatibleBadge
-                            : t.modsUnsupportedVersionBadge}
+                          {!mod.gameCompatible
+                            ? t.modsUnsupportedVersionBadge
+                            : mod.compatibilityLevel === 'older_compatible'
+                              ? t.modsOlderCompatibleBadge
+                              : t.modsCompatibleBadge}
                         </span>
                       </span>
                       <span
@@ -961,13 +971,21 @@ export const ModsPanel: React.FC<ModsPanelProps> = ({
                   </div>
                 </div>
 
-                {/* Error & Warning Status Summary */}
-                {(clearSummaries.length > 0 || visibleDiagnostics.length > 0) && (
+                {/* Error, Compatibility & Warning Status Summary */}
+                {(clearSummaries.length > 0 ||
+                  visibleDiagnostics.length > 0 ||
+                  mod.compatibilityLevel === 'older_compatible') && (
                   <div className="pt-2 border-t border-white/10 space-y-1">
+                    {mod.compatibilityLevel === 'older_compatible' && (
+                      <div className="text-[11px] font-medium flex items-start gap-1.5 text-[#93e1e8]">
+                        <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span>{t.modsOlderCompatibleHint}</span>
+                      </div>
+                    )}
                     {clearSummaries.map((msg, idx) => (
                       <div
                         key={`summary-${idx}`}
-                        className="text-[11px] font-semibold flex items-start gap-1.5 text-[#f6bf78]"
+                        className="text-[11px] font-semibold flex items-start gap-1.5 whitespace-pre-line text-[#f6bf78]"
                       >
                         <FileWarning className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                         <span>{msg}</span>
@@ -976,7 +994,7 @@ export const ModsPanel: React.FC<ModsPanelProps> = ({
                     {visibleDiagnostics.map((diag, idx) => (
                       <div
                         key={`${diag.code}-${idx}`}
-                        className={`text-[11px] flex items-start gap-1.5 ${
+                        className={`text-[11px] flex items-start gap-1.5 whitespace-pre-line ${
                           diag.severity === 'error'
                             ? 'text-[#f29b94]'
                             : 'text-[#f3ca6e]'
@@ -1122,9 +1140,11 @@ export const ModsPanel: React.FC<ModsPanelProps> = ({
                 <DetailField
                   label={t.modsCompatibilityLabel}
                   value={`${
-                    selectedModForDetails.gameCompatible
-                      ? t.modsCompatibleBadge
-                      : t.modsUnsupportedVersionBadge
+                    !selectedModForDetails.gameCompatible
+                      ? t.modsUnsupportedVersionBadge
+                      : selectedModForDetails.compatibilityLevel === 'older_compatible'
+                        ? t.modsOlderCompatibleBadge
+                        : t.modsCompatibleBadge
                   } (${selectedModForDetails.manifest.supportedGameVersion || '?'})`}
                 />
                 <DetailField
@@ -1168,6 +1188,149 @@ export const ModsPanel: React.FC<ModsPanelProps> = ({
                     />
                   )}
               </div>
+
+              {/* Per-Mod Compatibility & Capability Diagnostic Report */}
+              {selectedModForDetails.diagnosticReport && (() => {
+                const rep = selectedModForDetails.diagnosticReport;
+                return (
+                  <div
+                    data-testid="mods-diagnostic-report-section"
+                    className="p-3 rounded-xl bg-[#0c1712] border border-white/10 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-[#9eb4a0]">
+                      <span>{t.modsDiagnosticReportTitle}</span>
+                      <span dir="ltr" className="font-mono-num text-[#d8e6d7]">
+                        {rep.compatibilityLevel}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                      <div className="p-2 rounded-lg bg-[#08100c] border border-white/5 flex justify-between gap-2">
+                        <span className="text-[#94aa97]">{t.modsDiagnosticGameVerLabel}</span>
+                        <span dir="ltr" className="font-mono-num text-[#eef4ec]">v{rep.gameVersion}</span>
+                      </div>
+                      <div className="p-2 rounded-lg bg-[#08100c] border border-white/5 flex justify-between gap-2">
+                        <span className="text-[#94aa97]">{t.modsDiagnosticMinGameVerLabel}</span>
+                        <span dir="ltr" className="font-mono-num text-[#eef4ec]">v{rep.minSupportedGameVersion}</span>
+                      </div>
+                      <div className="p-2 rounded-lg bg-[#08100c] border border-white/5 flex justify-between gap-2">
+                        <span className="text-[#94aa97]">{t.modsDiagnosticTargetVerLabel}</span>
+                        <span dir="ltr" className="font-mono-num text-[#eef4ec] truncate">
+                          {rep.declaredRange || '-'}
+                          {rep.minGameVersion ? ` (min ${rep.minGameVersion})` : ''}
+                          {rep.maxGameVersion ? ` (max ${rep.maxGameVersion})` : ''}
+                        </span>
+                      </div>
+                      <div className="p-2 rounded-lg bg-[#08100c] border border-white/5 flex justify-between gap-2">
+                        <span className="text-[#94aa97]">{t.modsDiagnosticApiSchemaLabel}</span>
+                        <span dir="ltr" className="font-mono-num text-[#eef4ec]">
+                          API v{rep.modApiVersion} · Schema v{rep.schemaVersion}
+                        </span>
+                      </div>
+                    </div>
+                    {rep.compatibilityMessage && (
+                      <div
+                        className={`text-[11px] p-2 rounded-lg border whitespace-pre-line ${
+                          rep.compatibilityLevel === 'incompatible'
+                            ? 'bg-[#341616] border-[#c85a53]/45 text-[#ffb8b3]'
+                            : rep.compatibilityLevel === 'older_compatible'
+                              ? 'bg-[#102629] border-[#38888d]/45 text-[#93e1e8]'
+                              : 'bg-[#102318] border-[#387451]/45 text-[#9de3af]'
+                        }`}
+                      >
+                        {rep.compatibilityMessage}
+                      </div>
+                    )}
+                    {(rep.declaredCapabilities.length > 0 ||
+                      rep.inferredCapabilities.length > 0) && (
+                      <div className="space-y-1 text-[10px]">
+                        <div className="text-[#9eb4a0] font-semibold">
+                          {t.modsDiagnosticCapabilitiesLabel}
+                        </div>
+                        <div dir="ltr" className="flex flex-wrap gap-1 font-mono-num">
+                          {Array.from(
+                            new Set([...rep.declaredCapabilities, ...rep.inferredCapabilities]),
+                          ).map((cap) => {
+                            const missing = rep.missingCapabilities.includes(cap);
+                            return (
+                              <span
+                                key={cap}
+                                className={`px-1.5 py-0.5 rounded border ${
+                                  missing
+                                    ? 'bg-[#341616] border-[#c85a53]/50 text-[#ffb8b3]'
+                                    : 'bg-[#14241c] border-white/10 text-[#9de3af]'
+                                }`}
+                              >
+                                {cap}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                    {rep.missingCapabilities.length > 0 && (
+                      <div dir="ltr" className="font-mono-num text-[10px] text-[#ffb8b3]">
+                        {t.modsDiagnosticMissingCapsLabel}: {rep.missingCapabilities.join(', ')}
+                      </div>
+                    )}
+                    {rep.skippedAssets.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="text-[10px] font-semibold text-[#f3ca6e]">
+                          {t.modsDiagnosticSkippedAssetsLabel} ({rep.skippedAssets.length})
+                        </div>
+                        <div dir="ltr" className="max-h-24 overflow-y-auto space-y-1 font-mono-num text-[10px] text-[#f5d28f]">
+                          {rep.skippedAssets.map((sa, idx) => (
+                            <div key={`${sa.relativePath}-${idx}`}>
+                              {sa.relativePath} [{sa.reason}]{sa.detail ? ` — ${sa.detail}` : ''}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {rep.failedHandlers.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="text-[10px] font-semibold text-[#ffb8b3]">
+                          {t.modsDiagnosticFailedHandlersLabel} ({rep.failedHandlers.length})
+                        </div>
+                        <div dir="ltr" className="space-y-0.5 font-mono-num text-[10px] text-[#f4a5a0]">
+                          {rep.failedHandlers.map((fh, idx) => (
+                            <div key={`${fh.code}-${idx}`}>
+                              [{fh.code}] {fh.message}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {rep.failedSpawns.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="text-[10px] font-semibold text-[#ffb8b3]">
+                          {t.modsDiagnosticFailedSpawnsLabel} ({rep.failedSpawns.length})
+                        </div>
+                        <div dir="ltr" className="space-y-0.5 font-mono-num text-[10px] text-[#f4a5a0]">
+                          {rep.failedSpawns.map((fs, idx) => (
+                            <div key={`${fs.spawnId ?? idx}-${idx}`}>
+                              {fs.spawnId ? `${fs.spawnId}: ` : ''}{fs.message}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {rep.failedEvents.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="text-[10px] font-semibold text-[#ffb8b3]">
+                          {t.modsDiagnosticFailedEventsLabel} ({rep.failedEvents.length})
+                        </div>
+                        <div dir="ltr" className="space-y-0.5 font-mono-num text-[10px] text-[#f4a5a0]">
+                          {rep.failedEvents.map((fe, idx) => (
+                            <div key={`${fe.eventId ?? idx}-${idx}`}>
+                              {fe.eventId ? `${fe.eventId}: ` : ''}{fe.message}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Description */}
               <div className="p-3 rounded-xl bg-[#0c1712] border border-white/10 space-y-1">

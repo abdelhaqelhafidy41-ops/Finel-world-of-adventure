@@ -1,5 +1,6 @@
 export {
   CURRENT_GAME_VERSION,
+  MINIMUM_SUPPORTED_GAME_VERSION,
   MOD_API_VERSION,
   MOD_CONTENT_SCHEMA_VERSION,
   SUPPORTED_MOD_SCHEMA_VERSIONS,
@@ -50,6 +51,7 @@ export {
 
 export {
   compareSemver,
+  isModCompatible,
   isValidSemverRangeSyntax,
   parseSemver,
   satisfiesSemverRange,

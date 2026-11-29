@@ -1,3 +1,4 @@
+import { CURRENT_GAME_VERSION } from '../../../shared/gameVersion';
 import {
   isValidRoomCode,
   isValidRoomId,
@@ -229,7 +230,8 @@ export default {
       (request.method === 'GET' || request.method === 'HEAD') &&
       (url.pathname === '/app/version' || url.pathname === '/api/app/version')
     ) {
-      const latestVersion = (env.LATEST_APP_VERSION ?? '1.0.0').trim() || '1.0.0';
+      const latestVersion =
+        (env.LATEST_APP_VERSION ?? CURRENT_GAME_VERSION).trim() || CURRENT_GAME_VERSION;
       const webUrl =
         (env.APP_UPDATE_URL_WEB ?? '').trim() ||
         'https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/';

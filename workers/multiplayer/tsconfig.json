@@ -3,10 +3,17 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "resolveJsonModule": true,
     "lib": ["ES2022", "WebWorker"],
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "../../shared/multiplayerProtocol.ts"]
+  "include": [
+    "src/**/*.ts",
+    "../../shared/gameVersion.ts",
+    "../../shared/modCompatibility.ts",
+    "../../shared/multiplayerProtocol.ts",
+    "../../package.json"
+  ]
 }

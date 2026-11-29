@@ -398,8 +398,8 @@ function createHarness(modManager: ModManager, worldSpawn: { x: number; y: numbe
 }
 
 async function run(): Promise<void> {
-  assert.equal(CURRENT_GAME_VERSION, '1.1.25');
   assert.equal(MINIMUM_SUPPORTED_GAME_VERSION, '1.1.24');
+  assert(CURRENT_GAME_VERSION.length > 0 && CURRENT_GAME_VERSION !== '1.0.0');
 
   // 1. Stormblade full .woamod package regression test (purely data-driven archive)
   const stormModId = 'stormblade.armory';
