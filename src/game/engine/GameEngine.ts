@@ -229,6 +229,13 @@ import {
   type WorldModMetadataSnapshot,
   type WorldModSelectionEntry,
 } from '../mods';
+import { resolveExternalWoa3dModel } from '../mods/Woa3dModelBuilder';
+import {
+  createInitialStartupDiagnostics,
+  type StartupDiagnosticsSnapshot,
+  type StartupModMode,
+  type WorldLoadSourceAction,
+} from './StartupDiagnostics';
 
 export interface EngineCallbacks {
   onPhaseChange: (phase: GamePhase) => void;
@@ -245,6 +252,7 @@ export interface EngineCallbacks {
   onDebugPerfUpdate?: (snapshot: DebugPerformanceSnapshot) => void;
   onDebugToggle?: () => void;
   onGraphicsProfileChange?: (profile: ResolvedGraphicsProfile) => void;
+  onStartupDiagnosticsChange?: (snapshot: StartupDiagnosticsSnapshot) => void;
   onChatToggle?: () => void;
   onOpenCraftingStation?: (stationType: CraftingStationType) => void;
   onOpenBuildingStorage?: (structureId: string) => void;
@@ -525,6 +533,12 @@ export class GameEngine {
   private pendingModSpawnBatch: SyncedModSpawnEntry[] = [];
   private lastSyncedModSpawnsDigest = '';
   private modSpawnSyncCheckTimer = 0;
+
+  private startupDiagnostics: StartupDiagnosticsSnapshot =
+    createInitialStartupDiagnostics('vanilla', false);
+  private diagnosticsLastEmitMs = 0;
+  private postProcessingDisabled = false;
+  private modBootSessionToken = 0;
 
   private cameraSettings: CameraSettings = loadExtendedSettings().camera;
   private footstepVolume = loadExtendedSettings().audio.footstepVolume;
@@ -1766,14 +1780,162 @@ export class GameEngine {
     }
   }
 
+  public getStartupDiagnostics(): StartupDiagnosticsSnapshot {
+    return {
+      ...this.startupDiagnostics,
+      worldLoadFailed: this.startupDiagnostics.worldLoadFailed
+        ? { ...this.startupDiagnostics.worldLoadFailed }
+        : null,
+    };
+  }
+
+  public clearStartupWorldFailure(): void {
+    this.startupDiagnostics = createInitialStartupDiagnostics('vanilla', false);
+    this.emitStartupDiagnostics(true);
+  }
+
+  private emitStartupDiagnostics(force = false): void {
+    const now = performance.now();
+    if (
+      !force &&
+      this.startupDiagnostics.frameCount > 5 &&
+      now - this.diagnosticsLastEmitMs < 250
+    ) {
+      return;
+    }
+    this.diagnosticsLastEmitMs = now;
+    this.callbacks.onStartupDiagnosticsChange?.(this.getStartupDiagnostics());
+  }
+
+  private patchStartupDiagnostics(
+    patch: Partial<StartupDiagnosticsSnapshot>,
+    forceEmit = true,
+  ): void {
+    this.startupDiagnostics = {
+      ...this.startupDiagnostics,
+      ...patch,
+    };
+    this.emitStartupDiagnostics(forceEmit);
+  }
+
+  private failWorldStartup(
+    subsystem: 'renderer' | 'scene' | 'camera' | 'world' | 'player' | 'chunks',
+    stepLabel: string,
+    err: unknown,
+    sourceAction: WorldLoadSourceAction,
+  ): void {
+    const msg = err instanceof Error ? err.message : String(err || 'UNKNOWN_STARTUP_ERROR');
+    console.error(`[GameEngine] World startup failed at "${stepLabel}":`, err);
+    this.worldLifecycleState = 'MENU';
+    this.patchStartupDiagnostics(
+      {
+        active: true,
+        [subsystem]: 'FAILED',
+        gameLoop: 'STOPPED',
+        lastStep: stepLabel,
+        lastError: msg,
+        worldLoadFailed: {
+          failed: true,
+          lastStep: stepLabel,
+          error: msg,
+          sourceAction,
+          canSafeModeRetry: sourceAction !== 'multiplayer',
+        },
+      },
+      true,
+    );
+  }
+
+  private verifySceneAndCameraSanity(): void {
+    if (!this.renderer) {
+      throw new Error('Renderer missing before frame render');
+    }
+    if (!this.scene) {
+      throw new Error('Scene missing before frame render');
+    }
+    if (!this.camera) {
+      throw new Error('Camera missing before frame render');
+    }
+    const gl = this.renderer.getContext?.();
+    if (!gl || (typeof gl.isContextLost === 'function' && gl.isContextLost())) {
+      throw new Error('WebGL context is null or lost');
+    }
+    if (!Number.isFinite(this.camera.aspect) || this.camera.aspect <= 0) {
+      this.handleResize();
+    }
+    this.camera.updateProjectionMatrix();
+    const proj = this.camera.projectionMatrix?.elements;
+    if (!proj || proj.length !== 16 || !proj.every((v) => Number.isFinite(v))) {
+      throw new Error('Camera projection matrix contains NaN/Infinity');
+    }
+    const cp = this.camera.position;
+    if (!Number.isFinite(cp.x) || !Number.isFinite(cp.y) || !Number.isFinite(cp.z)) {
+      throw new Error('Camera position contains NaN/Infinity');
+    }
+    if (this.player) {
+      const pp = this.player.root.position;
+      if (!Number.isFinite(pp.x) || !Number.isFinite(pp.y) || !Number.isFinite(pp.z)) {
+        throw new Error('Player mesh transform contains NaN/Infinity');
+      }
+    }
+  }
+
+  private renderSingleFrame(usePostProcessing = true): void {
+    this.verifySceneAndCameraSanity();
+    const weatherSnap = this.weatherManager.getSnapshot();
+    if (
+      usePostProcessing &&
+      this.postProcessing &&
+      !this.isSoftwareGl &&
+      !this.postProcessingDisabled
+    ) {
+      try {
+        this.postProcessing.update(
+          this.timeManager.getNightFactor(),
+          weatherSnap.lightningFlash,
+        );
+        this.postProcessing.render();
+      } catch (ppErr) {
+        const msg = ppErr instanceof Error ? ppErr.message : String(ppErr);
+        console.error('[GameEngine] PostProcessing failed, disabling and bypassing directly:', ppErr);
+        this.postProcessingDisabled = true;
+        try {
+          this.postProcessing.dispose();
+        } catch {
+          // ignore dispose error
+        }
+        this.postProcessing = null;
+        this.patchStartupDiagnostics(
+          {
+            postProcessingBypassed: true,
+            lastError: `Post-processing bypassed cleanly: ${msg}`,
+          },
+          true,
+        );
+        this.renderer.render(this.scene, this.camera);
+      }
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+
+    this.startupDiagnostics.frameCount += 1;
+    const gl = this.renderer.getContext?.();
+    if (gl && typeof gl.getError === 'function' && this.startupDiagnostics.frameCount <= 2) {
+      const glErr = gl.getError();
+      if (glErr && glErr !== gl.NO_ERROR && !this.startupDiagnostics.lastError) {
+        this.startupDiagnostics.lastError = `WebGL gl.getError() code 0x${glErr.toString(16)}`;
+      }
+    }
+  }
+
   /**
-   * Initializes the 3D WebGL renderer, scene, textures, nearby terrain chunks,
-   * starting village, NPCs, resources, wildlife, player, and combat systems
-   * strictly on demand when entering a world (NEW WORLD / CONTINUE / LOAD WORLD / MULTIPLAYER).
+   * Initializes the 3D WebGL renderer, scene, camera, player, world, nearby terrain chunks,
+   * and renders the first frame strictly BEFORE any mod initialization or mod spawning.
    */
   private async ensureWorldRuntimeLoaded(
     seed: number,
     initialSpawn: { x: number; z: number } = { x: 0, z: 4 },
+    sourceAction: WorldLoadSourceAction = 'new_world',
   ): Promise<boolean> {
     if (this.disposed) return false;
     if (this.worldLoadingPromise) {
@@ -1785,11 +1947,31 @@ export class GameEngine {
         if (this.world.seed !== seed) {
           this.worldLifecycleState = 'WORLD_LOADING';
           this.setPhase('loading');
+          this.patchStartupDiagnostics({
+            active: true,
+            renderer: 'READY',
+            scene: 'READY',
+            camera: 'READY',
+            player: 'READY',
+            world: 'INITIALIZING',
+            chunks: 'INITIALIZING',
+            lastStep: 'Step 5: Rebuilding world for seed',
+          });
           this.callbacks.onLoadProgress(20, 'Loading World...');
           await this.yieldFrame();
           if (this.disposed) return false;
           this.callbacks.onLoadProgress(45, 'Generating nearby terrain...');
-          this.rebuildWorldForSeed(seed);
+          try {
+            this.rebuildWorldForSeed(seed);
+            this.patchStartupDiagnostics({
+              world: 'READY',
+              chunks: 'READY',
+              lastStep: 'Step 7: Nearby terrain chunks ready',
+            });
+          } catch (err) {
+            this.failWorldStartup('world', 'Step 5: Rebuilding world for seed', err, sourceAction);
+            return false;
+          }
           await this.yieldFrame();
           if (this.disposed) return false;
           this.callbacks.onLoadProgress(90, 'Preparing world...');
@@ -1801,396 +1983,540 @@ export class GameEngine {
 
       this.worldLifecycleState = 'WORLD_LOADING';
       this.setPhase('loading');
+      this.postProcessingDisabled = false;
       this.callbacks.onLoadProgress(8, 'Loading World...');
       await this.yieldFrame();
       if (this.disposed) return false;
 
       const initialProfile = this.graphicsManager.getProfile();
-      this.renderer = new THREE.WebGLRenderer({
-        antialias: !this.isSoftwareGl && initialProfile.antiAliasing === 'msaa',
-        powerPreference: 'high-performance',
+      const safeSpawn = (() => {
+        const sx = Number.isFinite(initialSpawn.x) ? initialSpawn.x : 0;
+        const sz = Number.isFinite(initialSpawn.z) ? initialSpawn.z : 4;
+        if (isLand(sx, sz, 0.45) && !isWater(sx, sz)) {
+          return { x: sx, z: sz };
+        }
+        const safeLand = findNearestValidLand(sx, sz, 4, 0.32, 220);
+        return { x: safeLand.x, z: safeLand.z };
+      })();
+
+      // Step 1: Create renderer
+      this.patchStartupDiagnostics({
+        active: true,
+        renderer: 'INITIALIZING',
+        lastStep: 'Step 1: Creating WebGL renderer',
+        lastError: null,
+        webglContextLost: false,
+        postProcessingBypassed: false,
+        worldLoadFailed: null,
       });
-      this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 1.08;
+      try {
+        this.renderer = new THREE.WebGLRenderer({
+          antialias: !this.isSoftwareGl && initialProfile.antiAliasing === 'msaa',
+          powerPreference: 'high-performance',
+        });
+        const gl = this.renderer.getContext?.();
+        if (!gl || (typeof gl.isContextLost === 'function' && gl.isContextLost())) {
+          throw new Error('WebGL2 context could not be acquired');
+        }
+        this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+        this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        this.renderer.toneMappingExposure = 1.08;
 
-      const maxAniso = Math.min(
-        this.renderer.capabilities.getMaxAnisotropy(),
-        initialProfile.anisotropyCap,
-      );
-      this.renderer.setPixelRatio(initialProfile.pixelRatio);
-      this.renderer.setSize(
-        Math.max(1, this.container.clientWidth),
-        Math.max(1, this.container.clientHeight),
-      );
-      this.renderer.shadowMap.enabled = initialProfile.shadowEnabled && !this.isSoftwareGl;
-      this.renderer.shadowMap.type = initialProfile.shadowBasicFilter
-        ? THREE.BasicShadowMap
-        : THREE.PCFSoftShadowMap;
+        this.renderer.setPixelRatio(initialProfile.pixelRatio);
+        this.renderer.setSize(
+          Math.max(1, this.container.clientWidth || window.innerWidth || 1280),
+          Math.max(1, this.container.clientHeight || window.innerHeight || 720),
+        );
+        this.renderer.shadowMap.enabled = initialProfile.shadowEnabled && !this.isSoftwareGl;
+        this.renderer.shadowMap.type = initialProfile.shadowBasicFilter
+          ? THREE.BasicShadowMap
+          : THREE.PCFSoftShadowMap;
 
-      this.renderer.domElement.style.display = 'block';
-      this.renderer.domElement.style.width = '100%';
-      this.renderer.domElement.style.height = '100%';
-      this.container.appendChild(this.renderer.domElement);
-      this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
+        this.renderer.domElement.style.display = 'block';
+        this.renderer.domElement.style.width = '100%';
+        this.renderer.domElement.style.height = '100%';
+        this.container.appendChild(this.renderer.domElement);
+        this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
+        this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
+        this.patchStartupDiagnostics({
+          renderer: 'READY',
+          lastStep: 'Step 1: Renderer ready',
+        });
+      } catch (err) {
+        this.failWorldStartup('renderer', 'Step 1: Creating WebGL renderer', err, sourceAction);
+        return false;
+      }
 
-      this.scene = new THREE.Scene();
-      this.camera = new THREE.PerspectiveCamera(
-        62,
-        Math.max(1, this.container.clientWidth) / Math.max(1, this.container.clientHeight),
-        0.15,
-        initialProfile.cameraFar,
-      );
-
-      this.callbacks.onLoadProgress(22, 'Loading resources...');
+      // Step 2: Create scene
+      this.patchStartupDiagnostics({
+        scene: 'INITIALIZING',
+        lastStep: 'Step 2: Creating 3D scene & lighting',
+      });
+      this.callbacks.onLoadProgress(20, 'Loading resources...');
       await this.yieldFrame();
       if (this.disposed) return false;
 
-      this.textures = createProceduralTextures(maxAniso, initialProfile.textureQuality);
-      this.skyRig = createSkyAndLighting(this.scene, this.renderer, this.isSoftwareGl);
-      this.weatherEffects = new WeatherEffects(this.scene);
-      this.atmosphericParticles = new AtmosphericParticles(this.scene);
-      if (!this.isSoftwareGl) {
-        this.postProcessing = new PostProcessingPipeline(
-          this.renderer,
-          this.scene,
-          this.camera,
-          Math.max(1, this.container.clientWidth),
-          Math.max(1, this.container.clientHeight),
-          initialProfile.pixelRatio,
-          initialProfile.postProcessing,
-          initialProfile.antiAliasing,
+      let maxAniso = 1;
+      try {
+        maxAniso = Math.min(
+          this.renderer.capabilities.getMaxAnisotropy(),
+          initialProfile.anisotropyCap,
         );
+        this.scene = new THREE.Scene();
+        this.textures = createProceduralTextures(maxAniso, initialProfile.textureQuality);
+        this.skyRig = createSkyAndLighting(this.scene, this.renderer, this.isSoftwareGl);
+        this.weatherEffects = new WeatherEffects(this.scene);
+        this.atmosphericParticles = new AtmosphericParticles(this.scene);
+        this.patchStartupDiagnostics({
+          scene: 'READY',
+          lastStep: 'Step 2: Scene ready',
+        });
+      } catch (err) {
+        this.failWorldStartup('scene', 'Step 2: Creating 3D scene & lighting', err, sourceAction);
+        return false;
       }
 
+      // Step 3: Create camera (and optional post-processing with safe fallback)
+      this.patchStartupDiagnostics({
+        camera: 'INITIALIZING',
+        lastStep: 'Step 3: Creating camera',
+      });
+      try {
+        const initW = Math.max(1, this.container.clientWidth || window.innerWidth || 1280);
+        const initH = Math.max(1, this.container.clientHeight || window.innerHeight || 720);
+        this.camera = new THREE.PerspectiveCamera(
+          62,
+          initW / initH,
+          0.15,
+          initialProfile.cameraFar,
+        );
+        this.camera.position.set(safeSpawn.x, groundHeightAt(safeSpawn.x, safeSpawn.z) + 4, safeSpawn.z + 6);
+        this.camera.lookAt(safeSpawn.x, groundHeightAt(safeSpawn.x, safeSpawn.z) + 1.2, safeSpawn.z);
+        this.camera.updateProjectionMatrix();
+
+        this.cameraRig = new ThirdPersonCamera(this.camera);
+        this.cameraRig.setColliderQuery(this.queryCollidersCb);
+        this.cameraRig.updatePortraitConfig(this.mobileSettings.portraitCamera);
+        this.cameraRig.updateCameraConfig({
+          distance: this.cameraSettings.distance,
+          shoulderHeight: this.cameraSettings.height,
+          smoothingScale: this.cameraSettings.smoothing,
+        });
+        this.cameraRig.setPerspective(this.cameraSettings.perspective, true);
+        this.settings.mouseSensitivity = this.cameraSettings.sensitivity;
+        this.settings.invertY = this.cameraSettings.invertY;
+
+        if (!this.isSoftwareGl) {
+          try {
+            this.postProcessing = new PostProcessingPipeline(
+              this.renderer,
+              this.scene,
+              this.camera,
+              initW,
+              initH,
+              initialProfile.pixelRatio,
+              initialProfile.postProcessing,
+              initialProfile.antiAliasing,
+            );
+          } catch (ppErr) {
+            const ppMsg = ppErr instanceof Error ? ppErr.message : String(ppErr);
+            console.error('[GameEngine] PostProcessing init failed, bypassing directly:', ppErr);
+            this.postProcessing = null;
+            this.postProcessingDisabled = true;
+            this.patchStartupDiagnostics({
+              postProcessingBypassed: true,
+              lastError: `Post-processing init bypassed cleanly: ${ppMsg}`,
+            });
+          }
+        }
+        this.patchStartupDiagnostics({
+          camera: 'READY',
+          lastStep: 'Step 3: Camera ready',
+        });
+      } catch (err) {
+        this.failWorldStartup('camera', 'Step 3: Creating camera', err, sourceAction);
+        return false;
+      }
+
+      // Step 4: Create player
+      this.patchStartupDiagnostics({
+        player: 'INITIALIZING',
+        lastStep: 'Step 4: Creating player character',
+      });
+      try {
+        this.player = new PlayerCharacter(this.textures.contactShadowMap);
+        this.scene.add(this.player.root);
+
+        this.controller = new PlayerController(this.player, this.cameraRig, {
+          queryCollidersNear: (x, z) => (this.world ? this.world.queryCollidersNear(x, z) : []),
+          canAttack: () => (this.combat ? this.combat.canPlayerAttack() : true),
+          isRangedWeaponEquipped: () =>
+            this.combat ? this.combat.isRangedWeaponEquipped() : false,
+          isBowAiming: () => Boolean(this.combat?.isChargingBow()),
+          getAttackAnimation: () =>
+            this.combat
+              ? this.combat.getAttackAnimationSpec()
+              : { type: 'melee_slash', duration: 0.28 },
+          onJump: (pos) => {
+            this.sound.playJump();
+            this.spawnDustBurst(pos.x, pos.y, pos.z, 5);
+          },
+          onSprintCancelled: () => {
+            this.input?.mobile.setSprintOff();
+          },
+          onLand: (pos, strength, inWater) => {
+            const surface = this.world
+              ? this.world.detectFootstepSurfaceAt(pos.x, pos.y, pos.z, Boolean(inWater))
+              : 'grass';
+            this.sound.playLand(strength, surface);
+            if (!inWater) {
+              this.spawnDustBurst(pos.x, pos.y, pos.z, 6);
+            }
+          },
+          onFootstep: (mode, inWater) => {
+            const surface = this.world
+              ? this.world.detectFootstepSurfaceAt(
+                  this.controller.position.x,
+                  this.controller.position.y,
+                  this.controller.position.z,
+                  Boolean(inWater),
+                )
+              : 'grass';
+            this.sound.playFootstepSurface(mode, surface);
+          },
+          onAttack: (pos, yaw) => {
+            if (this.isSleeping) return;
+            const equippedWeaponStats = this.combat?.getEquippedWeapon()?.stats;
+            const weaponId = equippedWeaponStats?.id ?? null;
+            const customSwingSound = equippedWeaponStats?.sounds?.swingSound;
+            if (customSwingSound) {
+              const played = getAudioManager().playModSoundRefOrId(customSwingSound, {
+                position: pos,
+              });
+              if (!played) {
+                this.sound.playWeaponSwing(weaponId);
+              }
+            } else if (
+              (weaponId === 'steel-sword' ||
+                weaponId === 'iron-sword' ||
+                weaponId === 'ranger-sword') &&
+              (this.controller.isSprinting() || Math.random() < 0.25)
+            ) {
+              this.sound.playHeavySwordSwing();
+            } else {
+              this.sound.playWeaponSwing(weaponId);
+            }
+            const fx = pos.x + Math.sin(yaw) * 0.9;
+            const fz = pos.z + Math.cos(yaw) * 0.9;
+            this.spawnDustBurst(fx, pos.y + 0.6, fz, 3);
+            const triggered = this.combat?.triggerPlayerAttack(pos, yaw) ?? false;
+            if (triggered && this.multiplayerSessionActive && this.multiplayerService) {
+              const animSpec = this.combat.getAttackAnimationSpec();
+              const activeWeaponId = this.combat.getEquippedWeapon()?.stats.id ?? null;
+              this.mpPendingAnimState = animSpec.type;
+              this.multiplayerService.sendGameEvent('player:attack', {
+                weaponId: activeWeaponId,
+                animType: animSpec.type,
+                aimYaw: this.cameraRig?.getYaw() ?? yaw,
+              });
+            }
+          },
+          onInteractRequested: () => {
+            if (this.isSleeping) return;
+            if (this.nearbyInteractable) {
+              this.executeInteraction(this.nearbyInteractable);
+            }
+          },
+        });
+
+        this.initDustPool();
+        this.controller.reset(safeSpawn.x, safeSpawn.z);
+        this.ensureFinitePlayerAndCamera();
+        this.patchStartupDiagnostics({
+          player: 'READY',
+          lastStep: 'Step 4: Player ready',
+        });
+      } catch (err) {
+        this.failWorldStartup('player', 'Step 4: Creating player character', err, sourceAction);
+        return false;
+      }
+
+      // Step 5: Create world
+      this.patchStartupDiagnostics({
+        world: 'INITIALIZING',
+        chunks: 'INITIALIZING',
+        lastStep: 'Step 5: Creating world & terrain systems',
+      });
       this.callbacks.onLoadProgress(34, 'Generating nearby terrain...');
       await this.yieldFrame();
       if (this.disposed) return false;
 
-      this.world = new WorldManager(
-        this.scene,
-        this.textures,
-        this.isSoftwareGl,
-        seed,
-        (p, label) => {
-          const stageLabel =
-            label ||
-            (p < 55
-              ? 'Generating nearby terrain...'
-              : p < 70
-                ? 'Loading village...'
-                : 'Loading NPCs...');
-          this.callbacks.onLoadProgress(p, stageLabel);
-        },
-      );
-      this.world.npcs.setLanguage(this.language);
-      this.world.setDoorAudioCallback((_doorId, isOpen, x, y, z) => {
-        this.sound.playDoorState(isOpen, { x, y, z });
-      });
-      this.world.setBiomeDebugEnabled(this.biomeDebugEnabled);
-      this.biomeValidationOk = this.world.validateBiomeMaterialAssignments().valid;
+      try {
+        this.world = new WorldManager(
+          this.scene,
+          this.textures,
+          this.isSoftwareGl,
+          seed,
+          (p, label) => {
+            const stageLabel =
+              label ||
+              (p < 55
+                ? 'Generating nearby terrain...'
+                : p < 70
+                  ? 'Loading village...'
+                  : 'Loading NPCs...');
+            this.callbacks.onLoadProgress(p, stageLabel);
+          },
+        );
+        this.world.npcs.setLanguage(this.language);
+        this.world.setDoorAudioCallback((_doorId, isOpen, x, y, z) => {
+          this.sound.playDoorState(isOpen, { x, y, z });
+        });
+        this.world.setBiomeDebugEnabled(this.biomeDebugEnabled);
+        this.biomeValidationOk = this.world.validateBiomeMaterialAssignments().valid;
 
-      this.callbacks.onLoadProgress(78, 'Loading NPCs...');
-      await this.yieldFrame();
-      if (this.disposed) return false;
+        this.callbacks.onLoadProgress(78, 'Loading NPCs...');
+        await this.yieldFrame();
+        if (this.disposed) return false;
 
-      generateAndRegisterProceduralQuests(
-        this.world.seed,
-        this.world.village.villages,
-        this.world.npcs.npcs,
-      );
-      if (import.meta.env.DEV && this.worldGenDebugEnabled) {
-        this.refreshWorldGenDebugRenderer();
+        generateAndRegisterProceduralQuests(
+          this.world.seed,
+          this.world.village.villages,
+          this.world.npcs.npcs,
+        );
+        if (import.meta.env.DEV && this.worldGenDebugEnabled) {
+          this.refreshWorldGenDebugRenderer();
+        }
+        this.interactables = this.world.interactables;
+        this.landmarks = this.world.landmarks;
+        this.mapManager.prewarmTerrain(
+          this.world.seed,
+          this.world.village.site,
+          this.getVillageMapEntries(),
+        );
+        this.mapManager.resetFog();
+        this.mapManager.revealAround(safeSpawn.x, safeSpawn.z, 195);
+        this.lastFogRevealX = safeSpawn.x;
+        this.lastFogRevealZ = safeSpawn.z;
+
+        this.weatherManager.setSeed(this.world.seed);
+        this.sound.setAudioVolumes({ footstepVolume: this.footstepVolume });
+        this.combat = this.createCombatManager(this.world.seed);
+        this.wireWorldAndCombatLinks();
+        this.applyResolvedProfile(initialProfile, {
+          texturesChanged: false,
+          vegetationChanged: false,
+          shadowMapSizeChanged: true,
+          emitCallback: true,
+        });
+
+        this.input = new InputManager(this.renderer.domElement, {
+          onPauseToggle: () => {
+            if (this.isSleeping) return;
+            if (this.phase === 'playing' && !this.modalOpen && this.buildModeActive) {
+              this.exitBuildMode();
+              return;
+            }
+            if (this.phase === 'playing' && !this.modalOpen && this.combat?.isChargingBow()) {
+              this.cancelActiveBowCharge(true);
+              return;
+            }
+            if (this.modalOpen) {
+              this.callbacks.onPauseToggleCloseOrResume?.();
+              return;
+            }
+            if (this.phase === 'playing') {
+              this.setPhase('paused');
+            } else if (this.phase === 'paused') {
+              this.setPhase('playing');
+              this.input.requestPointerLock();
+            }
+          },
+          onInventoryToggle: () => {
+            if (this.phase === 'playing' && !this.isSleeping) {
+              this.callbacks.onInventoryToggle();
+            }
+          },
+          onMapToggle: () => {
+            if (!this.isSleeping && (this.phase === 'playing' || this.phase === 'paused')) {
+              this.callbacks.onMapToggle();
+            }
+          },
+          onQuestJournalToggle: () => {
+            if (this.phase === 'playing' && !this.isSleeping) {
+              this.callbacks.onQuestJournalToggle();
+            }
+          },
+          onWeaponSelect: (weaponIndex) => {
+            if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
+              this.selectOwnedWeapon(weaponIndex);
+            }
+          },
+          onWeaponCycle: () => {
+            if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
+              this.cycleOwnedWeapon(1);
+            }
+          },
+          onPrevItem: () => {
+            if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
+              this.cycleOwnedWeapon(-1);
+            }
+          },
+          onNextItem: () => {
+            if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
+              this.cycleOwnedWeapon(1);
+            }
+          },
+          onUseItem: () => {
+            if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
+              this.useQuickConsumable();
+            }
+          },
+          onWeaponUnequip: () => {
+            if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
+              this.unequipWeapon();
+            }
+          },
+          onCameraCycle: () => {
+            if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
+              this.cycleCameraPerspective();
+            }
+          },
+          onPointerLockChange: (locked) => {
+            this.callbacks.onPointerLockChange(locked);
+          },
+          onDebugToggle: () => {
+            if (isDeveloperToolsEnabled()) {
+              this.callbacks.onDebugToggle?.();
+            }
+          },
+          onChatToggle: () => {
+            if (this.phase === 'playing' && !this.isSleeping && this.multiplayerSessionActive) {
+              this.callbacks.onChatToggle?.();
+            }
+          },
+          onBuildToggle: () => {
+            if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
+              this.toggleBuildMode();
+            }
+          },
+          onBuildRotate: (dir) => {
+            if (
+              this.phase === 'playing' &&
+              !this.modalOpen &&
+              !this.isSleeping &&
+              this.buildModeActive
+            ) {
+              this.rotateBuildPreview(dir);
+            }
+          },
+          onBuildSnapToggle: () => {
+            if (
+              this.phase === 'playing' &&
+              !this.modalOpen &&
+              !this.isSleeping &&
+              this.buildModeActive
+            ) {
+              this.toggleBuildSnap();
+            }
+          },
+          onBuildManage: () => {
+            if (
+              this.phase === 'playing' &&
+              !this.modalOpen &&
+              !this.isSleeping &&
+              !this.buildModeActive
+            ) {
+              this.openStructureManageModal();
+            }
+          },
+          onCanvasTap: (clientX, clientY) => {
+            if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
+              this.handleScreenTap(clientX, clientY);
+            }
+          },
+        });
+        this.input.setTouchMode(this.touchModeEnabled);
+        this.input.mobile.setControlMode(this.mobileSettings.movementControlMode);
+        this.syncEquipmentBonuses();
+        this.syncEquippedWeaponFromInventory();
+
+        this.unsubscribeOrientation?.();
+        this.unsubscribeOrientation = OrientationManager.subscribe(() =>
+          this.handleResize(),
+        );
+        this.handleResize();
+
+        this.patchStartupDiagnostics({
+          world: 'READY',
+          lastStep: 'Step 5: World ready',
+        });
+      } catch (err) {
+        this.failWorldStartup('world', 'Step 5: Creating world & terrain systems', err, sourceAction);
+        return false;
       }
-      this.interactables = this.world.interactables;
-      this.landmarks = this.world.landmarks;
-      this.mapManager.prewarmTerrain(
-        this.world.seed,
-        this.world.village.site,
-        this.getVillageMapEntries(),
-      );
-      this.mapManager.resetFog();
-      this.mapManager.revealAround(initialSpawn.x, initialSpawn.z, 195);
-      this.lastFogRevealX = initialSpawn.x;
-      this.lastFogRevealZ = initialSpawn.z;
 
+      // Step 6: Render first frame explicitly before terrain streaming / mods
+      this.patchStartupDiagnostics({
+        lastStep: 'Step 6: Rendering first frame',
+      });
+      try {
+        this.ensureFinitePlayerAndCamera();
+        this.skyRig.updateSunFollow(this.controller.position);
+        this.renderSingleFrame(false);
+        this.patchStartupDiagnostics({
+          lastStep: 'Step 6: First frame rendered',
+        });
+      } catch (err) {
+        this.failWorldStartup('renderer', 'Step 6: Rendering first frame', err, sourceAction);
+        return false;
+      }
+
+      // Step 7: Load nearby terrain chunks & finalize world compile
+      this.patchStartupDiagnostics({
+        chunks: 'INITIALIZING',
+        lastStep: 'Step 7: Loading nearby terrain chunks',
+      });
       this.callbacks.onLoadProgress(88, 'Preparing world...');
       await this.yieldFrame();
       if (this.disposed) return false;
 
-      this.weatherManager.setSeed(this.world.seed);
-      this.sound.setAudioVolumes({ footstepVolume: this.footstepVolume });
+      try {
+        this.world.update(
+          0,
+          this.controller.position,
+          this.camera,
+          0.016,
+          this.timeManager.getWorldHours(),
+          0.16,
+          0.62,
+          this.skyRig,
+          this.getTotalWorldHours(),
+          this.isCurrentlyRaining(),
+        );
+        this.syncAuthoritativeEntities(true);
 
-      this.player = new PlayerCharacter(this.textures.contactShadowMap);
-      this.scene.add(this.player.root);
+        if (!this.isSoftwareGl) {
+          this.renderer.compile(this.scene, this.camera);
+        }
 
-      this.cameraRig = new ThirdPersonCamera(this.camera);
-      this.cameraRig.setColliderQuery(this.queryCollidersCb);
-      this.cameraRig.updatePortraitConfig(this.mobileSettings.portraitCamera);
-      this.cameraRig.updateCameraConfig({
-        distance: this.cameraSettings.distance,
-        shoulderHeight: this.cameraSettings.height,
-        smoothingScale: this.cameraSettings.smoothing,
-      });
-      this.cameraRig.setPerspective(this.cameraSettings.perspective, true);
-      this.settings.mouseSensitivity = this.cameraSettings.sensitivity;
-      this.settings.invertY = this.cameraSettings.invertY;
-
-      this.controller = new PlayerController(this.player, this.cameraRig, {
-        queryCollidersNear: (x, z) => this.world.queryCollidersNear(x, z),
-        canAttack: () => (this.combat ? this.combat.canPlayerAttack() : true),
-        isRangedWeaponEquipped: () =>
-          this.combat ? this.combat.isRangedWeaponEquipped() : false,
-        isBowAiming: () => Boolean(this.combat?.isChargingBow()),
-        getAttackAnimation: () =>
-          this.combat
-            ? this.combat.getAttackAnimationSpec()
-            : { type: 'melee_slash', duration: 0.28 },
-        onJump: (pos) => {
-          this.sound.playJump();
-          this.spawnDustBurst(pos.x, pos.y, pos.z, 5);
-        },
-        onSprintCancelled: () => {
-          this.input?.mobile.setSprintOff();
-        },
-        onLand: (pos, strength, inWater) => {
-          const surface = this.world.detectFootstepSurfaceAt(
-            pos.x,
-            pos.y,
-            pos.z,
-            Boolean(inWater),
-          );
-          this.sound.playLand(strength, surface);
-          if (!inWater) {
-            this.spawnDustBurst(pos.x, pos.y, pos.z, 6);
-          }
-        },
-        onFootstep: (mode, inWater) => {
-          const surface = this.world.detectFootstepSurfaceAt(
-            this.controller.position.x,
-            this.controller.position.y,
-            this.controller.position.z,
-            Boolean(inWater),
-          );
-          this.sound.playFootstepSurface(mode, surface);
-        },
-        onAttack: (pos, yaw) => {
-          if (this.isSleeping) return;
-          const equippedWeaponStats = this.combat?.getEquippedWeapon()?.stats;
-          const weaponId = equippedWeaponStats?.id ?? null;
-          const customSwingSound = equippedWeaponStats?.sounds?.swingSound;
-          if (customSwingSound) {
-            const played = getAudioManager().playModSoundRefOrId(customSwingSound, {
-              position: pos,
-            });
-            if (!played) {
-              this.sound.playWeaponSwing(weaponId);
-            }
-          } else if (
-            (weaponId === 'steel-sword' ||
-              weaponId === 'iron-sword' ||
-              weaponId === 'ranger-sword') &&
-            (this.controller.isSprinting() || Math.random() < 0.25)
-          ) {
-            this.sound.playHeavySwordSwing();
-          } else {
-            this.sound.playWeaponSwing(weaponId);
-          }
-          const fx = pos.x + Math.sin(yaw) * 0.9;
-          const fz = pos.z + Math.cos(yaw) * 0.9;
-          this.spawnDustBurst(fx, pos.y + 0.6, fz, 3);
-          const triggered = this.combat?.triggerPlayerAttack(pos, yaw) ?? false;
-          if (triggered && this.multiplayerSessionActive && this.multiplayerService) {
-            const animSpec = this.combat.getAttackAnimationSpec();
-            const weaponId = this.combat.getEquippedWeapon()?.stats.id ?? null;
-            this.mpPendingAnimState = animSpec.type;
-            this.multiplayerService.sendGameEvent('player:attack', {
-              weaponId,
-              animType: animSpec.type,
-              aimYaw: this.cameraRig?.getYaw() ?? yaw,
-            });
-          }
-        },
-        onInteractRequested: () => {
-          if (this.isSleeping) return;
-          if (this.nearbyInteractable) {
-            this.executeInteraction(this.nearbyInteractable);
-          }
-        },
-      });
-
-      this.initDustPool();
-      this.controller.reset(initialSpawn.x, initialSpawn.z);
-
-      this.combat = this.createCombatManager(this.world.seed);
-      this.wireWorldAndCombatLinks();
-      this.applyResolvedProfile(initialProfile, {
-        texturesChanged: false,
-        vegetationChanged: false,
-        shadowMapSizeChanged: true,
-        emitCallback: true,
-      });
-
-      this.world.update(
-        0,
-        this.controller.position,
-        this.camera,
-        0.016,
-        undefined,
-        0.16,
-        0.62,
-        this.skyRig,
-      );
-      this.syncAuthoritativeEntities(true);
-
-      this.input = new InputManager(this.renderer.domElement, {
-        onPauseToggle: () => {
-          if (this.isSleeping) return;
-          if (this.phase === 'playing' && !this.modalOpen && this.buildModeActive) {
-            this.exitBuildMode();
-            return;
-          }
-          if (this.phase === 'playing' && !this.modalOpen && this.combat?.isChargingBow()) {
-            this.cancelActiveBowCharge(true);
-            return;
-          }
-          if (this.modalOpen) {
-            this.callbacks.onPauseToggleCloseOrResume?.();
-            return;
-          }
-          if (this.phase === 'playing') {
-            this.setPhase('paused');
-          } else if (this.phase === 'paused') {
-            this.setPhase('playing');
-            this.input.requestPointerLock();
-          }
-        },
-        onInventoryToggle: () => {
-          if (this.phase === 'playing' && !this.isSleeping) {
-            this.callbacks.onInventoryToggle();
-          }
-        },
-        onMapToggle: () => {
-          if (!this.isSleeping && (this.phase === 'playing' || this.phase === 'paused')) {
-            this.callbacks.onMapToggle();
-          }
-        },
-        onQuestJournalToggle: () => {
-          if (this.phase === 'playing' && !this.isSleeping) {
-            this.callbacks.onQuestJournalToggle();
-          }
-        },
-        onWeaponSelect: (weaponIndex) => {
-          if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
-            this.selectOwnedWeapon(weaponIndex);
-          }
-        },
-        onWeaponCycle: () => {
-          if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
-            this.cycleOwnedWeapon(1);
-          }
-        },
-        onPrevItem: () => {
-          if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
-            this.cycleOwnedWeapon(-1);
-          }
-        },
-        onNextItem: () => {
-          if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
-            this.cycleOwnedWeapon(1);
-          }
-        },
-        onUseItem: () => {
-          if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
-            this.useQuickConsumable();
-          }
-        },
-        onWeaponUnequip: () => {
-          if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
-            this.unequipWeapon();
-          }
-        },
-        onCameraCycle: () => {
-          if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
-            this.cycleCameraPerspective();
-          }
-        },
-        onPointerLockChange: (locked) => {
-          this.callbacks.onPointerLockChange(locked);
-        },
-        onDebugToggle: () => {
-          if (isDeveloperToolsEnabled()) {
-            this.callbacks.onDebugToggle?.();
-          }
-        },
-        onChatToggle: () => {
-          if (this.phase === 'playing' && !this.isSleeping && this.multiplayerSessionActive) {
-            this.callbacks.onChatToggle?.();
-          }
-        },
-        onBuildToggle: () => {
-          if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
-            this.toggleBuildMode();
-          }
-        },
-        onBuildRotate: (dir) => {
-          if (
-            this.phase === 'playing' &&
-            !this.modalOpen &&
-            !this.isSleeping &&
-            this.buildModeActive
-          ) {
-            this.rotateBuildPreview(dir);
-          }
-        },
-        onBuildSnapToggle: () => {
-          if (
-            this.phase === 'playing' &&
-            !this.modalOpen &&
-            !this.isSleeping &&
-            this.buildModeActive
-          ) {
-            this.toggleBuildSnap();
-          }
-        },
-        onBuildManage: () => {
-          if (
-            this.phase === 'playing' &&
-            !this.modalOpen &&
-            !this.isSleeping &&
-            !this.buildModeActive
-          ) {
-            this.openStructureManageModal();
-          }
-        },
-        onCanvasTap: (clientX, clientY) => {
-          if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
-            this.handleScreenTap(clientX, clientY);
-          }
-        },
-      });
-      this.input.setTouchMode(this.touchModeEnabled);
-      this.input.mobile.setControlMode(this.mobileSettings.movementControlMode);
-      this.syncEquipmentBonuses();
-      this.syncEquippedWeaponFromInventory();
-
-      this.unsubscribeOrientation?.();
-      this.unsubscribeOrientation = OrientationManager.subscribe(() =>
-        this.handleResize(),
-      );
-      this.handleResize();
-
-      if (!this.isSoftwareGl) {
-        this.renderer.compile(this.scene, this.camera);
+        this.worldRuntimeLoaded = true;
+        this.worldLifecycleState = 'WORLD_READY';
+        this.callbacks.onLoadProgress(100, 'Preparing world...');
+        this.clock.start();
+        this.lastRenderTimeMs = 0;
+        this.renderSingleFrame(true);
+        this.patchStartupDiagnostics({
+          chunks: 'READY',
+          gameLoop: 'RUNNING',
+          lastStep: 'Step 7: Nearby terrain chunks loaded',
+        });
+        this.scheduleNextFrame();
+        return true;
+      } catch (err) {
+        this.failWorldStartup('chunks', 'Step 7: Loading nearby terrain chunks', err, sourceAction);
+        return false;
       }
-
-      this.worldRuntimeLoaded = true;
-      this.worldLifecycleState = 'WORLD_READY';
-      this.callbacks.onLoadProgress(100, 'Preparing world...');
-      this.clock.start();
-      this.lastRenderTimeMs = 0;
-      this.scheduleNextFrame();
-      return true;
     })();
 
     this.worldLoadingPromise = loadTask;
@@ -2201,12 +2527,276 @@ export class GameEngine {
     }
   }
 
+  private reconcileLoadedSaveModContent(saved: SaveGameData): void {
+    const stillUnloadedSlots: SavedInventorySlot[] = [];
+    let restoredAnySlot = false;
+    for (const s of this.preservedUnloadedInventorySlots) {
+      if (this.itemManager.getItem(s.itemId)) {
+        this.inventoryManager.addItem(s.itemId, s.count);
+        if (s.equipped) {
+          this.inventoryManager.equipItemById(s.itemId);
+        }
+        restoredAnySlot = true;
+      } else {
+        stillUnloadedSlots.push(s);
+      }
+    }
+    this.preservedUnloadedInventorySlots = stillUnloadedSlots;
+    if (restoredAnySlot) {
+      this.syncEquipmentBonuses();
+      this.syncEquippedWeaponFromInventory();
+      this.emitInventorySnapshot();
+    }
+
+    const stillUnloadedCompleted: string[] = [];
+    for (const qId of this.preservedUnloadedCompletedQuests) {
+      if (!getQuestDefinition(qId)) {
+        stillUnloadedCompleted.push(qId);
+      }
+    }
+    this.preservedUnloadedCompletedQuests = stillUnloadedCompleted;
+
+    const stillUnloadedActive: SavedQuestActiveEntry[] = [];
+    for (const q of this.preservedUnloadedActiveQuests) {
+      if (!getQuestDefinition(q.questId)) {
+        stillUnloadedActive.push(q);
+      }
+    }
+    this.preservedUnloadedActiveQuests = stillUnloadedActive;
+    if (stillUnloadedCompleted.length === 0 || stillUnloadedActive.length === 0) {
+      this.dialogueEngine.quests.restoreState(saved.quests);
+    }
+
+    const stillUnloadedBuildings: SavedPlayerBuilding[] = [];
+    for (const b of this.preservedUnloadedBuildings) {
+      if (!getBlueprintById(b.blueprintId)) {
+        stillUnloadedBuildings.push(b);
+      }
+    }
+    this.preservedUnloadedBuildings = stillUnloadedBuildings;
+    if (saved.world.playerBuildings && this.world) {
+      this.world.restoreImportantState({
+        discoveredLandmarkIds: saved.world.discoveredLandmarkIds,
+        collectedInteractableIds: saved.world.collectedInteractableIds,
+        droppedPickups: saved.world.droppedPickups,
+        placedBeds: saved.world.placedBeds ?? [],
+        placedStations: saved.world.placedStations ?? [],
+        depletedNodes: saved.world.depletedNodes ?? [],
+        openedChestIds: saved.world.openedChestIds ?? [],
+        doorStates: saved.world.doorStates ?? [],
+        destroyedIds: saved.world.destroyedIds ?? [],
+        customChanges: saved.world.customChanges ?? [],
+        playerBuildings: saved.world.playerBuildings ?? [],
+      });
+    }
+  }
+
+  private scheduleAsyncModInitialization(params: {
+    sessionToken: number;
+    worldId: string;
+    lifecycle: 'new_world' | 'world_load';
+    modsMode: StartupModMode;
+    selectionToApply: {
+      selectionMode: 'vanilla' | 'custom';
+      selectedMods: WorldModSelectionEntry[];
+    };
+    safeRecoveryMode: boolean;
+    isMultiplayer: boolean;
+    isHost: boolean;
+    isRemoteClient: boolean;
+    savedData?: SaveGameData | null;
+    persistInitialSaveAfterInit?: boolean;
+    saveCompatEvalRequired?: boolean;
+    successNotice?: string;
+  }): void {
+    const isStale = () =>
+      this.disposed ||
+      !this.worldRuntimeLoaded ||
+      !this.world ||
+      params.sessionToken !== this.modBootSessionToken;
+
+    window.setTimeout(() => {
+      void (async () => {
+        if (isStale()) return;
+
+        const modMgr = getModManager();
+        let modErrorMsg: string | null = null;
+
+        // Step 9: Initialize mods asynchronously
+        this.patchStartupDiagnostics({
+          mods: 'INITIALIZING',
+          lastStep: 'Step 9: Initializing mods asynchronously',
+        });
+
+        try {
+          if (params.safeRecoveryMode || params.modsMode === 'vanilla' || params.modsMode === 'safe_no_mods') {
+            await modMgr.clearWorldModScope();
+          } else {
+            await modMgr.initialize();
+            if (isStale()) return;
+            await modMgr.applyWorldModSelection(params.selectionToApply);
+          }
+          if (isStale()) return;
+          if (params.lifecycle === 'new_world' && !params.isMultiplayer) {
+            this.worldPreservedModMetadata = modMgr.getActiveWorldModMetadata();
+          }
+          if (params.saveCompatEvalRequired && params.savedData) {
+            const compat = modMgr.evaluateSaveCompatibility(params.savedData.modMetadata);
+            if (compat.hasWarnings && !params.safeRecoveryMode) {
+              const warnCount = compat.issues.filter((i) => i.severity !== 'info').length;
+              if (warnCount > 0) {
+                this.callbacks.onWorldNotice(
+                  UI_TEXT[this.language].modsCompatWarningNotice(warnCount),
+                );
+              }
+            }
+          }
+        } catch (err) {
+          modErrorMsg = err instanceof Error ? err.message : String(err);
+          console.error('[GameEngine] Async mod initialization failed cleanly:', err);
+          modMgr.recordRuntimeError('mod_runtime', 'init', modErrorMsg, 'ASYNC_MOD_INIT_EXCEPTION');
+          this.patchStartupDiagnostics({
+            mods: 'FAILED',
+            lastStep: 'Step 9: Mod initialization failed (world continues)',
+            lastError: modErrorMsg,
+          });
+          this.callbacks.onWorldNotice(`Mod initialization failed cleanly (world continues): ${modErrorMsg}`);
+          return;
+        }
+
+        if (isStale()) return;
+
+        // Step 10: Load & validate mod 3D/material/animation assets asynchronously in small batches
+        this.patchStartupDiagnostics({
+          lastStep: 'Step 10: Loading mod assets asynchronously',
+        });
+        try {
+          const modModels = modMgr.getContentStore().getAllModModels();
+          for (let i = 0; i < modModels.length; i++) {
+            if (isStale()) return;
+            const model = modModels[i];
+            try {
+              if (model?.canonicalRef) {
+                resolveExternalWoa3dModel(model.canonicalRef);
+              }
+            } catch (assetErr) {
+              const assetMsg = assetErr instanceof Error ? assetErr.message : String(assetErr);
+              modMgr.recordRuntimeError(model.modId, 'assets', assetMsg, 'ASYNC_MOD_ASSET_EXCEPTION');
+              modErrorMsg = modErrorMsg ?? assetMsg;
+            }
+            if ((i + 1) % 4 === 0) {
+              await this.yieldFrame();
+            }
+          }
+        } catch (err) {
+          const assetBatchMsg = err instanceof Error ? err.message : String(err);
+          modMgr.recordRuntimeError('mod_runtime', 'assets', assetBatchMsg, 'ASYNC_MOD_ASSET_BATCH_ERR');
+          modErrorMsg = modErrorMsg ?? assetBatchMsg;
+        }
+
+        if (isStale()) return;
+
+        // Step 11: Process mod entities & events
+        this.patchStartupDiagnostics({
+          lastStep: 'Step 11: Processing mod entities & events',
+        });
+        const eventsOk = this.isolateModOperation('events', () => {
+          if (params.savedData) {
+            this.reconcileLoadedSaveModContent(params.savedData);
+            if (params.savedData.playerModEventState) {
+              getModPlayerEventStore().mergeSnapshot(params.savedData.playerModEventState);
+            }
+          }
+          this.getOrCreateModEventManager().initializeForWorld({
+            worldId: params.worldId,
+            lifecycle: params.lifecycle,
+            localPlayerId: this.getLocalModPlayerId(),
+            isMultiplayer: params.isMultiplayer,
+            isHost: params.isHost,
+            savedWorldState: params.savedData?.world.modEventState,
+          });
+        });
+        if (!eventsOk) {
+          modErrorMsg = modErrorMsg ?? 'Mod event runtime initialization error';
+        }
+
+        await this.yieldFrame();
+        if (isStale()) return;
+
+        // Step 12: Process mod spawns
+        this.patchStartupDiagnostics({
+          lastStep: 'Step 12: Processing mod spawns',
+        });
+        const spawnsOk = this.isolateModOperation('spawns', () => {
+          const spawner = this.getOrCreateModSpawner();
+          if (params.isRemoteClient) {
+            spawner.reset({
+              worldSeed: this.world.seed,
+              worldId: params.worldId,
+              lifecycle: 'world_load',
+              isRemoteClient: true,
+            });
+          } else {
+            if (params.savedData?.world.modSpawnState) {
+              spawner.restoreSaveState(
+                params.savedData.world.modSpawnState,
+                this.world.seed,
+                params.worldId,
+              );
+            }
+            spawner.initializeForWorld({
+              worldSeed: this.world.seed,
+              worldId: params.worldId,
+              lifecycle: params.lifecycle,
+              isRemoteClient: false,
+            });
+          }
+        });
+        if (!spawnsOk) {
+          modErrorMsg = modErrorMsg ?? 'Mod spawner initialization error';
+        }
+
+        if (isStale()) return;
+
+        this.ensureFinitePlayerAndCamera();
+        this.syncAuthoritativeEntities(true);
+        this.emitInventorySnapshot();
+        this.emitHud();
+
+        if (params.isHost && this.multiplayerSessionActive) {
+          this.sendHostModSpawnsSync(true);
+        }
+
+        if (params.persistInitialSaveAfterInit && this.canPersistLocalWorld()) {
+          this.saveManager.saveToSlot(params.worldId, this.captureSaveSource(true));
+        }
+
+        if (modErrorMsg) {
+          this.patchStartupDiagnostics({
+            mods: 'FAILED',
+            lastStep: 'Step 12: Mods initialized with isolated error',
+            lastError: modErrorMsg,
+          });
+        } else {
+          this.patchStartupDiagnostics({
+            mods: 'READY',
+            lastStep: 'Step 12: Mod runtime ready',
+          });
+          if (params.successNotice) {
+            this.callbacks.onWorldNotice(params.successNotice);
+          }
+        }
+      })();
+    }, 0);
+  }
+
   /**
    * Unloads the active 3D world and releases terrain chunks, NPC/animal rigs,
    * particles, textures, geometries, post-processing targets, and WebGL context
    * so returning to the main menu does not keep the world resident in memory.
    */
   public unloadWorld(): void {
+    this.modBootSessionToken += 1;
     if (!this.worldRuntimeLoaded && !this.world && !this.renderer) {
       this.worldLifecycleState = 'MENU';
       return;
@@ -2223,6 +2813,7 @@ export class GameEngine {
 
     if (this.renderer?.domElement) {
       this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+      this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
     }
 
     this.input?.dispose();
@@ -2643,7 +3234,7 @@ export class GameEngine {
 
     this.renderer.setPixelRatio(profile.pixelRatio);
     this.renderer.setSize(w, h);
-    if (this.postProcessing && !this.isSoftwareGl) {
+    if (this.postProcessing && !this.isSoftwareGl && !this.postProcessingDisabled) {
       this.postProcessing.setMode(profile.postProcessing, profile.antiAliasing);
       this.postProcessing.setSize(w, h, profile.pixelRatio);
     }
@@ -8402,30 +8993,6 @@ export class GameEngine {
 
     this.sideQuestManager.update(this.sideQuestBridge);
     this.syncSideQuestLocalEntities();
-    const loadedWorldId = this.activeSaveSlot || data.meta.slotId || 'world';
-    this.isolateModOperation('spawns', () => {
-      const loadedSpawner = this.getOrCreateModSpawner();
-      loadedSpawner.restoreSaveState(data.world.modSpawnState, data.world.worldSeed, loadedWorldId);
-      loadedSpawner.initializeForWorld({
-        worldSeed: data.world.worldSeed,
-        worldId: loadedWorldId,
-        lifecycle: 'world_load',
-        isRemoteClient: false,
-      });
-    });
-    this.isolateModOperation('events', () => {
-      if (data.playerModEventState) {
-        getModPlayerEventStore().mergeSnapshot(data.playerModEventState);
-      }
-      this.getOrCreateModEventManager().initializeForWorld({
-        worldId: loadedWorldId,
-        lifecycle: 'world_load',
-        localPlayerId: this.getLocalModPlayerId(),
-        isMultiplayer: false,
-        isHost: true,
-        savedWorldState: data.world.modEventState,
-      });
-    });
     this.ensureFinitePlayerAndCamera();
     this.emitInventorySnapshot();
     this.emitHud();
@@ -8442,84 +9009,116 @@ export class GameEngine {
     },
   ): Promise<boolean> {
     if (this.multiplayerSessionActive) return false;
-    const modMgr = getModManager();
+    this.modBootSessionToken += 1;
+    const sessionToken = this.modBootSessionToken;
+    this.safeRecoveryModeActive = Boolean(loadOptions?.safeRecoveryMode);
+
+    const modMode: StartupModMode = this.safeRecoveryModeActive
+      ? 'safe_no_mods'
+      : loadOptions?.overrideModSelection?.selectionMode === 'vanilla'
+        ? 'vanilla'
+        : 'modded';
+    this.startupDiagnostics = createInitialStartupDiagnostics(modMode, true);
+    this.patchStartupDiagnostics({ lastStep: 'Reading save slot data...' });
+
     const res = await this.loadManager.loadSlotAsync(slotId);
     if (!res.ok) {
+      this.failWorldStartup(
+        'world',
+        'Reading save slot data',
+        new Error('Save slot failed to load or is corrupted'),
+        'load_slot',
+      );
       this.callbacks.onWorldNotice(UI_TEXT[this.language].loadFailedNotice);
       return false;
     }
 
-    const selectionToApply = loadOptions?.overrideModSelection
-      ? loadOptions.overrideModSelection
-      : res.data.modMetadata
-        ? {
-            selectionMode:
-              res.data.modMetadata.selectionMode === 'vanilla' &&
-              !res.data.modMetadata.mods.some((m) => m.enabled !== false)
-                ? ('vanilla' as const)
-                : res.data.modMetadata.mods.length > 0
-                  ? ('custom' as const)
-                  : ('vanilla' as const),
-            selectedMods: res.data.modMetadata.mods.map((m, idx) => ({
-              modId: m.modId,
-              enabled: m.enabled !== false,
-              loadOrder: m.loadOrder ?? idx,
-            })),
-          }
-        : { selectionMode: 'vanilla' as const, selectedMods: [] };
+    const selectionToApply = this.safeRecoveryModeActive
+      ? { selectionMode: 'vanilla' as const, selectedMods: [] }
+      : loadOptions?.overrideModSelection
+        ? loadOptions.overrideModSelection
+        : res.data.modMetadata
+          ? {
+              selectionMode:
+                res.data.modMetadata.selectionMode === 'vanilla' &&
+                !res.data.modMetadata.mods.some((m) => m.enabled !== false)
+                  ? ('vanilla' as const)
+                  : res.data.modMetadata.mods.length > 0
+                    ? ('custom' as const)
+                    : ('vanilla' as const),
+              selectedMods: res.data.modMetadata.mods.map((m, idx) => ({
+                modId: m.modId,
+                enabled: m.enabled !== false,
+                loadOrder: m.loadOrder ?? idx,
+              })),
+            }
+          : { selectionMode: 'vanilla' as const, selectedMods: [] };
 
-    let modInitWarning: string | null = null;
-    try {
-      await modMgr.initialize();
-      await modMgr.applyWorldModSelection(selectionToApply);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error('[GameEngine] Mod initialization isolated during loadFromSlot:', err);
-      modMgr.recordRuntimeError('mod_runtime', 'init', msg, 'MOD_LOAD_SLOT_INIT_EXCEPTION');
-      modInitWarning = `Mod loading failed cleanly (world continues): ${msg}`;
-    }
-
-    let saveCompat = { hasWarnings: false, issues: [] as Array<{ severity: string }> };
-    try {
-      saveCompat = modMgr.evaluateSaveCompatibility(res.data.modMetadata);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error('[GameEngine] Mod save compatibility check failed:', err);
-      modMgr.recordRuntimeError('mod_runtime', 'compat', msg, 'MOD_SAVE_COMPAT_EXCEPTION');
-    }
-    this.safeRecoveryModeActive = Boolean(loadOptions?.safeRecoveryMode);
+    const resolvedModsMode: StartupModMode = this.safeRecoveryModeActive
+      ? 'safe_no_mods'
+      : selectionToApply.selectionMode === 'vanilla'
+        ? 'vanilla'
+        : 'modded';
+    this.patchStartupDiagnostics({ modsMode: resolvedModsMode });
 
     this.sound.unlock();
     this.sound.playUiClick();
 
-    const loaded = await this.ensureWorldRuntimeLoaded(res.data.world.worldSeed, {
-      x: Number.isFinite(res.data.player.position.x) ? res.data.player.position.x : 0,
-      z: Number.isFinite(res.data.player.position.z) ? res.data.player.position.z : 4,
-    });
+    // Steps 1-7: Create renderer -> scene -> camera -> player -> world -> first frame -> nearby chunks
+    const loaded = await this.ensureWorldRuntimeLoaded(
+      res.data.world.worldSeed,
+      {
+        x: Number.isFinite(res.data.player.position.x) ? res.data.player.position.x : 0,
+        z: Number.isFinite(res.data.player.position.z) ? res.data.player.position.z : 4,
+      },
+      'load_slot',
+    );
     if (!loaded || !this.controller || !this.world) return false;
 
-    this.applyLoadedSave(res.data);
-    this.saveManager.setLastActiveSlot(slotId);
+    try {
+      this.applyLoadedSave(res.data);
+      this.saveManager.setLastActiveSlot(slotId);
+      this.renderSingleFrame(true);
+    } catch (err) {
+      this.failWorldStartup('world', 'Applying loaded world state', err, 'load_slot');
+      return false;
+    }
 
+    // Step 8: Display playable world BEFORE initializing mods/assets/spawns
     this.input?.setTouchMode(this.touchModeEnabled);
     this.worldLifecycleState = 'GAMEPLAY';
     this.setPhase('playing');
+    this.patchStartupDiagnostics({
+      gameLoop: 'RUNNING',
+      lastStep: 'Step 8: Playable world displayed',
+    });
     if (!this.touchModeEnabled && !this.modalOpen) {
       this.input?.requestPointerLock();
     }
+
+    const loadedWorldId = this.activeSaveSlot || res.data.meta.slotId || 'world';
     this.callbacks.onWorldNotice(
-      modInitWarning
-        ? modInitWarning
-        : this.safeRecoveryModeActive
-          ? UI_TEXT[this.language].modsSafeRecoveryEnteredNotice
-          : saveCompat.hasWarnings
-            ? UI_TEXT[this.language].modsCompatWarningNotice(
-                saveCompat.issues.filter((i) => i.severity !== 'info').length,
-              )
-            : UI_TEXT[this.language].loadedNotice(
-                res.data.meta.worldName || this.getSlotDisplayName(slotId),
-              ),
+      this.safeRecoveryModeActive
+        ? UI_TEXT[this.language].modsSafeRecoveryEnteredNotice
+        : UI_TEXT[this.language].loadedNotice(
+            res.data.meta.worldName || this.getSlotDisplayName(slotId),
+          ),
     );
+
+    // Steps 9-12: Async non-blocking mod init -> assets -> events -> spawns
+    this.scheduleAsyncModInitialization({
+      sessionToken,
+      worldId: loadedWorldId,
+      lifecycle: 'world_load',
+      modsMode: resolvedModsMode,
+      selectionToApply,
+      safeRecoveryMode: this.safeRecoveryModeActive,
+      isMultiplayer: false,
+      isHost: true,
+      isRemoteClient: false,
+      savedData: res.data,
+      saveCompatEvalRequired: true,
+    });
     return true;
   }
 
@@ -8532,6 +9131,8 @@ export class GameEngine {
   public async createNewWorld(options: NewWorldOptions): Promise<boolean> {
     this.multiplayerSessionActive = false;
     this.safeRecoveryModeActive = false;
+    this.modBootSessionToken += 1;
+    const sessionToken = this.modBootSessionToken;
     this.worldPreservedModMetadata = null;
     this.preservedUnloadedInventorySlots = [];
     this.preservedUnloadedActiveQuests = [];
@@ -8539,6 +9140,11 @@ export class GameEngine {
     this.preservedUnloadedBuildings = [];
     this.authoritativeMultiplayerConfig = null;
     this.teardownMultiplayerSync();
+
+    const modsMode: StartupModMode = options.modMode === 'vanilla' ? 'vanilla' : 'modded';
+    this.startupDiagnostics = createInitialStartupDiagnostics(modsMode, true);
+    this.emitStartupDiagnostics(true);
+
     const worldId = generateWorldId();
     const cleanName = options.worldName.trim() || 'Oakhollow Valley';
     const seed = Number.isFinite(options.seed)
@@ -8548,155 +9154,141 @@ export class GameEngine {
     this.sound.unlock();
     this.sound.playUiClick();
     this.endNpcDialogue();
-    const modMgr = getModManager();
-    let modInitWarning: string | null = null;
-    try {
-      await modMgr.initialize();
-      if (options.modMode === 'vanilla') {
-        await modMgr.applyWorldModSelection({
-          selectionMode: 'vanilla',
-          selectedMods: [],
-        });
-      } else if (options.modMode === 'modded') {
-        await modMgr.applyWorldModSelection({
-          selectionMode: 'custom',
-          selectedMods: options.selectedMods ?? [],
-        });
-      }
-      this.worldPreservedModMetadata = modMgr.getActiveWorldModMetadata();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error('[GameEngine] Mod initialization isolated during createNewWorld:', err);
-      modMgr.recordRuntimeError('mod_runtime', 'init', msg, 'MOD_NEW_WORLD_INIT_EXCEPTION');
-      modInitWarning = `Mod initialization failed cleanly (world continues): ${msg}`;
-    }
 
-    const loaded = await this.ensureWorldRuntimeLoaded(seed, { x: 0, z: 4 });
+    // Steps 1-7: Renderer -> Scene -> Camera -> Player -> World -> First frame -> Nearby chunks
+    const loaded = await this.ensureWorldRuntimeLoaded(seed, { x: 0, z: 4 }, 'new_world');
     if (!loaded || !this.controller || !this.world) return false;
 
-    this.rebuildWorldForSeed(seed);
-    this.playTimeSeconds = 0;
-    this.autosaveTimer = 0;
-    this.playerLevel = 1;
-    this.playerXp = 0;
-    this.playerCoins = options.worldType === 'creative' ? 500 : options.worldType === 'adventure' ? 50 : 0;
-    this.activeSaveSlot = worldId;
-    this.activeWorldName = cleanName;
-    this.activeWorldType = options.worldType;
-    this.activeDifficulty = options.difficulty;
-    this.activeWorldCreatedAtMs = Date.now();
-    this.hasUnsavedProgress = false;
-    this.unsavedTimer = 0;
+    try {
+      this.rebuildWorldForSeed(seed);
+      this.playTimeSeconds = 0;
+      this.autosaveTimer = 0;
+      this.playerLevel = 1;
+      this.playerXp = 0;
+      this.playerCoins = options.worldType === 'creative' ? 500 : options.worldType === 'adventure' ? 50 : 0;
+      this.activeSaveSlot = worldId;
+      this.activeWorldName = cleanName;
+      this.activeWorldType = options.worldType;
+      this.activeDifficulty = options.difficulty;
+      this.activeWorldCreatedAtMs = Date.now();
+      this.hasUnsavedProgress = false;
+      this.unsavedTimer = 0;
 
-    this.controller.setGameplayModifiers(options.difficulty, options.worldType);
+      this.controller.setGameplayModifiers(options.difficulty, options.worldType);
 
-    this.dialogueEngine.quests.reset();
-    this.dialogueEngine.restoreFlags([]);
-    this.clearStoryLocalEntities();
-    this.storyManager.reset();
-    this.clearSideQuestLocalEntities();
-    this.sideQuestManager.reset();
-    this.trackedQuestSource = 'story';
-    this.aiService.resetAllMemory();
-    this.seedStarterInventory();
-    this.craftingManager.resetProgression();
-    this.syncEquipmentBonuses();
-    this.syncEquippedWeaponFromInventory();
+      this.dialogueEngine.quests.reset();
+      this.dialogueEngine.restoreFlags([]);
+      this.clearStoryLocalEntities();
+      this.storyManager.reset();
+      this.clearSideQuestLocalEntities();
+      this.sideQuestManager.reset();
+      this.trackedQuestSource = 'story';
+      this.aiService.resetAllMemory();
+      this.seedStarterInventory();
+      this.craftingManager.resetProgression();
+      this.syncEquipmentBonuses();
+      this.syncEquippedWeaponFromInventory();
 
-    this.isSleeping = false;
-    this.sleepTimer = 0;
+      this.isSleeping = false;
+      this.sleepTimer = 0;
 
-    this.world.restoreImportantState({
-      discoveredLandmarkIds: ['spawn-glade'],
-      collectedInteractableIds: [],
-      droppedPickups: [],
-      placedBeds: [],
-      placedStations: [],
-      depletedNodes: [],
-      openedChestIds: [],
-    });
-    this.world.wildlife.restoreKilledAnimalIds([]);
-
-    this.timeManager.restoreState({
-      worldHours: 8.5,
-      dayCount: 1,
-      fullDayDurationSeconds: 360,
-      timeScale: 1,
-      paused: false,
-    });
-    this.weatherManager.setWeather('clear', true);
-    this.weatherManager.setDynamicEnabled(true);
-
-    this.controller.reset(0, 4);
-    this.waypoint = null;
-    this.mapManager.resetFog();
-    this.mapManager.revealAround(0, 4, 195);
-    this.lastFogRevealX = 0;
-    this.lastFogRevealZ = 4;
-    this.statAccumTimeSec = 0;
-    this.statAccumDistM = 0;
-    this.lastStatTrackX = 0;
-    this.lastStatTrackZ = 4;
-    ProfileManager.recordGameplayDelta({ worldsCreated: 1 });
-
-    this.combat.dispose();
-    this.combat = this.createCombatManager(this.world.seed);
-    this.wireWorldAndCombatLinks();
-    this.world.villageDev.restoreState(undefined, this.world.village.villages);
-    this.world.farmAnimals.restoreState(
-      undefined,
-      this.world.village.villages,
-      this.getTotalWorldHours(),
-    );
-    this.syncWorldTimeImmediate();
-    this.skyRig.updateSunFollow(this.controller.position);
-    this.world.update(
-      this.elapsed,
-      this.controller.position,
-      this.camera,
-      0,
-      this.timeManager.getWorldHours(),
-      0.16,
-      0.62,
-      this.skyRig,
-      this.getTotalWorldHours(),
-      this.isCurrentlyRaining(),
-    );
-
-    this.isolateModOperation('spawns', () => {
-      this.getOrCreateModSpawner().initializeForWorld({
-        worldSeed: this.world.seed,
-        worldId,
-        lifecycle: 'new_world',
-        isRemoteClient: false,
+      this.world.restoreImportantState({
+        discoveredLandmarkIds: ['spawn-glade'],
+        collectedInteractableIds: [],
+        droppedPickups: [],
+        placedBeds: [],
+        placedStations: [],
+        depletedNodes: [],
+        openedChestIds: [],
       });
-    });
-    this.isolateModOperation('events', () => {
-      this.getOrCreateModEventManager().initializeForWorld({
-        worldId,
-        lifecycle: 'new_world',
-        localPlayerId: this.getLocalModPlayerId(),
-        isMultiplayer: false,
-        isHost: true,
+      this.world.wildlife.restoreKilledAnimalIds([]);
+
+      this.timeManager.restoreState({
+        worldHours: 8.5,
+        dayCount: 1,
+        fullDayDurationSeconds: 360,
+        timeScale: 1,
+        paused: false,
       });
-    });
-    this.ensureFinitePlayerAndCamera();
+      this.weatherManager.setWeather('clear', true);
+      this.weatherManager.setDynamicEnabled(true);
 
-    // Save initial world state immediately so it appears in Load World & Continue
-    this.saveManager.saveToSlot(worldId, this.captureSaveSource(true));
+      this.controller.reset(0, 4);
+      this.waypoint = null;
+      this.mapManager.resetFog();
+      this.mapManager.revealAround(0, 4, 195);
+      this.lastFogRevealX = 0;
+      this.lastFogRevealZ = 4;
+      this.statAccumTimeSec = 0;
+      this.statAccumDistM = 0;
+      this.lastStatTrackX = 0;
+      this.lastStatTrackZ = 4;
+      ProfileManager.recordGameplayDelta({ worldsCreated: 1 });
 
-    this.emitInventorySnapshot();
-    this.emitHud();
+      this.combat.dispose();
+      this.combat = this.createCombatManager(this.world.seed);
+      this.wireWorldAndCombatLinks();
+      this.world.villageDev.restoreState(undefined, this.world.village.villages);
+      this.world.farmAnimals.restoreState(
+        undefined,
+        this.world.village.villages,
+        this.getTotalWorldHours(),
+      );
+      this.syncWorldTimeImmediate();
+      this.skyRig.updateSunFollow(this.controller.position);
+      this.world.update(
+        this.elapsed,
+        this.controller.position,
+        this.camera,
+        0,
+        this.timeManager.getWorldHours(),
+        0.16,
+        0.62,
+        this.skyRig,
+        this.getTotalWorldHours(),
+        this.isCurrentlyRaining(),
+      );
+      this.ensureFinitePlayerAndCamera();
 
+      // Save initial base world state immediately so it appears in Load World & Continue
+      this.saveManager.saveToSlot(worldId, this.captureSaveSource(true));
+
+      this.emitInventorySnapshot();
+      this.emitHud();
+      this.renderSingleFrame(true);
+    } catch (err) {
+      this.failWorldStartup('world', 'Initializing new world state', err, 'new_world');
+      return false;
+    }
+
+    // Step 8: Display playable world BEFORE initializing mods/assets/spawns
     this.input?.setTouchMode(this.touchModeEnabled);
     this.worldLifecycleState = 'GAMEPLAY';
     this.setPhase('playing');
-    if (modInitWarning) {
-      this.callbacks.onWorldNotice(modInitWarning);
-    }
+    this.patchStartupDiagnostics({
+      gameLoop: 'RUNNING',
+      lastStep: 'Step 8: Playable world displayed',
+    });
     if (!this.touchModeEnabled) {
       this.input?.requestPointerLock();
     }
+
+    // Steps 9-12: Async non-blocking mod init -> assets -> entities/events -> spawns
+    this.scheduleAsyncModInitialization({
+      sessionToken,
+      worldId,
+      lifecycle: 'new_world',
+      modsMode,
+      selectionToApply:
+        options.modMode === 'vanilla'
+          ? { selectionMode: 'vanilla', selectedMods: [] }
+          : { selectionMode: 'custom', selectedMods: options.selectedMods ?? [] },
+      safeRecoveryMode: false,
+      isMultiplayer: false,
+      isHost: true,
+      isRemoteClient: false,
+      persistInitialSaveAfterInit: true,
+    });
     return true;
   }
 
@@ -8716,11 +9308,16 @@ export class GameEngine {
   }): Promise<boolean> {
     this.multiplayerSessionActive = true;
     this.safeRecoveryModeActive = false;
+    this.modBootSessionToken += 1;
+    const sessionToken = this.modBootSessionToken;
     this.worldPreservedModMetadata = null;
     this.preservedUnloadedInventorySlots = [];
     this.preservedUnloadedActiveQuests = [];
     this.preservedUnloadedCompletedQuests = [];
     this.preservedUnloadedBuildings = [];
+    this.startupDiagnostics = createInitialStartupDiagnostics('multiplayer', true);
+    this.patchStartupDiagnostics({ lastStep: 'Validating multiplayer mod compatibility...' });
+
     await getModManager().initialize();
     await getModManager().clearWorldModScope();
     const room = this.multiplayerService?.getRoomState();
@@ -8750,6 +9347,7 @@ export class GameEngine {
         : (firstErr?.message ?? UI_TEXT[this.language].mpModCompatMismatchTitle);
       this.multiplayerSessionActive = false;
       this.multiplayerService?.disconnect();
+      this.clearStartupWorldFailure();
       this.callbacks.onWorldNotice(detailedSummary);
       return false;
     }
@@ -8792,7 +9390,7 @@ export class GameEngine {
           z: Number.isFinite(saved.player.position.z) ? saved.player.position.z : 4,
         }
       : { x: 0, z: 4 };
-    const loaded = await this.ensureWorldRuntimeLoaded(seed, spawnHint);
+    const loaded = await this.ensureWorldRuntimeLoaded(seed, spawnHint, 'multiplayer');
     if (!loaded || !this.controller || !this.world) return false;
 
     this.rebuildWorldForSeed(seed);
@@ -9055,27 +9653,6 @@ export class GameEngine {
     this.lastSyncedModSpawnsDigest = '';
     this.pendingModSpawnBatch = [];
     const mpWorldId = this.hostLanWorldSlotId || `mp-${this.world.seed}`;
-    this.isolateModOperation('spawns', () => {
-      const mpSpawner = this.getOrCreateModSpawner();
-      if (isHostRole) {
-        if (saved?.world.modSpawnState) {
-          mpSpawner.restoreSaveState(saved.world.modSpawnState, this.world.seed, mpWorldId);
-        }
-        mpSpawner.initializeForWorld({
-          worldSeed: this.world.seed,
-          worldId: mpWorldId,
-          lifecycle: saved ? 'world_load' : 'new_world',
-          isRemoteClient: false,
-        });
-      } else {
-        mpSpawner.reset({
-          worldSeed: this.world.seed,
-          worldId: mpWorldId,
-          lifecycle: 'world_load',
-          isRemoteClient: true,
-        });
-      }
-    });
 
     const cachedSnap = this.multiplayerService?.getLatestWorldSnapshot?.();
     if (cachedSnap) {
@@ -9083,23 +9660,6 @@ export class GameEngine {
       this.syncLocalMultiplayerState(0.05, true);
     }
 
-    if (isHostRole) {
-      this.sendHostModSpawnsSync(true);
-    }
-
-    this.isolateModOperation('events', () => {
-      if (saved?.playerModEventState) {
-        getModPlayerEventStore().mergeSnapshot(saved.playerModEventState);
-      }
-      this.getOrCreateModEventManager().initializeForWorld({
-        worldId: this.hostLanWorldSlotId || `mp-${this.world.seed}`,
-        lifecycle: saved ? 'world_load' : 'new_world',
-        localPlayerId: this.getLocalModPlayerId(),
-        isMultiplayer: true,
-        isHost: isHostRole,
-        savedWorldState: saved?.world.modEventState,
-      });
-    });
     this.ensureFinitePlayerAndCamera();
 
     if (isLanHost && this.hostLanWorldSlotId) {
@@ -9111,13 +9671,43 @@ export class GameEngine {
 
     this.emitInventorySnapshot();
     this.emitHud();
+    this.renderSingleFrame(true);
 
     this.input?.setTouchMode(this.touchModeEnabled);
     this.worldLifecycleState = 'GAMEPLAY';
     this.setPhase('playing');
+    this.patchStartupDiagnostics({
+      gameLoop: 'RUNNING',
+      lastStep: 'Step 8: Playable world displayed',
+    });
     if (!this.touchModeEnabled) {
       this.input?.requestPointerLock();
     }
+
+    const mpSelection =
+      remoteModMeta && remoteModMeta.mods.length > 0
+        ? {
+            selectionMode: 'custom' as const,
+            selectedMods: remoteModMeta.mods.map((m, idx) => ({
+              modId: m.modId,
+              enabled: m.enabled !== false,
+              loadOrder: m.loadOrder ?? idx,
+            })),
+          }
+        : { selectionMode: 'vanilla' as const, selectedMods: [] };
+
+    this.scheduleAsyncModInitialization({
+      sessionToken,
+      worldId: mpWorldId,
+      lifecycle: saved ? 'world_load' : 'new_world',
+      modsMode: mpSelection.selectionMode === 'custom' ? 'modded' : 'vanilla',
+      selectionToApply: mpSelection,
+      safeRecoveryMode: false,
+      isMultiplayer: true,
+      isHost: isHostRole,
+      isRemoteClient: !isHostRole,
+      savedData: saved,
+    });
     return true;
   }
 
@@ -9154,6 +9744,7 @@ export class GameEngine {
     this.activeMerchantNpcId = null;
     this.activeMerchantVillageId = null;
     this.unloadWorld();
+    this.clearStartupWorldFailure();
     this.setPhase('title');
   }
 
@@ -10097,22 +10688,12 @@ export class GameEngine {
         }
       }
       this.ensureFinitePlayerAndCamera();
-      if (this.postProcessing && !this.isSoftwareGl) {
-        try {
-          this.postProcessing.update(
-            this.timeManager.getNightFactor(),
-            weatherSnap.lightningFlash,
-          );
-          this.postProcessing.render();
-        } catch (ppErr) {
-          if (now - this.tickErrorLastLogMs > 2500) {
-            this.tickErrorLastLogMs = now;
-            console.error('[GameEngine] PostProcessing failed, falling back to direct render:', ppErr);
-          }
-          this.renderer.render(this.scene, this.camera);
-        }
-      } else {
-        this.renderer.render(this.scene, this.camera);
+      this.renderSingleFrame(true);
+      if (this.startupDiagnostics.gameLoop !== 'RUNNING') {
+        this.startupDiagnostics.gameLoop = 'RUNNING';
+      }
+      if (this.startupDiagnostics.active) {
+        this.emitStartupDiagnostics(false);
       }
 
       if (this.debugOverlayEnabled) {
@@ -10137,6 +10718,9 @@ export class GameEngine {
         const msg = err instanceof Error ? err.message : String(err);
         console.error('[GameEngine] Frame tick error recovered:', err);
         getModManager().recordRuntimeError('mod_runtime', 'tick', msg, 'TICK_FRAME_EXCEPTION');
+        this.patchStartupDiagnostics({
+          lastError: `Frame tick error: ${msg}`,
+        });
       }
     } finally {
       this.scheduleNextFrame();
@@ -12096,6 +12680,34 @@ export class GameEngine {
     e.preventDefault();
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    this.frameId = 0;
+    this.patchStartupDiagnostics(
+      {
+        active: true,
+        renderer: 'FAILED',
+        gameLoop: 'STOPPED',
+        webglContextLost: true,
+        lastStep: 'WebGL context lost',
+        lastError: 'WebGL rendering context lost (GPU reset or driver error).',
+      },
+      true,
+    );
+  };
+
+  private handleContextRestored = (): void => {
+    if (this.disposed || !this.worldRuntimeLoaded || !this.renderer) return;
+    this.patchStartupDiagnostics(
+      {
+        renderer: 'READY',
+        webglContextLost: false,
+        lastStep: 'WebGL context restored',
+        lastError: null,
+      },
+      true,
+    );
+    this.handleResize();
+    this.clock.start();
+    this.scheduleNextFrame();
   };
 
   private syncLocalMultiplayerState(dt: number, forceImmediate = false): void {

@@ -366,27 +366,46 @@ export class ModWorldSpawner {
       lifecycle: 'world_load',
       isRemoteClient: false,
     });
-    if (!saveState) return;
-    for (const k of saveState.collectedKeys ?? []) {
-      this.collectedKeys.add(k);
-    }
-    for (const k of saveState.perPlayerCollectedKeys ?? []) {
-      this.perPlayerCollectedKeys.add(k);
-    }
-    for (const k of saveState.oneTimeTriggeredKeys ?? []) {
-      this.oneTimeTriggeredKeys.add(k);
-    }
-    for (const k of saveState.defeatedKeys ?? []) {
-      this.defeatedKeys.add(k);
-    }
-    for (const [k, v] of Object.entries(saveState.respawnTimers ?? {})) {
-      if (typeof v === 'number' && Number.isFinite(v)) {
-        this.respawnTimers.set(k, v);
+    if (!saveState || !isRecord(saveState)) return;
+    if (Array.isArray(saveState.collectedKeys)) {
+      for (const k of saveState.collectedKeys) {
+        if (typeof k === 'string' && k.length > 0) this.collectedKeys.add(k);
       }
     }
-    for (const inst of saveState.instances ?? []) {
-      if (inst?.instanceId) {
-        this.persistedInstances.set(inst.instanceId, { ...inst });
+    if (Array.isArray(saveState.perPlayerCollectedKeys)) {
+      for (const k of saveState.perPlayerCollectedKeys) {
+        if (typeof k === 'string' && k.length > 0) this.perPlayerCollectedKeys.add(k);
+      }
+    }
+    if (Array.isArray(saveState.oneTimeTriggeredKeys)) {
+      for (const k of saveState.oneTimeTriggeredKeys) {
+        if (typeof k === 'string' && k.length > 0) this.oneTimeTriggeredKeys.add(k);
+      }
+    }
+    if (Array.isArray(saveState.defeatedKeys)) {
+      for (const k of saveState.defeatedKeys) {
+        if (typeof k === 'string' && k.length > 0) this.defeatedKeys.add(k);
+      }
+    }
+    if (isRecord(saveState.respawnTimers)) {
+      for (const [k, v] of Object.entries(saveState.respawnTimers)) {
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          this.respawnTimers.set(k, v);
+        }
+      }
+    }
+    if (Array.isArray(saveState.instances)) {
+      for (const inst of saveState.instances) {
+        if (
+          isRecord(inst) &&
+          typeof inst.instanceId === 'string' &&
+          inst.instanceId.length > 0 &&
+          isFiniteCoord(inst.x) &&
+          isFiniteCoord(inst.y) &&
+          isFiniteCoord(inst.z)
+        ) {
+          this.persistedInstances.set(inst.instanceId, { ...inst });
+        }
       }
     }
   }

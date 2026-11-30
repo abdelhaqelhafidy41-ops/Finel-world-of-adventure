@@ -412,10 +412,51 @@ export class ModEventManager {
       }
       if (Array.isArray(saved.pendingRewards)) {
         for (const entry of saved.pendingRewards.slice(0, 128)) {
-          if (entry && typeof entry.id === 'string' && Array.isArray(entry.items) && entry.items.length > 0) {
+          if (
+            entry &&
+            typeof entry === 'object' &&
+            !Array.isArray(entry) &&
+            typeof entry.id === 'string' &&
+            entry.id.trim().length > 0 &&
+            Array.isArray(entry.items) &&
+            entry.items.length > 0
+          ) {
+            const safeItems = entry.items
+              .filter(
+                (it): it is { itemId: string; count: number; equip?: boolean } =>
+                  Boolean(
+                    it &&
+                      typeof it === 'object' &&
+                      typeof it.itemId === 'string' &&
+                      it.itemId.trim().length > 0 &&
+                      typeof it.count === 'number' &&
+                      Number.isFinite(it.count) &&
+                      it.count > 0,
+                  ),
+              )
+              .map((it) => ({
+                itemId: it.itemId,
+                count: Math.max(1, Math.floor(it.count)),
+                ...(typeof it.equip === 'boolean' ? { equip: it.equip } : {}),
+              }));
+            if (safeItems.length === 0) continue;
             next.pendingRewards.push({
-              ...entry,
-              items: entry.items.map((it) => ({ ...it })),
+              id: entry.id,
+              modId: typeof entry.modId === 'string' ? entry.modId : '',
+              eventId: typeof entry.eventId === 'string' ? entry.eventId : '',
+              fullEventId: typeof entry.fullEventId === 'string' ? entry.fullEventId : '',
+              playerScopeId:
+                typeof entry.playerScopeId === 'string' ? entry.playerScopeId : this.localPlayerId,
+              worldId: typeof entry.worldId === 'string' ? entry.worldId : this.worldId,
+              items: safeItems,
+              createdAt:
+                typeof entry.createdAt === 'number' && Number.isFinite(entry.createdAt)
+                  ? entry.createdAt
+                  : Date.now(),
+              attempts:
+                typeof entry.attempts === 'number' && Number.isFinite(entry.attempts)
+                  ? Math.max(0, Math.floor(entry.attempts))
+                  : 0,
             });
           }
         }

@@ -688,6 +688,31 @@ export const CreateWorldScreen: React.FC<CreateWorldScreenProps> = ({
           >
             {t.createWorldBtn}
           </button>
+          {modMode === 'modded' && (
+            <button
+              type="button"
+              data-testid="create-world-start-without-mods-btn"
+              onClick={() => {
+                const cleaned = worldName.trim();
+                if (!cleaned) {
+                  setNameError(t.worldNameRequiredError);
+                  return;
+                }
+                setNameError(null);
+                onCreateWorld({
+                  worldName: cleaned.slice(0, 40),
+                  seed: parseSeedInput(seedInput),
+                  worldType,
+                  difficulty,
+                  modMode: 'vanilla',
+                  selectedMods: [],
+                });
+              }}
+              className="min-h-[48px] px-4 py-3 rounded-xl bg-[#162b21] hover:bg-[#1f3b2d] border border-[#3a634d] text-xs sm:text-sm font-semibold text-[#e6eee4] transition-colors cursor-pointer"
+            >
+              {t.worldModsStartWithoutModsBtn}
+            </button>
+          )}
           <button
             type="button"
             data-testid="create-world-back-btn"

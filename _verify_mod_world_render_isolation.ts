@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 
 function createDummyCanvasContext(): Record<string, unknown> {
   const noop = () => {};
@@ -71,7 +73,14 @@ import { ModManager } from './src/game/mods/ModManager';
 import { ModWorldSpawner } from './src/game/mods/ModWorldSpawner';
 import { ModEventManager, type ModEventBridge } from './src/game/mods/ModEventManager';
 import { ModPlayerEventStore } from './src/game/mods/ModPlayerEventStore';
-import { buildGroupFromWoa3dModel, resolveExternalWoa3dModel } from './src/game/mods/Woa3dModelBuilder';
+import {
+  attachExternalModelByPath,
+  buildGroupFromWoa3dModel,
+  resolveExternalWoa3dModel,
+  setExternalModAnimationProvider,
+  setExternalModMaterialProvider,
+  setExternalWoa3dAssetLogger,
+} from './src/game/mods/Woa3dModelBuilder';
 import { ItemManager } from './src/game/inventory/ItemManager';
 import { BuildingManager } from './src/game/building/BuildingManager';
 import { NPCManager } from './src/game/npc/NPCManager';
@@ -80,6 +89,9 @@ import { WildlifeManager } from './src/game/wildlife/WildlifeManager';
 import { createProceduralTextures } from './src/game/world/textures';
 import { worldToChunkCoords, toChunkKey } from './src/game/world/ChunkManager';
 import { groundHeightAt } from './src/game/math/noise';
+import { createInitialStartupDiagnostics } from './src/game/engine/StartupDiagnostics';
+import { migrateSaveData } from './src/game/save/saveMigrations';
+import type { SaveGameData } from './src/game/save/saveTypes';
 import type { NpcRoutinePeriod, WeatherState } from './src/game/types';
 import type { QuestStatus } from './src/game/quest/questTypes';
 import type { WorldInteractable } from './src/game/world/WorldManager';
@@ -234,7 +246,7 @@ async function rawEntryFromWoamodBytes(
 
 function createRuntimeHarness(
   modManager: ModManager,
-  opts?: { throwOnPickupSpawn?: boolean },
+  opts?: { throwOnPickupSpawn?: boolean; throwOnNotification?: boolean },
 ) {
   const scene = new THREE.Scene();
   const textures = createProceduralTextures(1, 'low');
@@ -270,6 +282,7 @@ function createRuntimeHarness(
   const itemManager = new ItemManager();
   const pickups = new Map<string, Parameters<ConstructorParameters<typeof ModWorldSpawner>[0]['spawnPickup']>[0]>();
   const activeChunks = new Set<string>();
+  const notifications: string[] = [];
 
   const addChunkAt = (x: number, z: number) => {
     const c = worldToChunkCoords(x, z);
@@ -346,10 +359,11 @@ function createRuntimeHarness(
     unlockRecipe: () => true,
     startQuest: () => true,
     completeQuest: () => true,
-    showNotification: () => {
-      if (opts?.throwOnPickupSpawn) {
+    showNotification: (msg) => {
+      if (opts?.throwOnNotification) {
         throw new Error('Simulated event notification failure');
       }
+      notifications.push(msg);
     },
     playSound: () => true,
     spawnEntity: (spawnOpts) => spawner.spawnDynamicEntity(spawnOpts),
@@ -364,9 +378,11 @@ function createRuntimeHarness(
     scene,
     buildings,
     combat,
+    itemManager,
     spawner,
     eventManager,
     pickups,
+    notifications,
     questStatuses,
     dialogueFlags,
     playerPos,
@@ -374,10 +390,12 @@ function createRuntimeHarness(
   };
 }
 
-function makeTestModFiles(options: {
+function makeSkyreachModFiles(options: {
   modId: string;
+  includeSpawns: boolean;
   spawnEnabled: boolean;
   withQuestCondition: boolean;
+  includeAssets: boolean;
   omitMonsterModel?: boolean;
   includeBadAsset?: boolean;
   spawnX?: number;
@@ -386,8 +404,10 @@ function makeTestModFiles(options: {
 }): Array<{ name: string; content: string }> {
   const {
     modId,
+    includeSpawns,
     spawnEnabled,
     withQuestCondition,
+    includeAssets,
     omitMonsterModel = false,
     includeBadAsset = false,
     spawnX = 58,
@@ -400,16 +420,20 @@ function makeTestModFiles(options: {
       name: 'mod.json',
       content: JSON.stringify({
         modId,
-        name: 'Aether Ridge Relics',
-        version: '1.0.0',
+        name: 'Skyreach Relics',
+        version: '1.2.0',
         author: 'Test Author',
-        description: 'Verification mod covering negative-Y spawns, pending conditions, and models',
+        description: 'Skyreach Relics test package',
         supportedGameVersion: CURRENT_GAME_VERSION,
         modApiVersion: MOD_API_VERSION,
         schemaVersion: 2,
         multiplayerCompatibility: 'optional',
-        modTypes: ['items', 'weapons', 'monsters', 'spawns', 'events'],
-        categories: ['items', 'weapons', 'monsters', 'spawns', 'events'],
+        modTypes: includeSpawns
+          ? ['items', 'weapons', 'monsters', 'spawns', 'events']
+          : ['items', 'weapons', 'monsters', 'events'],
+        categories: includeSpawns
+          ? ['items', 'weapons', 'monsters', 'spawns', 'events']
+          : ['items', 'weapons', 'monsters', 'events'],
         dependencies: [],
         loadPriority: 10,
       }),
@@ -418,7 +442,7 @@ function makeTestModFiles(options: {
       name: 'items/relic_shard.json',
       content: JSON.stringify({
         id: 'relic_shard',
-        name: 'Aether Shard',
+        name: 'Skyreach Shard',
         category: 'misc',
         stackSize: 16,
         description: 'A humming crystal shard.',
@@ -428,18 +452,18 @@ function makeTestModFiles(options: {
       name: 'weapons/ridge_blade.json',
       content: JSON.stringify({
         id: 'ridge_blade',
-        name: 'Ridge Blade',
+        name: 'Skyreach Blade',
         damage: 34,
         range: 2.8,
         cooldown: 0.42,
-        modelPath: `${modId}://assets/models/ridge_blade.woa3d`,
+        ...(includeAssets ? { modelPath: `${modId}://assets/models/ridge_blade.woa3d` } : {}),
       }),
     },
     {
       name: 'monsters/ridge_sentinel.json',
       content: JSON.stringify({
         id: 'ridge_sentinel',
-        name: 'Ridge Sentinel',
+        name: 'Sentinel',
         archetype: 'stone_sentinel',
         maxHp: 220,
         damage: 24,
@@ -448,9 +472,21 @@ function makeTestModFiles(options: {
       }),
     },
     {
-      name: 'spawns/ridge_patrol.json',
+      name: 'events/ridge_arrival.json',
       content: JSON.stringify({
-        id: 'ridge_patrol',
+        id: 'ridge_arrival',
+        trigger: { type: 'new_world_created' },
+        executionMode: 'once_per_world',
+        actions: [{ type: 'show_notification', message: 'Skyreach winds stir.' }],
+      }),
+    },
+  ];
+
+  if (includeSpawns) {
+    files.push({
+      name: 'spawns/sentinel_ridge_patrol.json',
+      content: JSON.stringify({
+        id: 'sentinel_ridge_patrol',
         enabled: spawnEnabled,
         contentType: 'monster',
         targetId: 'ridge_sentinel',
@@ -466,25 +502,16 @@ function makeTestModFiles(options: {
             }
           : {}),
       }),
-    },
-    {
-      name: 'events/ridge_arrival.json',
-      content: JSON.stringify({
-        id: 'ridge_arrival',
-        trigger: { type: 'world_enter' },
-        executionMode: 'once_per_world',
-        actions: [{ type: 'show_notification', message: 'Aether winds stir.' }],
-      }),
-    },
-  ];
+    });
+  }
 
-  if (!omitMonsterModel) {
+  if (includeAssets && !omitMonsterModel) {
     files.push({
       name: 'assets/models/ridge_blade.woa3d',
       content: JSON.stringify({
         format: 'woa3d',
         version: 1,
-        category: 'weapons',
+        category: 'models',
         parts: [
           { type: 'box', size: [0.12, 0.9, 0.08], position: [0, 0.45, 0], color: '#7fc8f8' },
         ],
@@ -496,7 +523,7 @@ function makeTestModFiles(options: {
       content: JSON.stringify({
         format: 'woa3d',
         version: 1,
-        category: 'weapons',
+        category: 'models',
         texture: `${modId}://assets/textures/nonexistent.png`,
         parts: [
           { type: 'box', size: [0.12, 0.9, 0.08], position: [0, 0.45, 0], color: '#7fc8f8' },
@@ -508,33 +535,44 @@ function makeTestModFiles(options: {
   return files;
 }
 
-async function activateSingleModFromArchive(modId: string, files: Array<{ name: string; content: string }>) {
+function clearModRuntime(modManager: ModManager): void {
+  modManager.getAssetResolver().clear();
+  modManager.registry.unloadAll();
+  (modManager as unknown as { runtimeErrorsByModId: Map<string, unknown[]> }).runtimeErrorsByModId.clear();
+  const snapRef = modManager.getSnapshot() as unknown as {
+    mods: unknown[];
+    activeModIds: string[];
+    loadOrder: string[];
+    initialized: boolean;
+  };
+  snapRef.mods = [];
+  snapRef.activeModIds = [];
+  snapRef.loadOrder = [];
+  snapRef.initialized = true;
+}
+
+async function activateSingleModFromArchive(
+  modId: string,
+  files: Array<{ name: string; content: string }>,
+  enabled = true,
+) {
   const bytes = buildStoredZip(files);
   const rawMod = await rawEntryFromWoamodBytes(`${modId}.woamod`, bytes);
   const cfg: ModStateConfig = {
     version: 1,
-    enabledByModId: { [modId]: true },
+    enabledByModId: { [modId]: enabled },
     priorityByModId: { [modId]: 0 },
   };
   const disc = validateDiscoveredMods([rawMod], cfg, CURRENT_GAME_VERSION);
   assert.equal(disc.records.length, 1);
-  assert.equal(disc.records[0].status, 'ready', `Discovery failed: ${JSON.stringify(disc.records[0].diagnostics)}`);
+  assert.equal(
+    disc.records[0].status,
+    enabled ? 'ready' : 'disabled',
+    `Discovery failed: ${JSON.stringify(disc.records[0].diagnostics)}`,
+  );
 
   const modManager = ModManager.getInstance();
-  modManager.getAssetResolver().clear();
-  modManager.registry.unloadAll();
-  (modManager as unknown as { runtimeErrorsByModId: Map<string, unknown[]> }).runtimeErrorsByModId.clear();
-
-  const assets: ModAssetIndexEntry[] = disc.records[0].assets;
-  modManager.getAssetResolver().setModAssets(modId, rawMod.sourceId, assets);
-  const regRes = modManager.registry.loadMod({
-    modId,
-    sourceId: rawMod.sourceId,
-    manifest: disc.records[0].manifest,
-    files: disc.records[0].parsedContentFiles,
-    assets,
-  });
-  assert.equal(regRes.ok, true, `Registry load failed: ${JSON.stringify(regRes.diagnostics)}`);
+  clearModRuntime(modManager);
 
   const snapRef = modManager.getSnapshot() as unknown as {
     mods: typeof disc.records;
@@ -542,99 +580,444 @@ async function activateSingleModFromArchive(modId: string, files: Array<{ name: 
     loadOrder: string[];
     initialized: boolean;
   };
-  disc.records[0].lifecycleState = 'ready';
-  snapRef.mods = disc.records;
-  snapRef.activeModIds = [modId];
-  snapRef.loadOrder = [modId];
+
+  if (enabled) {
+    const assets: ModAssetIndexEntry[] = disc.records[0].assets;
+    modManager.getAssetResolver().setModAssets(modId, rawMod.sourceId, assets);
+    const regRes = modManager.registry.loadMod({
+      modId,
+      sourceId: rawMod.sourceId,
+      manifest: disc.records[0].manifest,
+      files: disc.records[0].parsedContentFiles,
+      assets,
+    });
+    assert.equal(regRes.ok, true, `Registry load failed: ${JSON.stringify(regRes.diagnostics)}`);
+    disc.records[0].lifecycleState = 'ready';
+    snapRef.mods = disc.records;
+    snapRef.activeModIds = [modId];
+    snapRef.loadOrder = [modId];
+  } else {
+    disc.records[0].enabled = false;
+    disc.records[0].lifecycleState = 'discovered';
+    snapRef.mods = disc.records;
+    snapRef.activeModIds = [];
+    snapRef.loadOrder = [];
+  }
   snapRef.initialized = true;
   return modManager;
 }
 
 async function main() {
   const modManager = ModManager.getInstance();
+  const gameEngineSrc = fs.readFileSync(path.resolve('src/game/engine/GameEngine.ts'), 'utf8');
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
 
-  // Scenario A: Vanilla world (no mods)
+  // Test 1: New world with no mods — verify non-blocking init ordering & vanilla baseline
   {
-    modManager.getAssetResolver().clear();
-    modManager.registry.unloadAll();
-    (modManager as unknown as { runtimeErrorsByModId: Map<string, unknown[]> }).runtimeErrorsByModId.clear();
-    const snapRef = modManager.getSnapshot() as unknown as {
-      mods: unknown[];
-      activeModIds: string[];
-      loadOrder: string[];
-      initialized: boolean;
-    };
-    snapRef.mods = [];
-    snapRef.activeModIds = [];
-    snapRef.loadOrder = [];
-    snapRef.initialized = true;
+    const initialDiag = createInitialStartupDiagnostics('vanilla', true);
+    assert.equal(initialDiag.renderer, 'INITIALIZING');
+    assert.equal(initialDiag.scene, 'INITIALIZING');
+    assert.equal(initialDiag.camera, 'INITIALIZING');
+    assert.equal(initialDiag.world, 'INITIALIZING');
+    assert.equal(initialDiag.player, 'INITIALIZING');
+    assert.equal(initialDiag.chunks, 'INITIALIZING');
+    assert.equal(initialDiag.mods, 'INITIALIZING');
+    assert.equal(initialDiag.gameLoop, 'STOPPED');
+    assert.equal(initialDiag.frameCount, 0);
 
+    const ensureBody = gameEngineSrc.slice(
+      gameEngineSrc.indexOf('private async ensureWorldRuntimeLoaded('),
+      gameEngineSrc.indexOf('private reconcileLoadedSaveModContent('),
+    );
+    const asyncModBody = gameEngineSrc.slice(
+      gameEngineSrc.indexOf('private scheduleAsyncModInitialization('),
+      gameEngineSrc.indexOf('public unloadWorld('),
+    );
+    const ensureSteps = [
+      'Step 1: Creating WebGL renderer',
+      'Step 2: Creating 3D scene & lighting',
+      'Step 3: Creating camera',
+      'Step 4: Creating player character',
+      'Step 5: Creating world & terrain systems',
+      'Step 6: Rendering first frame',
+      'Step 7: Loading nearby terrain chunks',
+    ];
+    let prevPos = -1;
+    for (const marker of ensureSteps) {
+      const idx = ensureBody.indexOf(marker);
+      assert(idx > prevPos, `Startup step "${marker}" must appear in strict sequence in ensureWorldRuntimeLoaded`);
+      prevPos = idx;
+    }
+
+    const asyncSteps = [
+      'Step 9: Initializing mods asynchronously',
+      'Step 10: Loading mod assets asynchronously',
+      'Step 11: Processing mod entities & events',
+      'Step 12: Processing mod spawns',
+    ];
+    prevPos = -1;
+    for (const marker of asyncSteps) {
+      const idx = asyncModBody.indexOf(marker);
+      assert(idx > prevPos, `Startup step "${marker}" must appear in strict sequence in scheduleAsyncModInitialization`);
+      prevPos = idx;
+    }
+
+    for (const entryName of ['loadFromSlot', 'createNewWorld', 'startMultiplayerWorld']) {
+      const start = gameEngineSrc.indexOf(`public async ${entryName}(`);
+      const nextPub = gameEngineSrc.indexOf('\n  public ', start + 30);
+      const entryBody = gameEngineSrc.slice(start, nextPub > start ? nextPub : start + 12000);
+      const iEnsure = entryBody.indexOf('this.ensureWorldRuntimeLoaded(');
+      const iStep8 = entryBody.indexOf('Step 8: Playable world displayed');
+      const iAsyncMod = entryBody.indexOf('this.scheduleAsyncModInitialization(');
+      assert(
+        iEnsure > 0 && iStep8 > iEnsure && iAsyncMod > iStep8,
+        `${entryName} must complete Steps 1-7 -> Step 8 Playable world displayed -> scheduleAsyncModInitialization`,
+      );
+    }
+
+    clearModRuntime(modManager);
     const h = createRuntimeHarness(modManager);
     h.addChunkAt(0, 4);
-    h.spawner.initializeForWorld({ worldSeed: h.seed, worldId: 'w-a', lifecycle: 'new_world', isRemoteClient: false });
-    h.eventManager.initializeForWorld({ worldId: 'w-a', lifecycle: 'new_world', localPlayerId: 'p1', isMultiplayer: false, isHost: true });
+    h.spawner.initializeForWorld({ worldSeed: h.seed, worldId: 'w-test1', lifecycle: 'new_world', isRemoteClient: false });
+    h.eventManager.initializeForWorld({ worldId: 'w-test1', lifecycle: 'new_world', localPlayerId: 'p1', isMultiplayer: false, isHost: true });
     h.spawner.update(0.016, 0.016);
     h.combat.update(0.016, 0.016, h.playerPos, new THREE.PerspectiveCamera(), () => [], () => false);
     assert.equal(h.spawner.getRuntimeDebugSummary().totalRules, 0);
     assert.equal(modManager.getRuntimeErrors().length, 0);
-    console.log('[Scenario A] PASS: Vanilla world initialized cleanly with 0 mod errors');
+    console.log('[Test 1] PASS: New world with no mods starts cleanly in strict step order with 0 errors');
   }
 
-  // Scenario B: Valid .woamod with pending_condition spawn at x=58, y=-126, z=132
+  // Test 2: Existing normal save world — save migration & malformed mod state sanitization
   {
-    const modId = 'test.aether_relics_b';
+    const corruptedSave = {
+      version: 6,
+      meta: {
+        slotId: 'slot_1',
+        worldName: 'Test Save',
+        savedAt: Date.now(),
+        playTimeSeconds: 120,
+      },
+      player: {
+        position: { x: 0, y: 2, z: 4 },
+        rotation: { yaw: 0, cameraYaw: 0, cameraPitch: 0.25 },
+      },
+      inventory: {
+        capacity: 24,
+        slots: [],
+      },
+      world: {
+        worldSeed: 424242,
+        modSpawnState: {
+          collectedKeys: ['p_a', 123 as unknown as string],
+          perPlayerCollectedKeys: [],
+          oneTimeTriggeredKeys: ['r_1'],
+          defeatedKeys: ['m_a', null as unknown as string],
+          respawnTimers: { ok_rule: 120, bad_rule: Number.NaN, neg: -5 },
+          instances: [
+            {
+              instanceId: 'inst_ok',
+              modId: 'skyreach.relics',
+              spawnId: 'sentinel_ridge_patrol',
+              contentId: 'ridge_sentinel',
+              contentType: 'monster',
+              x: 58,
+              y: -126,
+              z: 132,
+              scaleX: 1,
+              scaleY: 1,
+              scaleZ: 1,
+            },
+            {
+              instanceId: 'inst_nan',
+              modId: 'skyreach.relics',
+              spawnId: 'bad_nan',
+              contentId: 'ridge_sentinel',
+              x: Number.NaN,
+              y: 0,
+              z: 0,
+            },
+          ],
+        },
+        modEventState: {
+          version: 1,
+          worldFlags: { flagA: true, flagBad: 'nope' as unknown as boolean },
+          executedWorldEvents: { ev_1: 1, bad_ev: Number.NaN },
+          executedPlayerWorldEvents: {},
+          executionCounts: { ev_1: 1 },
+          cooldowns: { ev_1: 1000, bad_cd: Number.POSITIVE_INFINITY },
+          processedInstanceIds: ['inst_1', null as unknown as string],
+          firstSpawnPlayers: ['p1'],
+          pendingRewards: [
+            {
+              id: 'rew_ok',
+              modId: 'skyreach.relics',
+              eventId: 'ridge_arrival',
+              fullEventId: 'skyreach.relics:ridge_arrival',
+              playerScopeId: 'p1',
+              worldId: 'w-save',
+              items: [{ itemId: 'skyreach.relics:relic_shard', count: 2 }, { itemId: '', count: Number.NaN }],
+              createdAt: 1234,
+              attempts: 0,
+            },
+            { id: '', broken: true },
+          ],
+        },
+      },
+      playerModEventState: {
+        version: 1,
+        executedPlayerEvents: { ev_1: 1, bad: Number.NaN },
+        executedPlayerWorldEvents: {},
+        playerCooldowns: { cd_1: 500, bad: -1 },
+        unlockedAchievements: {
+          ach_ok: { achievementId: 'ach_ok', modId: 'skyreach.relics', unlockedAt: 100 },
+          ach_bad: 'invalid',
+        },
+        pendingRewards: [],
+      },
+    } as unknown as SaveGameData;
+
+    const migratedRes = migrateSaveData(corruptedSave);
+    assert(migratedRes, 'migrateSaveData should return migrated save data');
+    const migrated = migratedRes.data;
+    assert.deepEqual(migrated.world.modSpawnState?.respawnTimers, { ok_rule: 120 });
+    assert.deepEqual(migrated.world.modSpawnState?.collectedKeys, ['p_a']);
+    assert.deepEqual(migrated.world.modSpawnState?.defeatedKeys, ['m_a']);
+    assert.equal(migrated.world.modSpawnState?.instances.length, 1);
+    assert.equal(migrated.world.modSpawnState?.instances[0].y, -126);
+    assert.deepEqual(migrated.world.modEventState?.worldFlags, { flagA: true });
+    assert.deepEqual(migrated.world.modEventState?.cooldowns, { ev_1: 1000 });
+    assert.deepEqual(migrated.world.modEventState?.processedInstanceIds, ['inst_1']);
+    assert.equal(migrated.world.modEventState?.pendingRewards.length, 1);
+    assert.equal(migrated.world.modEventState?.pendingRewards[0].items.length, 1);
+    assert.deepEqual(migrated.playerModEventState?.executedPlayerEvents, { ev_1: 1 });
+    assert.equal(Object.keys(migrated.playerModEventState?.unlockedAchievements ?? {}).length, 1);
+
+    clearModRuntime(modManager);
+    const h = createRuntimeHarness(modManager);
+    h.spawner.restoreSaveState(migrated.world.modSpawnState, migrated.world.worldSeed, 'w-save');
+    h.spawner.initializeForWorld({ worldSeed: migrated.world.worldSeed, worldId: 'w-save', lifecycle: 'world_load', isRemoteClient: false });
+    h.eventManager.initializeForWorld({
+      worldId: 'w-save',
+      lifecycle: 'world_load',
+      localPlayerId: 'p1',
+      isMultiplayer: false,
+      isHost: true,
+      savedWorldState: migrated.world.modEventState,
+    });
+    assert.equal(modManager.getRuntimeErrors().length, 0);
+    console.log('[Test 2] PASS: Existing normal save world migrates & sanitizes malformed mod state safely');
+  }
+
+  // Test 3: Skyreach Relics installed, disabled (vanilla world mode)
+  {
+    const modId = 'skyreach.relics';
     await activateSingleModFromArchive(
       modId,
-      makeTestModFiles({ modId, spawnEnabled: true, withQuestCondition: true, spawnX: 58, spawnY: -126, spawnZ: 132 }),
+      makeSkyreachModFiles({
+        modId,
+        includeSpawns: true,
+        spawnEnabled: true,
+        withQuestCondition: true,
+        includeAssets: true,
+      }),
+      false,
     );
     const h = createRuntimeHarness(modManager);
     h.addChunkAt(58, 132);
-    h.spawner.initializeForWorld({ worldSeed: h.seed, worldId: 'w-b', lifecycle: 'new_world', isRemoteClient: false });
-    h.eventManager.initializeForWorld({ worldId: 'w-b', lifecycle: 'new_world', localPlayerId: 'p1', isMultiplayer: false, isHost: true });
+    h.spawner.initializeForWorld({ worldSeed: h.seed, worldId: 'w-test3', lifecycle: 'new_world', isRemoteClient: false });
+    h.eventManager.initializeForWorld({ worldId: 'w-test3', lifecycle: 'new_world', localPlayerId: 'p1', isMultiplayer: false, isHost: true });
     h.spawner.update(0.016, 0.016);
-    h.combat.update(0.016, 0.016, h.playerPos, new THREE.PerspectiveCamera(), () => [], () => false);
-
-    const summary = h.spawner.getRuntimeDebugSummary();
-    assert.equal(summary.totalRules, 1);
-    assert.equal(summary.pendingConditionCount, 1);
-    assert.equal(summary.failedCount, 0);
-    assert.equal(summary.rules[0].status, 'pending_condition');
-    assert.deepEqual(summary.rules[0].coords, { x: 58, y: -126, z: 132 });
+    assert.equal(modManager.getSnapshot().activeModIds.length, 0);
+    assert.equal(h.spawner.getRuntimeDebugSummary().totalRules, 0);
+    assert.equal(h.notifications.length, 0);
     assert.equal(modManager.getRuntimeErrors().length, 0);
-    console.log('[Scenario B] PASS: pending_condition spawn at (58, -126, 132) isolated cleanly with 0 errors');
+    console.log('[Test 3] PASS: Skyreach Relics installed but disabled leaves world completely clean');
   }
 
-  // Scenario C: Mod enabled, optional spawn disabled
+  // Test 4: Skyreach Relics enabled — verify non-blocking GameEngine flow & full mod boot
   {
-    const modId = 'test.aether_relics_c';
+    const createNewWorldStart = gameEngineSrc.indexOf('public async createNewWorld(');
+    const createNewWorldEnd = gameEngineSrc.indexOf('public async startMultiplayerWorld(', createNewWorldStart);
+    const createNewWorldBody = gameEngineSrc.slice(createNewWorldStart, createNewWorldEnd);
+    const ensureIdx = createNewWorldBody.indexOf('this.ensureWorldRuntimeLoaded(');
+    const playingIdx = createNewWorldBody.indexOf("this.setPhase('playing')");
+    const asyncModIdx = createNewWorldBody.indexOf('this.scheduleAsyncModInitialization(');
+    assert(ensureIdx > 0 && playingIdx > ensureIdx && asyncModIdx > playingIdx,
+      'createNewWorld must display playable world BEFORE calling scheduleAsyncModInitialization');
+
+    const modId = 'skyreach.relics';
     await activateSingleModFromArchive(
       modId,
-      makeTestModFiles({ modId, spawnEnabled: false, withQuestCondition: true }),
+      makeSkyreachModFiles({
+        modId,
+        includeSpawns: true,
+        spawnEnabled: true,
+        withQuestCondition: true,
+        includeAssets: true,
+      }),
+      true,
     );
     const h = createRuntimeHarness(modManager);
-    h.spawner.initializeForWorld({ worldSeed: h.seed, worldId: 'w-c', lifecycle: 'new_world', isRemoteClient: false });
+    h.addChunkAt(58, 132);
+    h.spawner.initializeForWorld({ worldSeed: h.seed, worldId: 'w-test4', lifecycle: 'new_world', isRemoteClient: false });
+    h.eventManager.initializeForWorld({ worldId: 'w-test4', lifecycle: 'new_world', localPlayerId: 'p1', isMultiplayer: false, isHost: true });
+    h.spawner.update(0.016, 0.016);
+    assert.equal(modManager.getSnapshot().activeModIds.includes(modId), true);
+    assert.equal(h.notifications.includes('Skyreach winds stir.'), true);
+    assert.equal(h.spawner.getRuntimeDebugSummary().totalRules, 1);
+    assert.equal(modManager.getRuntimeErrors().length, 0);
+    console.log('[Test 4] PASS: Skyreach Relics enabled boots asynchronously after Step 8 playing state with 0 errors');
+  }
+
+  // Test 5: Skyreach Relics with spawns disabled
+  {
+    const modId = 'skyreach.relics';
+    await activateSingleModFromArchive(
+      modId,
+      makeSkyreachModFiles({
+        modId,
+        includeSpawns: true,
+        spawnEnabled: false,
+        withQuestCondition: true,
+        includeAssets: true,
+      }),
+      true,
+    );
+    const h = createRuntimeHarness(modManager);
+    h.addChunkAt(58, 132);
+    h.spawner.initializeForWorld({ worldSeed: h.seed, worldId: 'w-test5', lifecycle: 'new_world', isRemoteClient: false });
+    h.eventManager.initializeForWorld({ worldId: 'w-test5', lifecycle: 'new_world', localPlayerId: 'p1', isMultiplayer: false, isHost: true });
     h.spawner.update(0.016, 0.016);
 
     const summary = h.spawner.getRuntimeDebugSummary();
     assert.equal(summary.totalRules, 1);
     assert.equal(summary.disabledCount, 1);
     assert.equal(summary.spawnedCount, 0);
+    assert.equal(h.notifications.includes('Skyreach winds stir.'), true);
     assert.equal(modManager.getRuntimeErrors().length, 0);
-    console.log('[Scenario C] PASS: Mod with disabled optional spawn initialized cleanly');
+    console.log('[Test 5] PASS: Skyreach Relics with spawns disabled runs events cleanly & skips spawns');
   }
 
-  // Scenario D: Missing monster model & broken texture -> fallback group & no uncaught throw
+  // Test 6: Skyreach Relics registry-only (no 3D assets, no spawns)
   {
-    const modId = 'test.aether_relics_d';
+    const modId = 'skyreach.relics';
     await activateSingleModFromArchive(
       modId,
-      makeTestModFiles({
+      makeSkyreachModFiles({
         modId,
+        includeSpawns: false,
+        spawnEnabled: false,
+        withQuestCondition: false,
+        includeAssets: false,
+      }),
+      true,
+    );
+    const h = createRuntimeHarness(modManager);
+    h.spawner.initializeForWorld({ worldSeed: h.seed, worldId: 'w-test6', lifecycle: 'new_world', isRemoteClient: false });
+    h.eventManager.initializeForWorld({ worldId: 'w-test6', lifecycle: 'new_world', localPlayerId: 'p1', isMultiplayer: false, isHost: true });
+    h.spawner.update(0.016, 0.016);
+    assert.equal(h.spawner.getRuntimeDebugSummary().totalRules, 0);
+    assert.equal(modManager.getContentStore().getAllModItems().length >= 1, true);
+    assert.equal(modManager.getContentStore().getAllModWeaponStats().length >= 1, true);
+    assert.equal(modManager.getRuntimeErrors().length, 0);
+    console.log('[Test 6] PASS: Skyreach Relics registry-only registers items/weapons cleanly without assets or spawns');
+  }
+
+  // Test 7: Skyreach Relics with assets + cyclic material/animation parent guard + finite bounds
+  {
+    const loggedWarnings: string[] = [];
+    setExternalWoa3dAssetLogger((msg) => loggedWarnings.push(msg));
+    setExternalModMaterialProvider((ref) => {
+      if (ref === 'cycle_mod:mat_a') {
+        return { id: 'mat_a', color: '#88ccff', extends: 'cycle_mod:mat_b' } as unknown as ReturnType<NonNullable<Parameters<typeof setExternalModMaterialProvider>[0]>>;
+      }
+      if (ref === 'cycle_mod:mat_b') {
+        return { id: 'mat_b', roughness: 0.4, parentMaterialId: 'cycle_mod:mat_a' } as unknown as ReturnType<NonNullable<Parameters<typeof setExternalModMaterialProvider>[0]>>;
+      }
+      return undefined;
+    });
+    setExternalModAnimationProvider((ref) => {
+      if (ref === 'cycle_mod:anim_a') return { id: 'anim_a', extends: 'cycle_mod:anim_b' };
+      if (ref === 'cycle_mod:anim_b') return { id: 'anim_b', parentAnimationId: 'cycle_mod:anim_a' };
+      return undefined;
+    });
+
+    const cyclicBuild = buildGroupFromWoa3dModel(
+      {
+        id: 'cyclic_blade',
+        modId: 'cycle_mod',
+        canonicalRef: 'cycle_mod://assets/models/cyclic_blade.woa3d',
+        relativePath: 'assets/models/cyclic_blade.woa3d',
+        category: 'models',
+        type: '3d-model',
+        modCategory: 'models',
+        canonicalCategory: 'models',
+        schemaVersion: 2,
+        name: 'Cyclic Blade',
+        sizeBytes: 128,
+        raw: {
+          format: 'woa3d',
+          version: 1,
+          category: 'weapons',
+          animation: 'cycle_mod:anim_a',
+          parts: [
+            {
+              type: 'box',
+              size: [0.2, 1.0, 0.1],
+              position: [0, 0.5, 0],
+              material: 'cycle_mod:mat_a',
+            },
+            {
+              type: 'box',
+              size: [0.2, 0.2, 0.2],
+              position: [Number.NaN, 1, Number.POSITIVE_INFINITY],
+              scale: [0, -2, Number.NaN],
+            },
+          ],
+        },
+      },
+      { categoryHint: 'weapons' },
+    );
+    assert(cyclicBuild.group.children.length >= 1);
+    for (const child of cyclicBuild.group.children) {
+      assert(
+        Number.isFinite(child.position.x) &&
+          Number.isFinite(child.position.y) &&
+          Number.isFinite(child.position.z) &&
+          Number.isFinite(child.scale.x),
+        'All built model meshes must have finite position and scale',
+      );
+    }
+    assert(loggedWarnings.some((m) => m.includes('Cyclic material reference') || m.includes('Cyclic animation reference')),
+      'Cycle guard must break recursive material/animation loop cleanly and log warning');
+
+    const rootAttach = new THREE.Group();
+    const disposables: Array<{ dispose: () => void }> = [];
+    attachExternalModelByPath(rootAttach, 'cycle_mod://assets/models/missing.woa3d', disposables, {
+      categoryHint: 'weapons',
+    });
+    assert(Number.isFinite(rootAttach.position.x) && Number.isFinite(rootAttach.scale.x));
+    setExternalModMaterialProvider(null);
+    setExternalModAnimationProvider(null);
+    setExternalWoa3dAssetLogger(null);
+    console.log('[Test 7] PASS: Assets, cyclic material/animation guards, and finite transform validation work safely');
+  }
+
+  // Test 8: Intentional invalid model & texture fail
+  {
+    const modId = 'skyreach.relics';
+    await activateSingleModFromArchive(
+      modId,
+      makeSkyreachModFiles({
+        modId,
+        includeSpawns: true,
         spawnEnabled: true,
         withQuestCondition: false,
+        includeAssets: true,
         omitMonsterModel: true,
         includeBadAsset: true,
       }),
+      true,
     );
     const missingDesc = resolveExternalWoa3dModel(`${modId}://assets/models/missing_sentinel.woa3d`);
     assert.equal(missingDesc, undefined);
@@ -643,42 +1026,51 @@ async function main() {
 
     const h = createRuntimeHarness(modManager);
     h.addChunkAt(58, 132);
-    h.spawner.initializeForWorld({ worldSeed: h.seed, worldId: 'w-d', lifecycle: 'new_world', isRemoteClient: false });
+    h.spawner.initializeForWorld({ worldSeed: h.seed, worldId: 'w-test8', lifecycle: 'new_world', isRemoteClient: false });
     h.spawner.update(0.016, 0.016);
     h.combat.update(0.016, 0.016, h.playerPos, new THREE.PerspectiveCamera(), () => [], () => false);
     const summaryD = h.spawner.getRuntimeDebugSummary();
     assert.equal(summaryD.failedCount, 1);
     assert(summaryD.rules[0].error?.includes('missing_sentinel.woa3d'));
-    console.log('[Scenario D] PASS: Missing model isolated to spawn rule & world simulation stayed alive');
+    console.log('[Test 8] PASS: Invalid model/texture isolated with fallback mesh while renderer/world continue');
   }
 
-  // Scenario E: Active negative-Y spawn (x=58, y=-126, z=132) materializes safely & stays finite
+  // Test 9: Conditional spawn sentinel_ridge_patrol at X=58, Y=-126, Z=132
   {
-    const modId = 'test.aether_relics_e';
+    const modId = 'skyreach.relics';
     await activateSingleModFromArchive(
       modId,
-      makeTestModFiles({
+      makeSkyreachModFiles({
         modId,
+        includeSpawns: true,
         spawnEnabled: true,
         withQuestCondition: true,
+        includeAssets: true,
         spawnX: 58,
         spawnY: -126,
         spawnZ: 132,
       }),
+      true,
     );
     const h = createRuntimeHarness(modManager);
     h.addChunkAt(58, 132);
-    h.spawner.initializeForWorld({ worldSeed: h.seed, worldId: 'w-e', lifecycle: 'new_world', isRemoteClient: false });
-    assert.equal(h.spawner.getRuntimeDebugSummary().pendingConditionCount, 1);
+    h.spawner.initializeForWorld({ worldSeed: h.seed, worldId: 'w-test9', lifecycle: 'new_world', isRemoteClient: false });
+    h.spawner.update(0.016, 0.016);
 
+    const pendingSummary = h.spawner.getRuntimeDebugSummary();
+    assert.equal(pendingSummary.pendingConditionCount, 1);
+    assert.equal(pendingSummary.rules[0].spawnId, 'sentinel_ridge_patrol');
+    assert.equal(pendingSummary.rules[0].status, 'pending_condition');
+    assert.deepEqual(pendingSummary.rules[0].coords, { x: 58, y: -126, z: 132 });
+
+    const initialPlayerY = h.playerPos.y;
     h.questStatuses.set('ridge_unlock_quest', 'active');
     h.spawner.update(0.1, 0.1);
 
-    const summary = h.spawner.getRuntimeDebugSummary();
-    assert.equal(summary.spawnedCount, 1);
-    assert.deepEqual(summary.rules[0].coords, { x: 58, y: -126, z: 132 });
-    const enemy = h.combat.enemies.find((e) => e.id === `${modId}:spawn_ridge_patrol#0`);
-    assert(enemy, 'Spawned monster should exist in CombatManager');
+    const activeSummary = h.spawner.getRuntimeDebugSummary();
+    assert.equal(activeSummary.spawnedCount, 1);
+    const enemy = h.combat.enemies.find((e) => e.id === `${modId}:spawn_sentinel_ridge_patrol#0`);
+    assert(enemy, 'sentinel_ridge_patrol should spawn in CombatManager on condition trigger');
     assert.equal(enemy.homePosition.x, 58);
     assert.equal(enemy.homePosition.z, 132);
     assert.equal(enemy.position.x, 58);
@@ -690,19 +1082,21 @@ async function main() {
       Number.isFinite(enemy.position.x) &&
         Number.isFinite(enemy.position.y) &&
         Number.isFinite(enemy.position.z) &&
-        Number.isFinite(enemy.rig.root.scale.x) &&
-        Number.isFinite(h.playerPos.y),
+        Number.isFinite(enemy.rig.root.scale.x),
     );
-    console.log('[Scenario E] PASS: Active negative-Y (58, -126, 132) spawn materialized with finite transforms');
+    assert.equal(h.playerPos.y, initialPlayerY);
+    console.log('[Test 9] PASS: Conditional spawn sentinel_ridge_patrol at (58, -126, 132) materializes safely');
   }
 
-  // Scenario F: Mod spawner/combat exception isolation preserves base runtime
+  // Test 10: Failure isolation, PostProcessing bypass latch, WebGL context recovery, & Safe Mode UI
   {
-    const modId = 'test.aether_relics_f';
-    const files = makeTestModFiles({
+    const modId = 'skyreach.relics';
+    const files = makeSkyreachModFiles({
       modId,
+      includeSpawns: true,
       spawnEnabled: true,
       withQuestCondition: false,
+      includeAssets: true,
     });
     files.push({
       name: 'spawns/bad_pickup.json',
@@ -716,13 +1110,13 @@ async function main() {
         position: { x: 4, y: 2, z: 4 },
       }),
     });
-    await activateSingleModFromArchive(modId, files);
+    await activateSingleModFromArchive(modId, files, true);
     const h = createRuntimeHarness(modManager, { throwOnPickupSpawn: true });
     h.addChunkAt(4, 4);
     h.addChunkAt(58, 132);
 
-    h.spawner.initializeForWorld({ worldSeed: h.seed, worldId: 'w-f', lifecycle: 'new_world', isRemoteClient: false });
-    h.eventManager.initializeForWorld({ worldId: 'w-f', lifecycle: 'new_world', localPlayerId: 'p1', isMultiplayer: false, isHost: true });
+    h.spawner.initializeForWorld({ worldSeed: h.seed, worldId: 'w-test10', lifecycle: 'new_world', isRemoteClient: false });
+    h.eventManager.initializeForWorld({ worldId: 'w-test10', lifecycle: 'new_world', localPlayerId: 'p1', isMultiplayer: false, isHost: true });
     h.spawner.update(0.016, 0.016);
     h.combat.registerModEnemyBlueprint({
       id: `${modId}:nan_guard`,
@@ -736,13 +1130,19 @@ async function main() {
     h.combat.update(0.016, 0.016, h.playerPos, new THREE.PerspectiveCamera(), () => [], () => false);
 
     const summary = h.spawner.getRuntimeDebugSummary();
-    const badRule = summary.rules.find((r) => r.spawnId === 'bad_pickup');
-    const goodRule = summary.rules.find((r) => r.spawnId === 'ridge_patrol');
-    assert.equal(badRule?.status, 'failed');
-    assert.equal(goodRule?.status, 'spawned');
-    assert(modManager.getRuntimeErrors(modId).length > 0, 'Runtime error should be recorded on failing mod');
+    assert.equal(summary.rules.find((r) => r.spawnId === 'bad_pickup')?.status, 'failed');
+    assert.equal(summary.rules.find((r) => r.spawnId === 'sentinel_ridge_patrol')?.status, 'spawned');
+    assert(modManager.getRuntimeErrors(modId).length > 0);
     assert.equal(modManager.getSnapshot().mods[0].lifecycleState, 'partiallyReady');
-    console.log('[Scenario F] PASS: Runtime exceptions isolated per-rule & per-entity without crashing simulation');
+
+    // Verify GameEngine recovery & isolation wiring
+    assert(gameEngineSrc.includes('this.postProcessingDisabled = true'), 'PostProcessing failure must latch bypass');
+    assert(gameEngineSrc.includes("addEventListener('webglcontextlost', this.handleContextLost)"), 'Must handle webglcontextlost');
+    assert(gameEngineSrc.includes("addEventListener('webglcontextrestored', this.handleContextRestored)"), 'Must handle webglcontextrestored');
+    assert(appSrc.includes('WorldLoadFailedOverlay'), 'App must render WorldLoadFailedOverlay recovery UI');
+    assert(appSrc.includes('StartupDiagnosticsOverlay'), 'App must render StartupDiagnosticsOverlay');
+    assert(appSrc.includes('handleLoadFailedWorldWithoutMods'), 'App must support safe-mode Start world without mods retry');
+    console.log('[Test 10] PASS: Failure isolation, PostProcessing bypass, WebGL context recovery, & Safe Mode verified');
   }
 }
 

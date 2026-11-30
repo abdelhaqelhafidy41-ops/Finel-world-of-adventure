@@ -172,33 +172,64 @@ function extractModIdFromRef(ref: string): string {
 function resolveModMaterialRef(
   rawRef: unknown,
   modId: string,
+  visited = new Set<string>(),
 ): ModMaterialLike | undefined {
   if (!externalMaterialProvider || typeof rawRef !== 'string' || !rawRef.trim()) {
     return undefined;
   }
   const trimmed = rawRef.trim();
-  const direct = externalMaterialProvider(trimmed);
-  if (direct) return direct;
-  if (!trimmed.includes(':') && modId) {
-    return externalMaterialProvider(`${modId}:${trimmed}`);
+  const visitKey = !trimmed.includes(':') && modId ? `${modId}:${trimmed}` : trimmed;
+  if (visited.has(visitKey)) {
+    externalAssetLogger?.(
+      `[ModAsset] Cyclic material reference detected at "${visitKey}".`,
+      modId || undefined,
+    );
+    return undefined;
   }
-  return undefined;
+  visited.add(visitKey);
+  const direct = externalMaterialProvider(trimmed);
+  const resolved = direct ?? (!trimmed.includes(':') && modId ? externalMaterialProvider(`${modId}:${trimmed}`) : undefined);
+  if (!resolved) return undefined;
+  const resolvedRec = resolved as unknown as Record<string, unknown>;
+  const parentRef = resolvedRec.extends ?? resolvedRec.parentMaterialId;
+  if (typeof parentRef === 'string' && parentRef.trim()) {
+    const parent = resolveModMaterialRef(parentRef, modId, visited);
+    if (parent) {
+      return { ...parent, ...resolved };
+    }
+  }
+  return resolved;
 }
 
 function resolveModAnimationRef(
   rawRef: unknown,
   modId: string,
+  visited = new Set<string>(),
 ): Record<string, unknown> | undefined {
   if (!externalAnimationProvider || typeof rawRef !== 'string' || !rawRef.trim()) {
     return undefined;
   }
   const trimmed = rawRef.trim();
-  const direct = externalAnimationProvider(trimmed);
-  if (direct) return direct;
-  if (!trimmed.includes(':') && modId) {
-    return externalAnimationProvider(`${modId}:${trimmed}`);
+  const visitKey = !trimmed.includes(':') && modId ? `${modId}:${trimmed}` : trimmed;
+  if (visited.has(visitKey)) {
+    externalAssetLogger?.(
+      `[ModAsset] Cyclic animation reference detected at "${visitKey}".`,
+      modId || undefined,
+    );
+    return undefined;
   }
-  return undefined;
+  visited.add(visitKey);
+  const direct = externalAnimationProvider(trimmed);
+  const resolved = direct ?? (!trimmed.includes(':') && modId ? externalAnimationProvider(`${modId}:${trimmed}`) : undefined);
+  if (!resolved) return undefined;
+  const parentRef = resolved.extends ?? resolved.parentAnimationId;
+  if (typeof parentRef === 'string' && parentRef.trim()) {
+    const parent = resolveModAnimationRef(parentRef, modId, visited);
+    if (parent) {
+      return { ...parent, ...resolved };
+    }
+  }
+  return resolved;
 }
 
 async function loadAndParseExternalMeshTemplate(
@@ -515,6 +546,23 @@ export function attachExternalModelByPath(
         : template.scene.clone(true);
       cloned.name = `modmodel:${canonicalRef}`;
       cloned.traverse((child) => {
+        if (
+          !Number.isFinite(child.position.x) ||
+          !Number.isFinite(child.position.y) ||
+          !Number.isFinite(child.position.z)
+        ) {
+          child.position.set(0, 0, 0);
+        }
+        if (
+          !Number.isFinite(child.scale.x) ||
+          !Number.isFinite(child.scale.y) ||
+          !Number.isFinite(child.scale.z) ||
+          child.scale.x === 0 ||
+          child.scale.y === 0 ||
+          child.scale.z === 0
+        ) {
+          child.scale.set(1, 1, 1);
+        }
         if ((child as THREE.Mesh).isMesh) {
           const m = child as THREE.Mesh;
           if (options?.castShadow !== undefined) m.castShadow = options.castShadow;

@@ -1816,6 +1816,33 @@ export interface UiStrings {
   gameVersionLabel: string;
   buildDevBadge: string;
   minModGameVersionLabel: string;
+  // Startup Diagnostics & World Load Failure Recovery
+  startupDiagTitle: string;
+  startupDiagRenderer: string;
+  startupDiagScene: string;
+  startupDiagCamera: string;
+  startupDiagWorld: string;
+  startupDiagPlayer: string;
+  startupDiagChunks: string;
+  startupDiagMods: string;
+  startupDiagGameLoop: string;
+  startupDiagFrame: string;
+  startupDiagLastStep: string;
+  startupDiagLastError: string;
+  startupDiagNone: string;
+  startupDiagStatusInit: string;
+  startupDiagStatusReady: string;
+  startupDiagStatusFailed: string;
+  startupDiagLoopRunning: string;
+  startupDiagLoopStopped: string;
+  startupDiagHideBtn: string;
+  worldLoadFailedTitle: string;
+  worldLoadFailedStepLabel: string;
+  worldLoadFailedErrorLabel: string;
+  worldLoadFailedRetryBtn: string;
+  worldLoadFailedNoModsBtn: string;
+  worldLoadFailedMenuBtn: string;
+  worldModsStartWithoutModsBtn: string;
 }
 
 export const UI_TEXT: Record<Language, UiStrings> = {
@@ -3333,6 +3360,32 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     gameVersionLabel: 'Game Version',
     buildDevBadge: 'Dev',
     minModGameVersionLabel: 'Min Mod',
+    startupDiagTitle: 'Startup & Render Diagnostics',
+    startupDiagRenderer: 'Renderer',
+    startupDiagScene: 'Scene',
+    startupDiagCamera: 'Camera',
+    startupDiagWorld: 'World',
+    startupDiagPlayer: 'Player',
+    startupDiagChunks: 'Chunks',
+    startupDiagMods: 'Mods',
+    startupDiagGameLoop: 'Game Loop',
+    startupDiagFrame: 'Frame',
+    startupDiagLastStep: 'Last successful initialization step',
+    startupDiagLastError: 'Last error',
+    startupDiagNone: 'None',
+    startupDiagStatusInit: 'INITIALIZING',
+    startupDiagStatusReady: 'READY',
+    startupDiagStatusFailed: 'FAILED',
+    startupDiagLoopRunning: 'RUNNING',
+    startupDiagLoopStopped: 'STOPPED',
+    startupDiagHideBtn: 'Hide',
+    worldLoadFailedTitle: 'WORLD LOAD FAILED',
+    worldLoadFailedStepLabel: 'Last successful initialization step',
+    worldLoadFailedErrorLabel: 'Error',
+    worldLoadFailedRetryBtn: 'Retry',
+    worldLoadFailedNoModsBtn: 'Load without mods',
+    worldLoadFailedMenuBtn: 'Return to main menu',
+    worldModsStartWithoutModsBtn: 'Start world without mods',
   },
   ar: {
     gameTitle: 'عالم المغامرة',
@@ -4847,5 +4900,31 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     gameVersionLabel: 'إصدار اللعبة',
     buildDevBadge: 'تطويري',
     minModGameVersionLabel: 'أدنى مود',
+    startupDiagTitle: 'تشخيص التشغيل والعرض',
+    startupDiagRenderer: 'المُصيّر (Renderer)',
+    startupDiagScene: 'المشهد (Scene)',
+    startupDiagCamera: 'الكاميرا (Camera)',
+    startupDiagWorld: 'العالم (World)',
+    startupDiagPlayer: 'اللاعب (Player)',
+    startupDiagChunks: 'المقاطع (Chunks)',
+    startupDiagMods: 'المودات (Mods)',
+    startupDiagGameLoop: 'حلقة اللعبة',
+    startupDiagFrame: 'الإطار',
+    startupDiagLastStep: 'آخر خطوة تهيئة ناجحة',
+    startupDiagLastError: 'آخر خطأ',
+    startupDiagNone: 'لا يوجد',
+    startupDiagStatusInit: 'جارٍ التهيئة',
+    startupDiagStatusReady: 'جاهز',
+    startupDiagStatusFailed: 'فشل',
+    startupDiagLoopRunning: 'تعمل',
+    startupDiagLoopStopped: 'متوقفة',
+    startupDiagHideBtn: 'إخفاء',
+    worldLoadFailedTitle: 'فشل تحميل العالم',
+    worldLoadFailedStepLabel: 'آخر خطوة تهيئة ناجحة',
+    worldLoadFailedErrorLabel: 'الخطأ',
+    worldLoadFailedRetryBtn: 'إعادة المحاولة',
+    worldLoadFailedNoModsBtn: 'التحميل بدون مودات',
+    worldLoadFailedMenuBtn: 'العودة للقائمة الرئيسية',
+    worldModsStartWithoutModsBtn: 'بدء العالم بدون مودات',
   },
 };
