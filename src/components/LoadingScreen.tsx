@@ -16,6 +16,7 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({
   return (
     <div
       dir={lang === 'ar' ? 'rtl' : 'ltr'}
+      data-testid="loading-screen"
       className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#0d1712] text-[#eff4ec] px-6"
       role="status"
       aria-live="polite"

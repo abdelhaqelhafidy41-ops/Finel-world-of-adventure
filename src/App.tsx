@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import type { GameEngine } from './game/engine/GameEngine';
 import { SaveManager } from './game/save/SaveManager';
 import { LoadManager } from './game/save/LoadManager';
@@ -144,6 +144,70 @@ declare global {
   interface Window {
     __handleAndroidBack?: () => boolean;
     __handleMultiplayerJoinLink?: (url: string) => void;
+  }
+}
+
+interface AppRenderErrorBoundaryProps {
+  children: ReactNode;
+  onRecoverToTitle: () => void;
+}
+
+interface AppRenderErrorBoundaryState {
+  hasError: boolean;
+  errorMessage: string;
+}
+
+class AppRenderErrorBoundary extends Component<
+  AppRenderErrorBoundaryProps,
+  AppRenderErrorBoundaryState
+> {
+  public state: AppRenderErrorBoundaryState = {
+    hasError: false,
+    errorMessage: '',
+  };
+
+  public static getDerivedStateFromError(error: Error): AppRenderErrorBoundaryState {
+    return {
+      hasError: true,
+      errorMessage: error?.message || 'Unexpected UI render failure',
+    };
+  }
+
+  public componentDidCatch(error: Error, info: ErrorInfo): void {
+    console.error('[AppRenderErrorBoundary] Caught UI render error:', error, info);
+  }
+
+  public render(): ReactNode {
+    if (!this.state.hasError) {
+      return this.props.children;
+    }
+    return (
+      <div
+        data-testid="app-error-boundary"
+        className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#0d1712]/90 text-[#eff4ec] p-6 text-center"
+      >
+        <div className="max-w-md rounded-xl border border-[#3a5948] bg-[#13221a] p-6 shadow-2xl space-y-4">
+          <h2 className="font-display text-xl font-bold text-[#e5a93c]">
+            Interface Recovery
+          </h2>
+          <p className="text-sm text-[#c7d7c8] break-words">
+            {this.state.errorMessage}
+          </p>
+          <div className="flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                this.setState({ hasError: false, errorMessage: '' });
+                this.props.onRecoverToTitle();
+              }}
+              className="px-4 py-2 rounded-lg bg-[#3c7a57] hover:bg-[#499268] text-white text-sm font-semibold cursor-pointer"
+            >
+              Return to Title
+            </button>
+          </div>
+        </div>
+      </div>
+    );
   }
 }
 
@@ -996,20 +1060,26 @@ export default function App() {
       setLoadLabel(UI_TEXT[languageRef.current].loadingDefault);
 
       void (async () => {
-        const engine = await ensureEngine();
-        if (!engine) {
+        try {
+          const engine = await ensureEngine();
+          if (!engine) {
+            setPhase('title');
+            showNotice(UI_TEXT[languageRef.current].loadFailedNotice);
+            return;
+          }
+          engine.setModalOpen(false);
+          const ok = await engine.loadFromSlot(slotId, loadOptions);
+          if (!ok) {
+            setPhase('title');
+          } else {
+            setWaypoint(engine.getWaypoint());
+          }
+          refreshSaveSlots();
+        } catch (err) {
+          console.error('[App] Failed to launch world slot:', err);
           setPhase('title');
           showNotice(UI_TEXT[languageRef.current].loadFailedNotice);
-          return;
         }
-        engine.setModalOpen(false);
-        const ok = await engine.loadFromSlot(slotId, loadOptions);
-        if (!ok) {
-          setPhase('title');
-        } else {
-          setWaypoint(engine.getWaypoint());
-        }
-        refreshSaveSlots();
       })();
     },
     [ensureEngine, refreshSaveSlots, showNotice],
@@ -1071,20 +1141,26 @@ export default function App() {
       setLoadLabel(UI_TEXT[languageRef.current].loadingDefault);
 
       void (async () => {
-        const engine = await ensureEngine();
-        if (!engine) {
+        try {
+          const engine = await ensureEngine();
+          if (!engine) {
+            setPhase('title');
+            showNotice(UI_TEXT[languageRef.current].loadFailedNotice);
+            return;
+          }
+          engine.setModalOpen(false);
+          const ok = await engine.createNewWorld(options);
+          if (!ok) {
+            setPhase('title');
+            return;
+          }
+          setWaypoint(engine.getWaypoint());
+          refreshSaveSlots();
+        } catch (err) {
+          console.error('[App] Failed to create world:', err);
           setPhase('title');
           showNotice(UI_TEXT[languageRef.current].loadFailedNotice);
-          return;
         }
-        engine.setModalOpen(false);
-        const ok = await engine.createNewWorld(options);
-        if (!ok) {
-          setPhase('title');
-          return;
-        }
-        setWaypoint(engine.getWaypoint());
-        refreshSaveSlots();
       })();
     },
     [ensureEngine, playUiClick, refreshSaveSlots, showNotice],
@@ -1746,6 +1822,14 @@ export default function App() {
       {/* Isolated WebGL canvas mount so React state updates never recreate the 3D scene */}
       <div ref={canvasMountRef} className="absolute inset-0 w-full h-full touch-action-none" />
 
+      <AppRenderErrorBoundary
+        onRecoverToTitle={() => {
+          engineRef.current?.unloadWorld();
+          setActiveModal('none');
+          setTitleSubScreen('main');
+          setPhase('title');
+        }}
+      >
       {phase === 'loading' && (
         <LoadingScreen
           progress={loadProgress}
@@ -2679,6 +2763,7 @@ export default function App() {
           }}
         />
       )}
+      </AppRenderErrorBoundary>
     </main>
   );
 }

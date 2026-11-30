@@ -193,8 +193,32 @@ export class BuildingManager {
       this.removeFromChunkIndex(existing);
     }
 
+    const safeX = Number.isFinite(structure.x) ? structure.x : 0;
+    const safeY = Number.isFinite(structure.y) ? structure.y : 0;
+    const safeZ = Number.isFinite(structure.z) ? structure.z : 0;
+    const safeYaw = Number.isFinite(structure.yaw) ? structure.yaw : 0;
+    const safeRotX =
+      typeof structure.rotationX === 'number' && Number.isFinite(structure.rotationX)
+        ? structure.rotationX
+        : undefined;
+    const safeRotZ =
+      typeof structure.rotationZ === 'number' && Number.isFinite(structure.rotationZ)
+        ? structure.rotationZ
+        : undefined;
+    const safeScale = (val: unknown) =>
+      typeof val === 'number' && Number.isFinite(val) && Math.abs(val) > 0.0001 ? val : undefined;
+
     const stored: PlayerBuiltStructure = {
       ...structure,
+      x: safeX,
+      y: safeY,
+      z: safeZ,
+      yaw: safeYaw,
+      ...(safeRotX !== undefined ? { rotationX: safeRotX } : {}),
+      ...(safeRotZ !== undefined ? { rotationZ: safeRotZ } : {}),
+      ...(safeScale(structure.scaleX) !== undefined ? { scaleX: safeScale(structure.scaleX) } : {}),
+      ...(safeScale(structure.scaleY) !== undefined ? { scaleY: safeScale(structure.scaleY) } : {}),
+      ...(safeScale(structure.scaleZ) !== undefined ? { scaleZ: safeScale(structure.scaleZ) } : {}),
       storageItems: structure.storageItems
         ? structure.storageItems.map((it) => ({ ...it }))
         : undefined,
@@ -204,7 +228,11 @@ export class BuildingManager {
     this.structures.set(stored.id, stored);
     const chunkKey = this.addToChunkIndex(stored);
     if (this.activeChunks.has(chunkKey)) {
-      this.mountStructure(stored, chunkKey);
+      try {
+        this.mountStructure(stored, chunkKey);
+      } catch (err) {
+        console.error(`[BuildingManager] Failed mounting structure "${stored.id}":`, err);
+      }
     }
     return stored;
   }
@@ -686,7 +714,14 @@ export class BuildingManager {
       const st = this.structures.get(rt.structureId);
       if (!st) return;
 
-      updateModModelAnimations(rt.refs.group, safeDt);
+      try {
+        updateModModelAnimations(rt.refs.group, safeDt);
+      } catch (err) {
+        if (!rt.refs.group.userData.__animErrorLogged) {
+          rt.refs.group.userData.__animErrorLogged = true;
+          console.error(`[BuildingManager] Structure animation error for "${st.id}":`, err);
+        }
+      }
 
       // 1. Lantern lighting distance & night modulation
       if (rt.refs.lampLights && rt.refs.lampLights.length > 0) {

@@ -36,6 +36,7 @@ import {
   type ModContentHandler,
   type ModContentType,
   type ModInstallProgress,
+  type ModLifecycleState,
   type ModLogEntry,
   type ModLogLevel,
   type ModRecord,
@@ -120,6 +121,8 @@ export class ModManager {
   private runtimeSpawnDiagSignature = '';
   private runtimeEventDiagnostics: ModEventDiagnosticEntry[] = [];
   private runtimeEventDiagSignature = '';
+  private readonly runtimeErrorsByModId = new Map<string, ModStructuredError[]>();
+  private readonly lifecycleByModId = new Map<string, ModLifecycleState>();
   private initPromise: Promise<ModsSnapshot> | null = null;
   private refreshPromise: Promise<ModsSnapshot> | null = null;
   private logCounter = 0;
@@ -615,9 +618,15 @@ export class ModManager {
 
         const recordByModId = new Map<string, ModRecord>();
         for (const rec of records) {
+          rec.lifecycleState = rec.hasValidManifest ? 'manifestValidated' : 'discovered';
+          this.lifecycleByModId.set(rec.manifest.modId, rec.lifecycleState);
           if (rec.status === 'ready') {
             recordByModId.set(rec.manifest.modId, rec);
           } else {
+            if (rec.status !== 'disabled') {
+              rec.lifecycleState = 'failed';
+              this.lifecycleByModId.set(rec.manifest.modId, 'failed');
+            }
             this.logRecordIssues(rec);
           }
         }
@@ -626,79 +635,9 @@ export class ModManager {
         for (const modId of loadOrder) {
           const rec = recordByModId.get(modId);
           if (!rec) continue;
-
-          this.assetResolver.setModAssets(modId, rec.sourceId, rec.assets);
-
-          const loadRes = this.registry.loadMod({
-            modId,
-            sourceId: rec.sourceId,
-            manifest: rec.manifest,
-            files: rec.parsedContentFiles,
-            assets: rec.assets,
-          });
-          rec.diagnostics.push(...loadRes.diagnostics);
-          for (const d of loadRes.diagnostics) {
-            if (d.severity === 'error' || d.severity === 'warning') {
-              this.appendLog(d.severity === 'error' ? 'error' : 'warn', d.message, modId, rec.sourceId);
-            }
-          }
-
-          if (loadRes.ok) {
-            const assetValidation = this.validateModRuntimeAssets(modId, rec.assets);
-            if (assetValidation.diagnostics.length > 0) {
-              rec.diagnostics.push(...assetValidation.diagnostics);
-              for (const ad of assetValidation.diagnostics) {
-                this.appendLog('warn', ad.message, modId, rec.sourceId);
-              }
-            }
-            if (assetValidation.structuredErrors.length > 0) {
-              rec.structuredErrors = [
-                ...(rec.structuredErrors ?? []),
-                ...assetValidation.structuredErrors,
-              ];
-            }
-            const spawnDiags = this.contentStore.validateSpawnsForMod(modId, rec.assets);
-            if (spawnDiags.length > 0) {
-              rec.diagnostics.push(...spawnDiags);
-              for (const sd of spawnDiags) {
-                if (sd.severity === 'error' || sd.severity === 'warning') {
-                  this.appendLog('warn', sd.message, modId, rec.sourceId);
-                }
-              }
-            }
-          }
-
-          if (!loadRes.ok) {
-            this.assetResolver.removeModAssets(modId);
-            rec.loaded = false;
-            rec.loadedEntriesCount = 0;
-            rec.status = 'corrupted';
-            this.syncModDiagnosticReport(rec);
-            this.appendLog(
-              'error',
-              `Mod "${rec.manifest.name}" (${modId}) rolled back due to content errors.`,
-              modId,
-              rec.sourceId,
-            );
-          } else {
-            rec.loaded = true;
-            rec.loadedEntriesCount = loadRes.loadedEntries;
+          const ok = this.initializeMod(rec);
+          if (ok) {
             activeModIds.push(modId);
-            this.syncModDiagnosticReport(rec);
-            if (rec.compatibilityLevel === 'older_compatible' && rec.compatibilityMessage) {
-              this.appendLog(
-                'info',
-                `"${rec.manifest.name}" (${modId}): ${rec.compatibilityMessage}`,
-                modId,
-                rec.sourceId,
-              );
-            }
-            this.appendLog(
-              'info',
-              `Loaded mod "${rec.manifest.name}" v${rec.manifest.version} (${loadRes.loadedEntries} entries, ${rec.assets.length} assets).`,
-              modId,
-              rec.sourceId,
-            );
           }
         }
 
@@ -706,14 +645,23 @@ export class ModManager {
         for (const modId of activeModIds) {
           const rec = recordByModId.get(modId);
           if (!rec) continue;
-          const eventDiags = this.contentStore.validateEventsForMod(modId, eventResolvers);
-          if (eventDiags.length > 0) {
-            rec.diagnostics.push(...eventDiags);
-            for (const ed of eventDiags) {
-              if (ed.severity === 'error' || ed.severity === 'warning') {
-                this.appendLog('warn', ed.message, modId, rec.sourceId);
+          try {
+            const eventDiags = this.contentStore.validateEventsForMod(modId, eventResolvers);
+            if (eventDiags.length > 0) {
+              rec.diagnostics.push(...eventDiags);
+              for (const ed of eventDiags) {
+                if (ed.severity === 'error' || ed.severity === 'warning') {
+                  this.appendLog('warn', ed.message, modId, rec.sourceId);
+                }
+              }
+              if (eventDiags.some((ed) => ed.severity === 'error')) {
+                rec.lifecycleState = 'partiallyReady';
+                this.lifecycleByModId.set(modId, 'partiallyReady');
               }
             }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'EVENT_VALIDATION_ERROR';
+            this.recordRuntimeError(modId, 'events', msg, 'EVENT_VALIDATION_EXCEPTION');
           }
           this.syncModDiagnosticReport(rec);
         }
@@ -1000,10 +948,203 @@ export class ModManager {
     this.emit();
   }
 
+  private initializeMod(rec: ModRecord): boolean {
+    const modId = rec.manifest.modId;
+    const setLifecycle = (next: ModLifecycleState) => {
+      rec.lifecycleState = next;
+      this.lifecycleByModId.set(modId, next);
+    };
+
+    setLifecycle('initializing');
+    let hasPartialFailures = false;
+
+    try {
+      this.assetResolver.setModAssets(modId, rec.sourceId, rec.assets);
+      setLifecycle('assetsIndexLoaded');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'ASSET_INDEX_LOAD_ERROR';
+      setLifecycle('failed');
+      rec.loaded = false;
+      rec.loadedEntriesCount = 0;
+      rec.status = 'corrupted';
+      this.recordRuntimeError(modId, 'assets', msg, 'ASSET_INDEX_LOAD_EXCEPTION');
+      this.syncModDiagnosticReport(rec);
+      return false;
+    }
+
+    try {
+      const loadRes = this.registry.loadMod({
+        modId,
+        sourceId: rec.sourceId,
+        manifest: rec.manifest,
+        files: rec.parsedContentFiles,
+        assets: rec.assets,
+      });
+      rec.diagnostics.push(...loadRes.diagnostics);
+      for (const d of loadRes.diagnostics) {
+        if (d.severity === 'error' || d.severity === 'warning') {
+          if (d.severity === 'error') hasPartialFailures = true;
+          this.appendLog(d.severity === 'error' ? 'error' : 'warn', d.message, modId, rec.sourceId);
+        }
+      }
+
+      if (!loadRes.ok) {
+        this.assetResolver.removeModAssets(modId);
+        rec.loaded = false;
+        rec.loadedEntriesCount = 0;
+        rec.status = 'corrupted';
+        setLifecycle('failed');
+        this.syncModDiagnosticReport(rec);
+        this.appendLog(
+          'error',
+          `Mod "${rec.manifest.name}" (${modId}) rolled back due to content errors.`,
+          modId,
+          rec.sourceId,
+        );
+        return false;
+      }
+
+      setLifecycle('registryLoaded');
+      rec.loaded = true;
+      rec.loadedEntriesCount = loadRes.loadedEntries;
+
+      try {
+        const assetValidation = this.validateModRuntimeAssets(modId, rec.assets);
+        if (assetValidation.diagnostics.length > 0) {
+          rec.diagnostics.push(...assetValidation.diagnostics);
+          hasPartialFailures = true;
+          for (const ad of assetValidation.diagnostics) {
+            this.appendLog('warn', ad.message, modId, rec.sourceId);
+          }
+        }
+        if (assetValidation.structuredErrors.length > 0) {
+          rec.structuredErrors = [
+            ...(rec.structuredErrors ?? []),
+            ...assetValidation.structuredErrors,
+          ];
+        }
+      } catch (err) {
+        hasPartialFailures = true;
+        const msg = err instanceof Error ? err.message : 'ASSET_VALIDATION_ERROR';
+        this.recordRuntimeError(modId, 'assets', msg, 'ASSET_VALIDATION_EXCEPTION');
+      }
+
+      try {
+        const spawnDiags = this.contentStore.validateSpawnsForMod(modId, rec.assets);
+        if (spawnDiags.length > 0) {
+          rec.diagnostics.push(...spawnDiags);
+          for (const sd of spawnDiags) {
+            if (sd.severity === 'error' || sd.severity === 'warning') {
+              if (sd.severity === 'error') hasPartialFailures = true;
+              this.appendLog('warn', sd.message, modId, rec.sourceId);
+            }
+          }
+        }
+      } catch (err) {
+        hasPartialFailures = true;
+        const msg = err instanceof Error ? err.message : 'SPAWN_VALIDATION_ERROR';
+        this.recordRuntimeError(modId, 'spawns', msg, 'SPAWN_VALIDATION_EXCEPTION');
+      }
+
+      const existingRuntimeErrors = this.runtimeErrorsByModId.get(modId);
+      if (existingRuntimeErrors && existingRuntimeErrors.length > 0) {
+        rec.runtimeErrors = [...existingRuntimeErrors];
+        hasPartialFailures = true;
+      }
+
+      setLifecycle(hasPartialFailures ? 'partiallyReady' : 'ready');
+      this.syncModDiagnosticReport(rec);
+      if (rec.compatibilityLevel === 'older_compatible' && rec.compatibilityMessage) {
+        this.appendLog(
+          'info',
+          `"${rec.manifest.name}" (${modId}): ${rec.compatibilityMessage}`,
+          modId,
+          rec.sourceId,
+        );
+      }
+      this.appendLog(
+        'info',
+        `Loaded mod "${rec.manifest.name}" v${rec.manifest.version} (${loadRes.loadedEntries} entries, ${rec.assets.length} assets).`,
+        modId,
+        rec.sourceId,
+      );
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'MOD_INITIALIZE_EXCEPTION';
+      try {
+        this.registry.unloadMod(modId);
+      } catch {
+        // Ignore cleanup failures
+      }
+      this.assetResolver.removeModAssets(modId);
+      rec.loaded = false;
+      rec.loadedEntriesCount = 0;
+      rec.status = 'corrupted';
+      setLifecycle('failed');
+      this.recordRuntimeError(modId, 'init', msg, 'MOD_INITIALIZE_EXCEPTION');
+      this.syncModDiagnosticReport(rec);
+      return false;
+    }
+  }
+
+  public recordRuntimeError(
+    modId: string,
+    component: string,
+    message: string,
+    errorCode = 'MOD_RUNTIME_ERROR',
+    contentId?: string,
+  ): void {
+    const cleanModId = modId?.trim() || 'unknown';
+    const entry: ModStructuredError = {
+      modId: cleanModId,
+      contentType: component,
+      ...(contentId ? { contentId } : {}),
+      errorCode,
+      message,
+    };
+    const list = this.runtimeErrorsByModId.get(cleanModId) ?? [];
+    if (!list.some((e) => e.errorCode === errorCode && e.message === message && e.contentId === contentId)) {
+      list.push(entry);
+      if (list.length > 40) list.shift();
+      this.runtimeErrorsByModId.set(cleanModId, list);
+    }
+
+    const rec = this.snapshot.mods.find((m) => m.manifest.modId === cleanModId);
+    if (rec) {
+      rec.runtimeErrors = [...list];
+      if (rec.lifecycleState === 'ready') {
+        rec.lifecycleState = 'partiallyReady';
+        this.lifecycleByModId.set(cleanModId, 'partiallyReady');
+      }
+    }
+
+    this.appendLog('error', `[ModRuntime:${component}] ${message}`, cleanModId);
+    if (this.listeners.size > 0) {
+      this.emit();
+    }
+  }
+
+  public getRuntimeErrors(modId?: string): ModStructuredError[] {
+    if (modId) {
+      return [...(this.runtimeErrorsByModId.get(modId) ?? [])];
+    }
+    const all: ModStructuredError[] = [];
+    for (const errs of this.runtimeErrorsByModId.values()) {
+      all.push(...errs);
+    }
+    return all;
+  }
+
+  public getModLifecycleState(modId: string): ModLifecycleState {
+    return this.lifecycleByModId.get(modId) ?? 'discovered';
+  }
+
   private unloadAllActiveModsInternal(emitAfter: boolean): void {
     clearExternalModelCache();
     this.assetResolver.clear();
     this.registry.unloadAll();
+    this.runtimeErrorsByModId.clear();
+    this.lifecycleByModId.clear();
     this.clearRuntimeSpawnDiagnostics();
     this.clearRuntimeEventDiagnostics();
     if (emitAfter) {

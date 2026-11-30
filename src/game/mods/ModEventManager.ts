@@ -322,31 +322,36 @@ export class ModEventManager {
     this.restoreWorldState(opts.savedWorldState);
     this.seedInitialDiagnostics();
 
-    if (opts.lifecycle === 'new_world') {
-      this.emit('new_world_created', {
-        worldId: this.worldId,
-        playerId: this.localPlayerId,
-        triggerInstanceId: `new_world:${this.worldId}`,
-      });
-    }
+    try {
+      if (opts.lifecycle === 'new_world') {
+        this.emit('new_world_created', {
+          worldId: this.worldId,
+          playerId: this.localPlayerId,
+          triggerInstanceId: `new_world:${this.worldId}`,
+        });
+      }
 
-    // Fire player_first_spawn at most once per player in this world
-    if (!this.worldState.firstSpawnPlayers.includes(this.localPlayerId)) {
-      this.worldState.firstSpawnPlayers.push(this.localPlayerId);
-      this.emit('player_first_spawn', {
-        worldId: this.worldId,
-        playerId: this.localPlayerId,
-        triggerInstanceId: `first_spawn:${this.worldId}:${this.localPlayerId}`,
-      });
-    }
+      // Fire player_first_spawn at most once per player in this world
+      if (!this.worldState.firstSpawnPlayers.includes(this.localPlayerId)) {
+        this.worldState.firstSpawnPlayers.push(this.localPlayerId);
+        this.emit('player_first_spawn', {
+          worldId: this.worldId,
+          playerId: this.localPlayerId,
+          triggerInstanceId: `first_spawn:${this.worldId}:${this.localPlayerId}`,
+        });
+      }
 
-    if (opts.lifecycle === 'world_load') {
-      this.emit('world_loaded', {
-        worldId: this.worldId,
-        playerId: this.localPlayerId,
-        triggerInstanceId: `world_load:${this.worldId}:${Date.now()}:${++this.instanceSeqCounter}`,
-      });
-      this.retryPendingRewards('world_load');
+      if (opts.lifecycle === 'world_load') {
+        this.emit('world_loaded', {
+          worldId: this.worldId,
+          playerId: this.localPlayerId,
+          triggerInstanceId: `world_load:${this.worldId}:${Date.now()}:${++this.instanceSeqCounter}`,
+        });
+        this.retryPendingRewards('world_load');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'MOD_EVENT_INIT_ERROR';
+      this.modManager.appendRuntimeEventLog('error', `[ModEvent] World init error: ${msg}`);
     }
 
     this.publishDiagnostics();
@@ -488,8 +493,19 @@ export class ModEventManager {
     for (const q of ready) {
       const def = byId.get(q.eventId);
       if (!def) continue;
-      this.tryExecuteMatchedEvent(def, q.triggerType, q.context, true);
-      changed = true;
+      try {
+        this.tryExecuteMatchedEvent(def, q.triggerType, q.context, true);
+        changed = true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'DELAYED_EVENT_EXCEPTION';
+        const entry = this.ensureRuntimeEntry(def);
+        entry.status = 'failed';
+        entry.errorCode = 'EVENT_RUNTIME_EXCEPTION';
+        entry.error = msg;
+        entry.failedReason = msg;
+        this.modManager.recordRuntimeError(def.modId, 'events', msg, 'EVENT_RUNTIME_EXCEPTION', def.eventId);
+        changed = true;
+      }
     }
 
     if (changed) {
@@ -532,26 +548,37 @@ export class ModEventManager {
     for (const ev of spatialDefs) {
       const area = ev.trigger.area;
       if (!area) continue;
-      const inside = isPositionInsideArea(pos, area);
-      if (inside === null) continue;
-      const wasInside = this.activeSpatialEvents.has(ev.id);
+      try {
+        const inside = isPositionInsideArea(pos, area);
+        if (inside === null) continue;
+        const wasInside = this.activeSpatialEvents.has(ev.id);
 
-      if (inside && !wasInside) {
-        this.activeSpatialEvents.add(ev.id);
-        this.tryExecuteMatchedEvent(
-          ev,
-          ev.trigger.type,
-          {
-            worldId: this.worldId,
-            playerId: this.localPlayerId,
-            position: pos,
-            triggerInstanceId: `spatial:${ev.id}:${Date.now()}:${++this.instanceSeqCounter}`,
-          },
-          false,
-        );
+        if (inside && !wasInside) {
+          this.activeSpatialEvents.add(ev.id);
+          this.tryExecuteMatchedEvent(
+            ev,
+            ev.trigger.type,
+            {
+              worldId: this.worldId,
+              playerId: this.localPlayerId,
+              position: pos,
+              triggerInstanceId: `spatial:${ev.id}:${Date.now()}:${++this.instanceSeqCounter}`,
+            },
+            false,
+          );
+          changed = true;
+        } else if (!inside && wasInside) {
+          this.activeSpatialEvents.delete(ev.id);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'SPATIAL_EVENT_EXCEPTION';
+        const entry = this.ensureRuntimeEntry(ev);
+        entry.status = 'failed';
+        entry.errorCode = 'EVENT_RUNTIME_EXCEPTION';
+        entry.error = msg;
+        entry.failedReason = msg;
+        this.modManager.recordRuntimeError(ev.modId, 'events', msg, 'EVENT_RUNTIME_EXCEPTION', ev.eventId);
         changed = true;
-      } else if (!inside && wasInside) {
-        this.activeSpatialEvents.delete(ev.id);
       }
     }
 
@@ -664,45 +691,56 @@ export class ModEventManager {
       .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
 
     for (const ev of candidates) {
-      if (!this.matchesTriggerFilters(ev, ctx)) {
-        continue;
-      }
-      summary.matchedCount += 1;
+      try {
+        if (!this.matchesTriggerFilters(ev, ctx)) {
+          continue;
+        }
+        summary.matchedCount += 1;
 
-      if (ev.validationError) {
+        if (ev.validationError) {
+          const entry = this.ensureRuntimeEntry(ev);
+          entry.status = 'failed';
+          entry.lastTriggeredAt = ctx.timestamp;
+          entry.errorCode = ev.validationError.code;
+          entry.error = ev.validationError.message;
+          entry.failedReason = ev.validationError.message;
+          summary.blockedEventIds.push(ev.id);
+          continue;
+        }
+
+        if (!ev.enabled) {
+          const entry = this.ensureRuntimeEntry(ev);
+          entry.status = 'disabled';
+          entry.lastTriggeredAt = ctx.timestamp;
+          summary.blockedEventIds.push(ev.id);
+          continue;
+        }
+
+        if (ev.delaySeconds > 0) {
+          this.delayedQueue.push({
+            eventId: ev.id,
+            triggerType,
+            context: { ...ctx },
+            remainingSec: ev.delaySeconds,
+          });
+          continue;
+        }
+
+        const executed = this.tryExecuteMatchedEvent(ev, triggerType, ctx, false);
+        if (executed) {
+          summary.executedCount += 1;
+          summary.executedEventIds.push(ev.id);
+        } else {
+          summary.blockedEventIds.push(ev.id);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'EVENT_EXECUTION_EXCEPTION';
         const entry = this.ensureRuntimeEntry(ev);
         entry.status = 'failed';
-        entry.lastTriggeredAt = ctx.timestamp;
-        entry.errorCode = ev.validationError.code;
-        entry.error = ev.validationError.message;
-        entry.failedReason = ev.validationError.message;
-        summary.blockedEventIds.push(ev.id);
-        continue;
-      }
-
-      if (!ev.enabled) {
-        const entry = this.ensureRuntimeEntry(ev);
-        entry.status = 'disabled';
-        entry.lastTriggeredAt = ctx.timestamp;
-        summary.blockedEventIds.push(ev.id);
-        continue;
-      }
-
-      if (ev.delaySeconds > 0) {
-        this.delayedQueue.push({
-          eventId: ev.id,
-          triggerType,
-          context: { ...ctx },
-          remainingSec: ev.delaySeconds,
-        });
-        continue;
-      }
-
-      const executed = this.tryExecuteMatchedEvent(ev, triggerType, ctx, false);
-      if (executed) {
-        summary.executedCount += 1;
-        summary.executedEventIds.push(ev.id);
-      } else {
+        entry.errorCode = 'EVENT_RUNTIME_EXCEPTION';
+        entry.error = msg;
+        entry.failedReason = msg;
+        this.modManager.recordRuntimeError(ev.modId, 'events', msg, 'EVENT_RUNTIME_EXCEPTION', ev.eventId);
         summary.blockedEventIds.push(ev.id);
       }
     }

@@ -159,6 +159,42 @@ export interface ResolvedGraphicsProfile {
   dynamicTargetFps: number;
 }
 
+export interface RuntimeModDebugSnapshot {
+  worldLifecycleState: string;
+  phase: string;
+  rendererReady: boolean;
+  canvasWidth: number;
+  canvasHeight: number;
+  cameraPosition: { x: number; y: number; z: number } | null;
+  cameraValid: boolean;
+  playerPosition: { x: number; y: number; z: number } | null;
+  playerValid: boolean;
+  loadedChunks: number;
+  activeChunks: number;
+  mods: Array<{
+    modId: string;
+    name: string;
+    lifecycleState: string;
+    status: string;
+    runtimeErrorCount: number;
+  }>;
+  spawns: Array<{
+    modId: string;
+    spawnId: string;
+    contentId: string;
+    status: string;
+    coords: { x: number; y: number | null; z: number };
+    failedCondition?: string;
+    error?: string;
+  }>;
+  runtimeErrors: Array<{
+    modId: string;
+    component: string;
+    message: string;
+    errorCode: string;
+  }>;
+}
+
 export interface DebugPerformanceSnapshot {
   fps: number;
   frameTimeMs: number;
@@ -186,6 +222,7 @@ export interface DebugPerformanceSnapshot {
   effectiveFpsLimit: number;
   dynamicLevelOffset: number;
   dynamicTargetFps: number;
+  runtimeDebug?: RuntimeModDebugSnapshot;
 }
 
 export const GRAPHICS_STORAGE_KEY = 'woa_graphics_settings_v1';

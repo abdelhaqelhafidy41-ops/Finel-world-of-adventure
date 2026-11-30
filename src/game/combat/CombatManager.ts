@@ -1796,24 +1796,27 @@ export class CombatManager {
     materializeNow?: boolean;
   }): EnemyBlueprintRecord {
     this.unregisterModEnemyBlueprint(opts.id);
+    const safeX = Number.isFinite(opts.x) ? opts.x : 0;
+    const safeZ = Number.isFinite(opts.z) ? opts.z : 0;
+    const safeY = opts.y !== undefined && Number.isFinite(opts.y) ? opts.y : undefined;
     const bp: EnemyBlueprintRecord = {
       id: opts.id,
       archetypeId: opts.archetypeId,
-      x: opts.x,
-      y: opts.y,
-      z: opts.z,
+      x: safeX,
+      y: safeY,
+      z: safeZ,
       seed: opts.seed,
-      chunkId: resolveChunkIdAt(opts.x, opts.z),
+      chunkId: resolveChunkIdAt(safeX, safeZ),
       defeated: Boolean(opts.defeated),
       savedHp: typeof opts.savedHp === 'number' && Number.isFinite(opts.savedHp) ? opts.savedHp : null,
       controller: null,
       exactPosition: true,
-      rotationX: opts.rotationX,
-      rotationY: opts.rotationY,
-      rotationZ: opts.rotationZ,
-      scaleX: opts.scaleX,
-      scaleY: opts.scaleY,
-      scaleZ: opts.scaleZ,
+      rotationX: typeof opts.rotationX === 'number' && Number.isFinite(opts.rotationX) ? opts.rotationX : 0,
+      rotationY: typeof opts.rotationY === 'number' && Number.isFinite(opts.rotationY) ? opts.rotationY : 0,
+      rotationZ: typeof opts.rotationZ === 'number' && Number.isFinite(opts.rotationZ) ? opts.rotationZ : 0,
+      scaleX: typeof opts.scaleX === 'number' && Number.isFinite(opts.scaleX) && Math.abs(opts.scaleX) > 0.001 ? opts.scaleX : 1,
+      scaleY: typeof opts.scaleY === 'number' && Number.isFinite(opts.scaleY) && Math.abs(opts.scaleY) > 0.001 ? opts.scaleY : 1,
+      scaleZ: typeof opts.scaleZ === 'number' && Number.isFinite(opts.scaleZ) && Math.abs(opts.scaleZ) > 0.001 ? opts.scaleZ : 1,
       customArchetype: opts.customArchetype,
       respawnEnabled: opts.respawnEnabled,
       respawnDelaySeconds: opts.respawnDelaySeconds,
@@ -1827,7 +1830,11 @@ export class CombatManager {
     };
     this.enemyBlueprints.push(bp);
     if (opts.materializeNow !== false && !bp.defeated) {
-      this.materializeEnemy(bp);
+      try {
+        this.materializeEnemy(bp);
+      } catch (err) {
+        console.error(`[CombatManager] Failed materializing mod enemy "${opts.id}":`, err);
+      }
     }
     return bp;
   }
@@ -2378,7 +2385,15 @@ export class CombatManager {
     enemyCtx.isVillageClearance = isVillageClearance;
 
     for (let i = 0; i < this.enemies.length; i++) {
-      this.enemies[i].update(enemyCtx);
+      const enemy = this.enemies[i];
+      try {
+        enemy.update(enemyCtx);
+      } catch (err) {
+        if (!enemy.rig.root.userData.__updateErrorLogged) {
+          enemy.rig.root.userData.__updateErrorLogged = true;
+          console.error(`[CombatManager] Isolated enemy update error for "${enemy.id}":`, err);
+        }
+      }
     }
   }
 

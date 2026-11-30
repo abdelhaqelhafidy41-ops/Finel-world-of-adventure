@@ -163,6 +163,16 @@ export type ModValidationStatus =
   | 'incomplete'
   | 'unsafe';
 
+export type ModLifecycleState =
+  | 'discovered'
+  | 'manifestValidated'
+  | 'registryLoaded'
+  | 'assetsIndexLoaded'
+  | 'initializing'
+  | 'ready'
+  | 'partiallyReady'
+  | 'failed';
+
 export type ModDiagnosticSeverity = 'error' | 'warning' | 'info';
 
 export interface ModDiagnostic {
@@ -207,6 +217,7 @@ export interface ParsedModContentFile {
 }
 
 export interface ModStructuredError {
+  modId?: string;
   contentId?: string;
   contentType?: string;
   dataFile?: string;
@@ -292,9 +303,11 @@ export interface ModRecord {
   loaded: boolean;
   effectivePriority: number;
   status: ModValidationStatus;
+  lifecycleState?: ModLifecycleState;
   diagnostics: ModDiagnostic[];
   resolutionTraces?: ModContentResolutionTrace[];
   structuredErrors?: ModStructuredError[];
+  runtimeErrors?: ModStructuredError[];
   loadOrderIndex: number | null;
 }
 

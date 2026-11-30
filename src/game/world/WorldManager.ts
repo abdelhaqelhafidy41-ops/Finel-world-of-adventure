@@ -3507,17 +3507,20 @@ export class WorldManager {
       mesh = this.acquirePickupMesh(opts.itemId);
     }
 
-    const rx = opts.rotationX ?? 0;
-    const ry = opts.rotationY ?? 0;
-    const rz = opts.rotationZ ?? 0;
-    const sx = opts.scaleX ?? 1;
-    const sy = opts.scaleY ?? 1;
-    const sz = opts.scaleZ ?? 1;
-    mesh.position.set(opts.x, opts.y, opts.z);
+    const sxPos = Number.isFinite(opts.x) ? opts.x : 0;
+    const syPos = Number.isFinite(opts.y) ? opts.y : groundHeightAt(sxPos, Number.isFinite(opts.z) ? opts.z : 0);
+    const szPos = Number.isFinite(opts.z) ? opts.z : 0;
+    const rx = typeof opts.rotationX === 'number' && Number.isFinite(opts.rotationX) ? opts.rotationX : 0;
+    const ry = typeof opts.rotationY === 'number' && Number.isFinite(opts.rotationY) ? opts.rotationY : 0;
+    const rz = typeof opts.rotationZ === 'number' && Number.isFinite(opts.rotationZ) ? opts.rotationZ : 0;
+    const sx = typeof opts.scaleX === 'number' && Number.isFinite(opts.scaleX) && Math.abs(opts.scaleX) > 0.0001 ? opts.scaleX : 1;
+    const sy = typeof opts.scaleY === 'number' && Number.isFinite(opts.scaleY) && Math.abs(opts.scaleY) > 0.0001 ? opts.scaleY : 1;
+    const sz = typeof opts.scaleZ === 'number' && Number.isFinite(opts.scaleZ) && Math.abs(opts.scaleZ) > 0.0001 ? opts.scaleZ : 1;
+    mesh.position.set(sxPos, syPos, szPos);
     mesh.rotation.set(rx, ry, rz);
     mesh.scale.set(sx, sy, sz);
     mesh.visible = true;
-    mesh.userData.baseY = opts.y;
+    mesh.userData.baseY = syPos;
     mesh.userData.preserveExactTransform = !opts.hoverBob;
     this.worldGroup.add(mesh);
 

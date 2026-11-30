@@ -115,6 +115,38 @@ interface RuleRuntimeState {
   failedCondition?: string;
 }
 
+export interface ModSpawnerDebugSummary {
+  totalRules: number;
+  spawnedCount: number;
+  pendingConditionCount: number;
+  pendingChunkCount: number;
+  failedCount: number;
+  disabledCount: number;
+  rules: Array<{
+    modId: string;
+    spawnId: string;
+    contentId: string;
+    status: ModSpawnDiagnosticEntry['status'];
+    coords: { x: number; y: number | null; z: number };
+    failedCondition?: string;
+    error?: string;
+  }>;
+}
+
+function isFiniteCoord(n: unknown): n is number {
+  return typeof n === 'number' && Number.isFinite(n);
+}
+
+function sanitizeFiniteScale(n: unknown, fallback = 1): number {
+  return typeof n === 'number' && Number.isFinite(n) && Math.abs(n) > 0.0001
+    ? n
+    : fallback;
+}
+
+function sanitizeFiniteAngle(n: unknown, fallback = 0): number {
+  return typeof n === 'number' && Number.isFinite(n) ? n : fallback;
+}
+
 function isRecord(v: unknown): v is Record<string, unknown> {
   return Boolean(v && typeof v === 'object' && !Array.isArray(v));
 }
@@ -511,50 +543,69 @@ export class ModWorldSpawner {
   }
 
   public update(dt: number, elapsed: number): void {
-    if (dt < 0) return;
-    this.elapsedSeconds = elapsed;
+    if (!Number.isFinite(dt) || dt < 0) return;
+    if (Number.isFinite(elapsed)) {
+      this.elapsedSeconds = elapsed;
+    }
     if (this.isRemoteClient) return;
 
-    // 1. Check live monster / animal defeat states & start respawn timers if enabled
-    for (const inst of Array.from(this.activeById.values())) {
-      if (inst.rule.contentType === 'monster') {
-        if (this.deps.combat.isEnemyBlueprintDefeated(inst.instanceId)) {
-          this.defeatedKeys.add(inst.instanceId);
-          this.activeById.delete(inst.instanceId);
-          this.ruleStates.get(inst.rule.id)?.activeInstanceIds.delete(inst.instanceId);
-          this.scheduleRespawnIfEnabled(inst);
-        }
-      } else if (inst.rule.contentType === 'animal') {
-        const animal = this.deps.wildlife.animals.find((a) => a.id === inst.instanceId);
-        if (!animal || animal.isDead) {
-          this.defeatedKeys.add(inst.instanceId);
-          this.deps.wildlife.removeModAnimal(inst.instanceId);
-          this.activeById.delete(inst.instanceId);
-          this.ruleStates.get(inst.rule.id)?.activeInstanceIds.delete(inst.instanceId);
-          this.scheduleRespawnIfEnabled(inst);
+    try {
+      // 1. Check live monster / animal defeat states & start respawn timers if enabled
+      for (const inst of Array.from(this.activeById.values())) {
+        try {
+          if (inst.rule.contentType === 'monster') {
+            if (this.deps.combat.isEnemyBlueprintDefeated(inst.instanceId)) {
+              this.defeatedKeys.add(inst.instanceId);
+              this.activeById.delete(inst.instanceId);
+              this.ruleStates.get(inst.rule.id)?.activeInstanceIds.delete(inst.instanceId);
+              this.scheduleRespawnIfEnabled(inst);
+            }
+          } else if (inst.rule.contentType === 'animal') {
+            const animal = this.deps.wildlife.animals.find((a) => a.id === inst.instanceId);
+            if (!animal || animal.isDead) {
+              this.defeatedKeys.add(inst.instanceId);
+              this.deps.wildlife.removeModAnimal(inst.instanceId);
+              this.activeById.delete(inst.instanceId);
+              this.ruleStates.get(inst.rule.id)?.activeInstanceIds.delete(inst.instanceId);
+              this.scheduleRespawnIfEnabled(inst);
+            }
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'SPAWN_INSTANCE_UPDATE_ERROR';
+          this.emitSpawnLog(`upd:${inst.instanceId}`, 'error', msg, inst.rule.modId);
+          this.deps.modManager.recordRuntimeError(
+            inst.rule.modId,
+            'spawns',
+            msg,
+            'SPAWN_INSTANCE_UPDATE_EXCEPTION',
+            inst.rule.spawnId,
+          );
         }
       }
-    }
 
-    // 2. Process expired respawn timers
-    let respawnChanged = false;
-    for (const [instanceId, readyAt] of Array.from(this.respawnTimers.entries())) {
-      if (elapsed >= readyAt) {
-        this.respawnTimers.delete(instanceId);
-        this.collectedKeys.delete(instanceId);
-        this.defeatedKeys.delete(instanceId);
-        const perKey = this.perPlayerKey(instanceId);
-        this.perPlayerCollectedKeys.delete(perKey);
-        this.deps.restorePickup(instanceId);
-        respawnChanged = true;
+      // 2. Process expired respawn timers
+      let respawnChanged = false;
+      for (const [instanceId, readyAt] of Array.from(this.respawnTimers.entries())) {
+        if (elapsed >= readyAt) {
+          this.respawnTimers.delete(instanceId);
+          this.collectedKeys.delete(instanceId);
+          this.defeatedKeys.delete(instanceId);
+          const perKey = this.perPlayerKey(instanceId);
+          this.perPlayerCollectedKeys.delete(perKey);
+          this.deps.restorePickup(instanceId);
+          respawnChanged = true;
+        }
       }
-    }
 
-    // 3. Re-evaluate rules (handles conditional time/weather/quest/flag/areaEnter/distance spawns)
-    const activeChunks = this.deps.getActiveChunkKeys();
-    const changed = this.evaluateAndMaterialize(activeChunks);
-    if (changed || respawnChanged) {
-      this.publishDiagnostics();
+      // 3. Re-evaluate rules (handles conditional time/weather/quest/flag/areaEnter/distance spawns)
+      const activeChunks = this.deps.getActiveChunkKeys();
+      const changed = this.evaluateAndMaterialize(activeChunks);
+      if (changed || respawnChanged) {
+        this.publishDiagnostics();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'MOD_SPAWNER_UPDATE_ERROR';
+      this.emitSpawnLog('spawner:update:fatal', 'error', `Mod spawner update isolated error: ${msg}`);
     }
   }
 
@@ -755,6 +806,31 @@ export class ModWorldSpawner {
     };
     this.ruleStates.set(rule.id, state);
 
+    try {
+      this.planSingleRuleInternal(rule, state);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'SPAWN_PLAN_EXCEPTION';
+      state.planned = [];
+      state.errorCode = 'SPAWN_PLAN_EXCEPTION';
+      state.errorMessage = msg;
+      state.lastDiagnosticStatus = 'failed';
+      this.emitSpawnLog(
+        `plan-exc:${rule.id}`,
+        'error',
+        `Isolated spawn planning failure for "${rule.spawnId}": ${msg}`,
+        rule.modId,
+      );
+      this.deps.modManager.recordRuntimeError(
+        rule.modId,
+        'spawns',
+        `Spawn "${rule.spawnId}" planning failed: ${msg}`,
+        'SPAWN_PLAN_EXCEPTION',
+        rule.spawnId,
+      );
+    }
+  }
+
+  private planSingleRuleInternal(rule: ModSpawnDefinition, state: RuleRuntimeState): void {
     if (!rule.enabled) {
       state.lastDiagnosticStatus = 'disabled';
       return;
@@ -1128,13 +1204,44 @@ export class ModWorldSpawner {
     let changed = false;
 
     for (const st of this.ruleStates.values()) {
+      try {
+        if (this.evaluateSingleRule(st, activeChunks)) {
+          changed = true;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'SPAWN_EVAL_EXCEPTION';
+        st.errorCode = 'SPAWN_EVAL_EXCEPTION';
+        st.errorMessage = msg;
+        st.lastDiagnosticStatus = 'failed';
+        this.emitSpawnLog(
+          `eval-exc:${st.rule.id}`,
+          'error',
+          `Isolated spawn evaluation failure for "${st.rule.spawnId}": ${msg}`,
+          st.rule.modId,
+        );
+        this.deps.modManager.recordRuntimeError(
+          st.rule.modId,
+          'spawns',
+          `Spawn "${st.rule.spawnId}" evaluation failed: ${msg}`,
+          'SPAWN_EVAL_EXCEPTION',
+          st.rule.spawnId,
+        );
+      }
+    }
+
+    return changed;
+  }
+
+  private evaluateSingleRule(st: RuleRuntimeState, activeChunks: Set<string>): boolean {
+    let changed = false;
+    {
       if (!st.rule.enabled) {
         st.lastDiagnosticStatus = 'disabled';
-        continue;
+        return false;
       }
       if (st.errorCode) {
         st.lastDiagnosticStatus = 'failed';
-        continue;
+        return false;
       }
 
       const cond = st.rule.conditions;
@@ -1147,7 +1254,7 @@ export class ModWorldSpawner {
       ) {
         st.lastDiagnosticStatus = 'pending_condition';
         st.failedCondition = 'trigger:onNewWorld=false';
-        continue;
+        return false;
       }
       const hasPersistedInstance = st.planned.some((p) => this.persistedInstances.has(p.instanceId));
       if (
@@ -1158,7 +1265,7 @@ export class ModWorldSpawner {
       ) {
         st.lastDiagnosticStatus = 'pending_condition';
         st.failedCondition = 'trigger:onWorldLoad=false';
-        continue;
+        return false;
       }
 
       // One-time completed check
@@ -1166,12 +1273,12 @@ export class ModWorldSpawner {
         if (st.planned.every((p) => this.isCollected(p.instanceId, cond.perPlayerPickup))) {
           st.lastDiagnosticStatus = 'collected';
           st.failedCondition = undefined;
-          continue;
+          return false;
         }
         if (st.planned.every((p) => this.defeatedKeys.has(p.instanceId))) {
           st.lastDiagnosticStatus = 'defeated';
           st.failedCondition = undefined;
-          continue;
+          return false;
         }
       }
 
@@ -1203,7 +1310,7 @@ export class ModWorldSpawner {
             }
           }
         }
-        continue;
+        return changed;
       }
 
       st.failedCondition = undefined;
@@ -1458,188 +1565,228 @@ export class ModWorldSpawner {
     const spawnX = saved?.x ?? inst.x;
     const spawnY = saved?.y ?? inst.y;
     const spawnZ = saved?.z ?? inst.z;
+    if (!isFiniteCoord(spawnX) || !isFiniteCoord(spawnY) || !isFiniteCoord(spawnZ)) {
+      const msg = `Non-finite spawn coordinates (${String(spawnX)}, ${String(spawnY)}, ${String(spawnZ)}) on "${rule.spawnId}".`;
+      this.emitSpawnLog(`nan:${inst.instanceId}`, 'error', msg, rule.modId);
+      this.deps.modManager.recordRuntimeError(rule.modId, 'spawns', msg, 'NON_FINITE_SPAWN_COORDS', rule.spawnId);
+      return false;
+    }
+
+    const rotX = sanitizeFiniteAngle(rule.rotation.x, 0);
+    const rotY = sanitizeFiniteAngle(saved?.yaw ?? rule.rotation.y, 0);
+    const rotZ = sanitizeFiniteAngle(rule.rotation.z, 0);
+    const scaleX = sanitizeFiniteScale(rule.scale.x, 1);
+    const scaleY = sanitizeFiniteScale(rule.scale.y, 1);
+    const scaleZ = sanitizeFiniteScale(rule.scale.z, 1);
+
     inst.x = spawnX;
     inst.y = spawnY;
     inst.z = spawnZ;
     const cCoords = worldToChunkCoords(spawnX, spawnZ, 120);
     inst.chunkKey = toChunkKey(cCoords.cx, cCoords.cz);
 
-    if (
-      type === 'item' ||
-      type === 'weapon' ||
-      type === 'armor' ||
-      type === 'tool' ||
-      type === 'consumable' ||
-      type === 'resource'
-    ) {
-      const itemDef = this.deps.itemManager.getItem(rule.contentId);
-      const label = itemDef?.name ?? inst.displayLabel;
-      const categoryHint =
-        type === 'weapon'
-          ? 'weapons'
-          : type === 'tool'
-            ? 'tools'
-            : 'items';
-      this.deps.spawnPickup({
-        id: inst.instanceId,
-        itemId: rule.contentId,
-        count: Math.max(1, inst.pickupCount),
-        label,
-        x: spawnX,
-        y: spawnY,
-        z: spawnZ,
-        rotationX: rule.rotation.x,
-        rotationY: saved?.yaw ?? rule.rotation.y,
-        rotationZ: rule.rotation.z,
-        scaleX: rule.scale.x,
-        scaleY: rule.scale.y,
-        scaleZ: rule.scale.z,
-        modelPath: inst.resolvedModelPath ?? itemDef?.modelPath,
-        categoryHint,
-        chunkKey: inst.chunkKey,
-        perPlayer: rule.conditions.perPlayerPickup,
-        respawnEnabled: rule.conditions.respawn.enabled,
-        respawnDelaySec: rule.conditions.respawn.delaySeconds,
-        modId: rule.modId,
-        modSpawnId: rule.spawnId,
-        hoverBob: false,
-      });
-    } else if (type === 'building' || type === 'decoration') {
-      const bp = getBlueprintById(rule.contentId);
-      if (!bp) return false;
-      this.deps.buildings.addOrUpdateStructure({
-        id: inst.instanceId,
-        blueprintId: bp.id,
-        category: bp.category,
-        tier: bp.tier,
-        x: spawnX,
-        y: spawnY,
-        z: spawnZ,
-        yaw: saved?.yaw ?? rule.rotation.y,
-        rotationX: rule.rotation.x,
-        rotationZ: rule.rotation.z,
-        scaleX: rule.scale.x,
-        scaleY: rule.scale.y,
-        scaleZ: rule.scale.z,
-        health: saved?.health ?? bp.maxHealth,
-        maxHealth: bp.maxHealth,
-        ...(saved?.doorOpen !== undefined ? { doorOpen: saved.doorOpen } : {}),
-        ownerId: 'mod',
-        ownerName: rule.modId,
-        permission: 'everyone',
-        createdAtMs: Date.now(),
-        isModSpawn: true,
-        modSpawnId: rule.spawnId,
-        modId: rule.modId,
-      });
-    } else if (type === 'npc' || type === 'character') {
-      const content = this.deps.modManager.resolveContentForSpawn(rule);
-      const ent = content.entity;
-      const cfg = this.buildNpcConfig(inst, ent);
-      const npc = this.deps.npcs.spawnModNpc(cfg);
-      if (saved) {
-        npc.restoreModEntityState({
-          yaw: saved.yaw,
-          hp: saved.hp,
-          maxHealth: saved.maxHealth,
-          isDead: saved.isDead,
-          dialogueState: saved.dialogueState,
+    try {
+      if (
+        type === 'item' ||
+        type === 'weapon' ||
+        type === 'armor' ||
+        type === 'tool' ||
+        type === 'consumable' ||
+        type === 'resource'
+      ) {
+        const itemDef = this.deps.itemManager.getItem(rule.contentId);
+        const label = itemDef?.name ?? inst.displayLabel;
+        const categoryHint =
+          type === 'weapon'
+            ? 'weapons'
+            : type === 'tool'
+              ? 'tools'
+              : 'items';
+        this.deps.spawnPickup({
+          id: inst.instanceId,
+          itemId: rule.contentId,
+          count: Math.max(1, inst.pickupCount),
+          label,
+          x: spawnX,
+          y: spawnY,
+          z: spawnZ,
+          rotationX: rotX,
+          rotationY: rotY,
+          rotationZ: rotZ,
+          scaleX,
+          scaleY,
+          scaleZ,
+          modelPath: inst.resolvedModelPath ?? itemDef?.modelPath,
+          categoryHint,
+          chunkKey: inst.chunkKey,
+          perPlayer: rule.conditions.perPlayerPickup,
+          respawnEnabled: rule.conditions.respawn.enabled,
+          respawnDelaySec: rule.conditions.respawn.delaySeconds,
+          modId: rule.modId,
+          modSpawnId: rule.spawnId,
+          hoverBob: false,
         });
-      }
-    } else if (type === 'monster') {
-      const content = this.deps.modManager.resolveContentForSpawn(rule);
-      const raw = content.entity?.raw ?? {};
-      const archetypeId = normalizeEnemyArchetype(raw.archetype ?? raw.template ?? rule.behavior);
-      const customArchetype = {
-        ...(typeof raw.name === 'string' && raw.name.trim() ? { name: raw.name.trim() } : {}),
-        ...(typeof raw.nameAr === 'string' && raw.nameAr.trim() ? { nameAr: raw.nameAr.trim() } : {}),
-        ...(typeof raw.maxHealth === 'number' && raw.maxHealth > 0 ? { maxHealth: raw.maxHealth } : {}),
-        ...(typeof raw.hp === 'number' && raw.hp > 0 ? { maxHealth: raw.hp } : {}),
-        ...(typeof raw.damage === 'number' && raw.damage > 0 ? { damage: raw.damage } : {}),
-        ...(typeof raw.moveSpeed === 'number' && raw.moveSpeed > 0 ? { moveSpeed: raw.moveSpeed } : {}),
-        ...(typeof raw.chaseSpeed === 'number' && raw.chaseSpeed > 0 ? { chaseSpeed: raw.chaseSpeed } : {}),
-        ...(typeof raw.detectionRange === 'number' && raw.detectionRange > 0 ? { detectionRange: raw.detectionRange } : {}),
-        ...(typeof raw.attackRange === 'number' && raw.attackRange > 0 ? { attackRange: raw.attackRange } : {}),
-        ...(typeof raw.xpReward === 'number' && raw.xpReward >= 0 ? { xpReward: raw.xpReward } : {}),
-        ...(typeof raw.coinReward === 'number' && raw.coinReward >= 0 ? { coinReward: raw.coinReward } : {}),
-      };
-      this.deps.combat.registerModEnemyBlueprint({
-        id: inst.instanceId,
-        archetypeId,
-        x: spawnX,
-        y: spawnY,
-        z: spawnZ,
-        seed: hashSeed(inst.instanceId, this.worldSeed),
-        rotationX: rule.rotation.x,
-        rotationY: saved?.yaw ?? rule.rotation.y,
-        rotationZ: rule.rotation.z,
-        scaleX: rule.scale.x,
-        scaleY: rule.scale.y,
-        scaleZ: rule.scale.z,
-        customArchetype,
-        respawnEnabled: rule.conditions.respawn.enabled,
-        respawnDelaySeconds: rule.conditions.respawn.delaySeconds,
-        savedHp: saved?.hp,
-        modId: rule.modId,
-        modContentId: rule.contentId,
-        modSpawnId: rule.spawnId,
-        modelPath: content.modelPath ?? content.entity?.modelPath,
-        texturePath: content.entity?.texturePath,
-        sounds: content.entity?.sounds,
-        materializeNow: true,
-      });
-    } else if (type === 'animal') {
-      const content = this.deps.modManager.resolveContentForSpawn(rule);
-      const raw = content.entity?.raw ?? {};
-      const species = normalizeAnimalSpecies(raw.species ?? raw.animalType);
-      const animal = this.deps.wildlife.spawnModAnimal({
-        id: inst.instanceId,
-        species,
-        home: { x: spawnX, z: spawnZ },
-        y: spawnY,
-        exactPosition: true,
-        rotationX: rule.rotation.x,
-        rotationY: saved?.yaw ?? rule.rotation.y,
-        rotationZ: rule.rotation.z,
-        scaleVec: { ...rule.scale },
-        maxHpOverride: typeof raw.maxHealth === 'number' && raw.maxHealth > 0 ? raw.maxHealth : undefined,
-        attackDamageOverride: typeof raw.damage === 'number' && raw.damage >= 0 ? raw.damage : undefined,
-        walkSpeedOverride: typeof raw.walkSpeed === 'number' && raw.walkSpeed > 0 ? raw.walkSpeed : undefined,
-        runSpeedOverride: typeof raw.runSpeed === 'number' && raw.runSpeed > 0 ? raw.runSpeed : undefined,
-        stationary: rule.behavior === 'stationary' || raw.stationary === true,
-        modId: rule.modId,
-        modContentId: rule.contentId,
-        modSpawnId: rule.spawnId,
-        modelPath: content.modelPath ?? content.entity?.modelPath,
-        texturePath: content.entity?.texturePath,
-        sounds: content.entity?.sounds,
-        seed: hashSeed(inst.instanceId, this.worldSeed),
-        variant: inst.index % 3,
-      });
-      if (saved) {
-        if (typeof saved.yaw === 'number' && Number.isFinite(saved.yaw)) {
-          animal.yaw = saved.yaw;
+      } else if (type === 'building' || type === 'decoration') {
+        const bp = getBlueprintById(rule.contentId);
+        if (!bp) return false;
+        this.deps.buildings.addOrUpdateStructure({
+          id: inst.instanceId,
+          blueprintId: bp.id,
+          category: bp.category,
+          tier: bp.tier,
+          x: spawnX,
+          y: spawnY,
+          z: spawnZ,
+          yaw: rotY,
+          rotationX: rotX,
+          rotationZ: rotZ,
+          scaleX,
+          scaleY,
+          scaleZ,
+          health: saved?.health ?? bp.maxHealth,
+          maxHealth: bp.maxHealth,
+          ...(saved?.doorOpen !== undefined ? { doorOpen: saved.doorOpen } : {}),
+          ownerId: 'mod',
+          ownerName: rule.modId,
+          permission: 'everyone',
+          createdAtMs: Date.now(),
+          isModSpawn: true,
+          modSpawnId: rule.spawnId,
+          modId: rule.modId,
+        });
+      } else if (type === 'npc' || type === 'character') {
+        const content = this.deps.modManager.resolveContentForSpawn(rule);
+        const ent = content.entity;
+        const cfg = this.buildNpcConfig(inst, ent);
+        const npc = this.deps.npcs.spawnModNpc(cfg);
+        if (saved) {
+          npc.restoreModEntityState({
+            yaw: saved.yaw,
+            hp: saved.hp,
+            maxHealth: saved.maxHealth,
+            isDead: saved.isDead,
+            dialogueState: saved.dialogueState,
+          });
         }
-        if (typeof saved.hp === 'number' && Number.isFinite(saved.hp)) {
-          animal.hp = Math.max(0, Math.min(animal.maxHp, saved.hp));
+      } else if (type === 'monster') {
+        const content = this.deps.modManager.resolveContentForSpawn(rule);
+        const raw = content.entity?.raw ?? {};
+        const archetypeId = normalizeEnemyArchetype(raw.archetype ?? raw.template ?? rule.behavior);
+        const customArchetype = {
+          ...(typeof raw.name === 'string' && raw.name.trim() ? { name: raw.name.trim() } : {}),
+          ...(typeof raw.nameAr === 'string' && raw.nameAr.trim() ? { nameAr: raw.nameAr.trim() } : {}),
+          ...(typeof raw.maxHealth === 'number' && raw.maxHealth > 0 ? { maxHealth: raw.maxHealth } : {}),
+          ...(typeof raw.hp === 'number' && raw.hp > 0 ? { maxHealth: raw.hp } : {}),
+          ...(typeof raw.damage === 'number' && raw.damage > 0 ? { damage: raw.damage } : {}),
+          ...(typeof raw.moveSpeed === 'number' && raw.moveSpeed > 0 ? { moveSpeed: raw.moveSpeed } : {}),
+          ...(typeof raw.chaseSpeed === 'number' && raw.chaseSpeed > 0 ? { chaseSpeed: raw.chaseSpeed } : {}),
+          ...(typeof raw.detectionRange === 'number' && raw.detectionRange > 0 ? { detectionRange: raw.detectionRange } : {}),
+          ...(typeof raw.attackRange === 'number' && raw.attackRange > 0 ? { attackRange: raw.attackRange } : {}),
+          ...(typeof raw.xpReward === 'number' && raw.xpReward >= 0 ? { xpReward: raw.xpReward } : {}),
+          ...(typeof raw.coinReward === 'number' && raw.coinReward >= 0 ? { coinReward: raw.coinReward } : {}),
+        };
+        this.deps.combat.registerModEnemyBlueprint({
+          id: inst.instanceId,
+          archetypeId,
+          x: spawnX,
+          y: spawnY,
+          z: spawnZ,
+          seed: hashSeed(inst.instanceId, this.worldSeed),
+          rotationX: rotX,
+          rotationY: rotY,
+          rotationZ: rotZ,
+          scaleX,
+          scaleY,
+          scaleZ,
+          customArchetype,
+          respawnEnabled: rule.conditions.respawn.enabled,
+          respawnDelaySeconds: rule.conditions.respawn.delaySeconds,
+          savedHp: saved?.hp,
+          modId: rule.modId,
+          modContentId: rule.contentId,
+          modSpawnId: rule.spawnId,
+          modelPath: content.modelPath ?? content.entity?.modelPath,
+          texturePath: content.entity?.texturePath,
+          sounds: content.entity?.sounds,
+          materializeNow: true,
+        });
+      } else if (type === 'animal') {
+        const content = this.deps.modManager.resolveContentForSpawn(rule);
+        const raw = content.entity?.raw ?? {};
+        const species = normalizeAnimalSpecies(raw.species ?? raw.animalType);
+        const animal = this.deps.wildlife.spawnModAnimal({
+          id: inst.instanceId,
+          species,
+          home: { x: spawnX, z: spawnZ },
+          y: spawnY,
+          exactPosition: true,
+          rotationX: rotX,
+          rotationY: rotY,
+          rotationZ: rotZ,
+          scaleVec: { x: scaleX, y: scaleY, z: scaleZ },
+          maxHpOverride: typeof raw.maxHealth === 'number' && raw.maxHealth > 0 ? raw.maxHealth : undefined,
+          attackDamageOverride: typeof raw.damage === 'number' && raw.damage >= 0 ? raw.damage : undefined,
+          walkSpeedOverride: typeof raw.walkSpeed === 'number' && raw.walkSpeed > 0 ? raw.walkSpeed : undefined,
+          runSpeedOverride: typeof raw.runSpeed === 'number' && raw.runSpeed > 0 ? raw.runSpeed : undefined,
+          stationary: rule.behavior === 'stationary' || raw.stationary === true,
+          modId: rule.modId,
+          modContentId: rule.contentId,
+          modSpawnId: rule.spawnId,
+          modelPath: content.modelPath ?? content.entity?.modelPath,
+          texturePath: content.entity?.texturePath,
+          sounds: content.entity?.sounds,
+          seed: hashSeed(inst.instanceId, this.worldSeed),
+          variant: inst.index % 3,
+        });
+        if (saved) {
+          if (typeof saved.yaw === 'number' && Number.isFinite(saved.yaw)) {
+            animal.yaw = saved.yaw;
+          }
+          if (typeof saved.hp === 'number' && Number.isFinite(saved.hp)) {
+            animal.hp = Math.max(0, Math.min(animal.maxHp, saved.hp));
+          }
         }
+      } else {
+        return false;
       }
-    } else {
-      return false;
-    }
 
-    this.activeById.set(inst.instanceId, inst);
-    this.ruleStates.get(rule.id)?.activeInstanceIds.add(inst.instanceId);
-    if (!this.loggedCreatedInstances.has(inst.instanceId)) {
-      this.loggedCreatedInstances.add(inst.instanceId);
+      this.activeById.set(inst.instanceId, inst);
+      this.ruleStates.get(rule.id)?.activeInstanceIds.add(inst.instanceId);
+      if (!this.loggedCreatedInstances.has(inst.instanceId)) {
+        this.loggedCreatedInstances.add(inst.instanceId);
+        this.emitSpawnLog(
+          `created:${inst.instanceId}`,
+          'info',
+          `Created entity "${inst.instanceId}" (${type}:${rule.contentId}) qty=${inst.pickupCount} at (${spawnX.toFixed(2)}, ${spawnY.toFixed(2)}, ${spawnZ.toFixed(2)}).`,
+          rule.modId,
+        );
+      }
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'SPAWN_INSTANCE_EXCEPTION';
+      this.activeById.delete(inst.instanceId);
+      const st = this.ruleStates.get(rule.id);
+      if (st) {
+        st.activeInstanceIds.delete(inst.instanceId);
+        st.errorCode = 'SPAWN_INSTANCE_EXCEPTION';
+        st.errorMessage = msg;
+        st.lastDiagnosticStatus = 'failed';
+      }
       this.emitSpawnLog(
-        `created:${inst.instanceId}`,
-        'info',
-        `Created entity "${inst.instanceId}" (${type}:${rule.contentId}) qty=${inst.pickupCount} at (${spawnX.toFixed(2)}, ${spawnY.toFixed(2)}, ${spawnZ.toFixed(2)}).`,
+        `spawn-exc:${inst.instanceId}`,
+        'error',
+        `Isolated entity spawn failure for "${inst.instanceId}" (${type}:${rule.contentId}): ${msg}`,
         rule.modId,
       );
+      this.deps.modManager.recordRuntimeError(
+        rule.modId,
+        'spawns',
+        `Failed spawning "${rule.contentId}" (${rule.spawnId}): ${msg}`,
+        'SPAWN_INSTANCE_EXCEPTION',
+        rule.spawnId,
+      );
+      return false;
     }
-    return true;
   }
 
   private captureLiveEntityState(inst: PlannedInstance): void {
@@ -2104,6 +2251,50 @@ export class ModWorldSpawner {
       if (hit) return hit;
     }
     return undefined;
+  }
+
+  public getRuntimeDebugSummary(): ModSpawnerDebugSummary {
+    let spawnedCount = 0;
+    let pendingConditionCount = 0;
+    let pendingChunkCount = 0;
+    let failedCount = 0;
+    let disabledCount = 0;
+    const rules: ModSpawnerDebugSummary['rules'] = [];
+
+    for (const st of this.ruleStates.values()) {
+      const first = st.planned[0];
+      if (st.lastDiagnosticStatus === 'spawned') spawnedCount += 1;
+      else if (st.lastDiagnosticStatus === 'pending_condition') pendingConditionCount += 1;
+      else if (st.lastDiagnosticStatus === 'pending_chunk') pendingChunkCount += 1;
+      else if (st.lastDiagnosticStatus === 'failed') failedCount += 1;
+      else if (st.lastDiagnosticStatus === 'disabled') disabledCount += 1;
+
+      rules.push({
+        modId: st.rule.modId,
+        spawnId: st.rule.spawnId,
+        contentId: st.rule.contentId,
+        status: st.lastDiagnosticStatus,
+        coords: first
+          ? { x: first.x, y: first.y, z: first.z }
+          : {
+              x: st.rule.position.x,
+              y: st.rule.hasExplicitY ? (st.rule.position.y ?? null) : null,
+              z: st.rule.position.z,
+            },
+        ...(st.failedCondition ? { failedCondition: st.failedCondition } : {}),
+        ...(st.errorMessage ? { error: st.errorMessage } : {}),
+      });
+    }
+
+    return {
+      totalRules: this.ruleStates.size,
+      spawnedCount,
+      pendingConditionCount,
+      pendingChunkCount,
+      failedCount,
+      disabledCount,
+      rules,
+    };
   }
 
   private publishDiagnostics(): void {

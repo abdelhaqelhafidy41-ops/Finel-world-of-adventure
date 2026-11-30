@@ -143,6 +143,7 @@ import {
   type GraphicsSettings,
   type HardwareCapabilityProfile,
   type ResolvedGraphicsProfile,
+  type RuntimeModDebugSnapshot,
 } from './GraphicsQualityManager';
 import { RemotePlayersManager } from '../multiplayer/RemotePlayersManager';
 import { ProfileManager } from '../profile/ProfileManager';
@@ -400,6 +401,8 @@ export class GameEngine {
   private lastRenderTimeMs = 0;
   private cachedActiveObjects = 0;
   private objectCountTimer = 0;
+  private tickErrorLastLogMs = 0;
+  private modLoopErrorLastLogMs = 0;
 
   private readonly clock = new THREE.Clock();
   private elapsed = 0;
@@ -2521,6 +2524,68 @@ export class GameEngine {
           : fallbackMoveHz + (isMpHost ? 2 : 0)
         : 0;
 
+    const modMgr = getModManager();
+    const modSnap = modMgr.getSnapshot();
+    const spawnerDebug = this.modSpawner?.getRuntimeDebugSummary() ?? null;
+    const runtimeErrors = modMgr.getRuntimeErrors();
+    const camPos = this.camera?.position
+      ? {
+          x: Math.round(this.camera.position.x * 100) / 100,
+          y: Math.round(this.camera.position.y * 100) / 100,
+          z: Math.round(this.camera.position.z * 100) / 100,
+        }
+      : null;
+    const playerPos = this.controller?.position
+      ? {
+          x: Math.round(this.controller.position.x * 100) / 100,
+          y: Math.round(this.controller.position.y * 100) / 100,
+          z: Math.round(this.controller.position.z * 100) / 100,
+        }
+      : null;
+    const loadedChunks = this.world ? this.world.chunkManager.getLoadedChunkCount() : 0;
+    const activeChunks = this.world ? this.world.chunkManager.getActiveChunkCount() : 0;
+
+    const runtimeDebug: RuntimeModDebugSnapshot = {
+      worldLifecycleState: this.worldLifecycleState,
+      phase: this.phase,
+      rendererReady: Boolean(this.renderer && this.worldRuntimeLoaded),
+      canvasWidth: this.renderer?.domElement?.clientWidth || this.container.clientWidth || 0,
+      canvasHeight: this.renderer?.domElement?.clientHeight || this.container.clientHeight || 0,
+      cameraPosition: camPos,
+      cameraValid: Boolean(
+        camPos &&
+          Number.isFinite(camPos.x) &&
+          Number.isFinite(camPos.y) &&
+          Number.isFinite(camPos.z),
+      ),
+      playerPosition: playerPos,
+      playerValid: Boolean(
+        playerPos &&
+          Number.isFinite(playerPos.x) &&
+          Number.isFinite(playerPos.y) &&
+          Number.isFinite(playerPos.z),
+      ),
+      loadedChunks,
+      activeChunks,
+      mods: modSnap.activeModIds.map((modId) => {
+        const rec = modSnap.mods.find((m) => m.manifest.modId === modId);
+        return {
+          modId,
+          name: rec?.manifest.name ?? modId,
+          lifecycleState: rec?.lifecycleState ?? modMgr.getModLifecycleState(modId),
+          status: rec?.status ?? 'unknown',
+          runtimeErrorCount: modMgr.getRuntimeErrors(modId).length,
+        };
+      }),
+      spawns: spawnerDebug ? spawnerDebug.rules : [],
+      runtimeErrors: runtimeErrors.map((e) => ({
+        modId: e.modId ?? 'mod_runtime',
+        component: e.contentType ?? 'runtime',
+        message: e.message,
+        errorCode: e.errorCode,
+      })),
+    };
+
     return {
       fps: this.performanceMonitor.getSmoothedFps(),
       frameTimeMs: this.performanceMonitor.getSmoothedFrameMs(),
@@ -2535,8 +2600,8 @@ export class GameEngine {
       activeAnimals: this.world ? this.world.wildlife.getVisibleAnimalCount() : 0,
       activeParticles,
       networkUpdatesPerSec,
-      loadedChunks: this.world ? this.world.chunkManager.getLoadedChunkCount() : 0,
-      activeChunks: this.world ? this.world.chunkManager.getActiveChunkCount() : 0,
+      loadedChunks,
+      activeChunks,
       renderScale: profile.renderScale,
       pixelRatio: Math.round(profile.pixelRatio * 100) / 100,
       effectiveTier: profile.effectiveTier,
@@ -2548,6 +2613,7 @@ export class GameEngine {
       effectiveFpsLimit: profile.effectiveFpsLimit,
       dynamicLevelOffset: this.graphicsManager.getDynamicLevelOffset(),
       dynamicTargetFps: profile.dynamicTargetFps,
+      runtimeDebug,
     };
   }
 
@@ -5380,29 +5446,86 @@ export class GameEngine {
     return this.modEventManager;
   }
 
+  private isolateModOperation(component: string, fn: () => void, notifyOnFail = true): boolean {
+    try {
+      fn();
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[GameEngine] Isolated mod ${component} failure:`, err);
+      getModManager().recordRuntimeError(
+        'mod_runtime',
+        component,
+        msg,
+        `MOD_${component.toUpperCase()}_EXCEPTION`,
+      );
+      if (notifyOnFail) {
+        this.callbacks.onWorldNotice(`Mod ${component} error isolated: ${msg}`);
+      }
+      return false;
+    }
+  }
+
+  private ensureFinitePlayerAndCamera(): void {
+    if (this.controller) {
+      const p = this.controller.position;
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) {
+        const safeLand = findNearestValidLand(0, 4, 4, 0.32, 220);
+        this.controller.reset(safeLand.x, safeLand.z);
+        console.error('[GameEngine] Recovered non-finite player position to safe land');
+      }
+    }
+    if (this.camera) {
+      const cp = this.camera.position;
+      if (!Number.isFinite(cp.x) || !Number.isFinite(cp.y) || !Number.isFinite(cp.z)) {
+        const px = this.controller?.position.x ?? 0;
+        const py = this.controller?.position.y ?? 4;
+        const pz = this.controller?.position.z ?? 4;
+        this.camera.position.set(px, py + 3, pz + 6);
+        this.camera.lookAt(px, py + 1.2, pz);
+        console.error('[GameEngine] Recovered non-finite camera position');
+      }
+      if (!Number.isFinite(this.camera.aspect) || this.camera.aspect <= 0) {
+        this.handleResize();
+      }
+    }
+  }
+
   private emitModEvent(triggerType: ModEventTriggerType, context: ModEventContext = {}): void {
     if (!this.modEventManager?.isInitialized()) return;
-    this.modEventManager.emit(triggerType, {
-      playerId: this.getLocalModPlayerId(),
-      ...context,
-    });
+    this.isolateModOperation(
+      'events',
+      () => {
+        this.modEventManager?.emit(triggerType, {
+          playerId: this.getLocalModPlayerId(),
+          ...context,
+        });
+      },
+      false,
+    );
   }
 
   private emitModInventoryChanged(itemId?: string, delta?: number): void {
     if (!this.modEventManager?.isInitialized()) return;
-    this.modEventManager.emit('inventory_changed', {
-      playerId: this.getLocalModPlayerId(),
-      ...(itemId ? { itemId } : {}),
-      ...(typeof delta === 'number' ? { inventoryDelta: delta } : {}),
-    });
-    if (!this.isRetryingPendingModRewards && this.modEventManager.getPendingRewardCount() > 0) {
-      this.isRetryingPendingModRewards = true;
-      try {
-        this.modEventManager.retryPendingRewards('inventory_changed');
-      } finally {
-        this.isRetryingPendingModRewards = false;
-      }
-    }
+    this.isolateModOperation(
+      'events',
+      () => {
+        this.modEventManager?.emit('inventory_changed', {
+          playerId: this.getLocalModPlayerId(),
+          ...(itemId ? { itemId } : {}),
+          ...(typeof delta === 'number' ? { inventoryDelta: delta } : {}),
+        });
+        if (!this.isRetryingPendingModRewards && (this.modEventManager?.getPendingRewardCount() ?? 0) > 0) {
+          this.isRetryingPendingModRewards = true;
+          try {
+            this.modEventManager?.retryPendingRewards('inventory_changed');
+          } finally {
+            this.isRetryingPendingModRewards = false;
+          }
+        }
+      },
+      false,
+    );
   }
 
   private sendHostModSpawnsSync(force = false): void {
@@ -8280,25 +8403,30 @@ export class GameEngine {
     this.sideQuestManager.update(this.sideQuestBridge);
     this.syncSideQuestLocalEntities();
     const loadedWorldId = this.activeSaveSlot || data.meta.slotId || 'world';
-    const loadedSpawner = this.getOrCreateModSpawner();
-    loadedSpawner.restoreSaveState(data.world.modSpawnState, data.world.worldSeed, loadedWorldId);
-    loadedSpawner.initializeForWorld({
-      worldSeed: data.world.worldSeed,
-      worldId: loadedWorldId,
-      lifecycle: 'world_load',
-      isRemoteClient: false,
+    this.isolateModOperation('spawns', () => {
+      const loadedSpawner = this.getOrCreateModSpawner();
+      loadedSpawner.restoreSaveState(data.world.modSpawnState, data.world.worldSeed, loadedWorldId);
+      loadedSpawner.initializeForWorld({
+        worldSeed: data.world.worldSeed,
+        worldId: loadedWorldId,
+        lifecycle: 'world_load',
+        isRemoteClient: false,
+      });
     });
-    if (data.playerModEventState) {
-      getModPlayerEventStore().mergeSnapshot(data.playerModEventState);
-    }
-    this.getOrCreateModEventManager().initializeForWorld({
-      worldId: this.activeSaveSlot || data.meta.slotId || 'world',
-      lifecycle: 'world_load',
-      localPlayerId: this.getLocalModPlayerId(),
-      isMultiplayer: false,
-      isHost: true,
-      savedWorldState: data.world.modEventState,
+    this.isolateModOperation('events', () => {
+      if (data.playerModEventState) {
+        getModPlayerEventStore().mergeSnapshot(data.playerModEventState);
+      }
+      this.getOrCreateModEventManager().initializeForWorld({
+        worldId: loadedWorldId,
+        lifecycle: 'world_load',
+        localPlayerId: this.getLocalModPlayerId(),
+        isMultiplayer: false,
+        isHost: true,
+        savedWorldState: data.world.modEventState,
+      });
     });
+    this.ensureFinitePlayerAndCamera();
     this.emitInventorySnapshot();
     this.emitHud();
   }
@@ -8315,7 +8443,6 @@ export class GameEngine {
   ): Promise<boolean> {
     if (this.multiplayerSessionActive) return false;
     const modMgr = getModManager();
-    await modMgr.initialize();
     const res = await this.loadManager.loadSlotAsync(slotId);
     if (!res.ok) {
       this.callbacks.onWorldNotice(UI_TEXT[this.language].loadFailedNotice);
@@ -8341,9 +8468,25 @@ export class GameEngine {
           }
         : { selectionMode: 'vanilla' as const, selectedMods: [] };
 
-    await modMgr.applyWorldModSelection(selectionToApply);
+    let modInitWarning: string | null = null;
+    try {
+      await modMgr.initialize();
+      await modMgr.applyWorldModSelection(selectionToApply);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[GameEngine] Mod initialization isolated during loadFromSlot:', err);
+      modMgr.recordRuntimeError('mod_runtime', 'init', msg, 'MOD_LOAD_SLOT_INIT_EXCEPTION');
+      modInitWarning = `Mod loading failed cleanly (world continues): ${msg}`;
+    }
 
-    const saveCompat = modMgr.evaluateSaveCompatibility(res.data.modMetadata);
+    let saveCompat = { hasWarnings: false, issues: [] as Array<{ severity: string }> };
+    try {
+      saveCompat = modMgr.evaluateSaveCompatibility(res.data.modMetadata);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[GameEngine] Mod save compatibility check failed:', err);
+      modMgr.recordRuntimeError('mod_runtime', 'compat', msg, 'MOD_SAVE_COMPAT_EXCEPTION');
+    }
     this.safeRecoveryModeActive = Boolean(loadOptions?.safeRecoveryMode);
 
     this.sound.unlock();
@@ -8365,15 +8508,17 @@ export class GameEngine {
       this.input?.requestPointerLock();
     }
     this.callbacks.onWorldNotice(
-      this.safeRecoveryModeActive
-        ? UI_TEXT[this.language].modsSafeRecoveryEnteredNotice
-        : saveCompat.hasWarnings
-          ? UI_TEXT[this.language].modsCompatWarningNotice(
-              saveCompat.issues.filter((i) => i.severity !== 'info').length,
-            )
-          : UI_TEXT[this.language].loadedNotice(
-              res.data.meta.worldName || this.getSlotDisplayName(slotId),
-            ),
+      modInitWarning
+        ? modInitWarning
+        : this.safeRecoveryModeActive
+          ? UI_TEXT[this.language].modsSafeRecoveryEnteredNotice
+          : saveCompat.hasWarnings
+            ? UI_TEXT[this.language].modsCompatWarningNotice(
+                saveCompat.issues.filter((i) => i.severity !== 'info').length,
+              )
+            : UI_TEXT[this.language].loadedNotice(
+                res.data.meta.worldName || this.getSlotDisplayName(slotId),
+              ),
     );
     return true;
   }
@@ -8404,19 +8549,27 @@ export class GameEngine {
     this.sound.playUiClick();
     this.endNpcDialogue();
     const modMgr = getModManager();
-    await modMgr.initialize();
-    if (options.modMode === 'vanilla') {
-      await modMgr.applyWorldModSelection({
-        selectionMode: 'vanilla',
-        selectedMods: [],
-      });
-    } else if (options.modMode === 'modded') {
-      await modMgr.applyWorldModSelection({
-        selectionMode: 'custom',
-        selectedMods: options.selectedMods ?? [],
-      });
+    let modInitWarning: string | null = null;
+    try {
+      await modMgr.initialize();
+      if (options.modMode === 'vanilla') {
+        await modMgr.applyWorldModSelection({
+          selectionMode: 'vanilla',
+          selectedMods: [],
+        });
+      } else if (options.modMode === 'modded') {
+        await modMgr.applyWorldModSelection({
+          selectionMode: 'custom',
+          selectedMods: options.selectedMods ?? [],
+        });
+      }
+      this.worldPreservedModMetadata = modMgr.getActiveWorldModMetadata();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[GameEngine] Mod initialization isolated during createNewWorld:', err);
+      modMgr.recordRuntimeError('mod_runtime', 'init', msg, 'MOD_NEW_WORLD_INIT_EXCEPTION');
+      modInitWarning = `Mod initialization failed cleanly (world continues): ${msg}`;
     }
-    this.worldPreservedModMetadata = modMgr.getActiveWorldModMetadata();
 
     const loaded = await this.ensureWorldRuntimeLoaded(seed, { x: 0, z: 4 });
     if (!loaded || !this.controller || !this.world) return false;
@@ -8510,19 +8663,24 @@ export class GameEngine {
       this.isCurrentlyRaining(),
     );
 
-    this.getOrCreateModSpawner().initializeForWorld({
-      worldSeed: this.world.seed,
-      worldId,
-      lifecycle: 'new_world',
-      isRemoteClient: false,
+    this.isolateModOperation('spawns', () => {
+      this.getOrCreateModSpawner().initializeForWorld({
+        worldSeed: this.world.seed,
+        worldId,
+        lifecycle: 'new_world',
+        isRemoteClient: false,
+      });
     });
-    this.getOrCreateModEventManager().initializeForWorld({
-      worldId,
-      lifecycle: 'new_world',
-      localPlayerId: this.getLocalModPlayerId(),
-      isMultiplayer: false,
-      isHost: true,
+    this.isolateModOperation('events', () => {
+      this.getOrCreateModEventManager().initializeForWorld({
+        worldId,
+        lifecycle: 'new_world',
+        localPlayerId: this.getLocalModPlayerId(),
+        isMultiplayer: false,
+        isHost: true,
+      });
     });
+    this.ensureFinitePlayerAndCamera();
 
     // Save initial world state immediately so it appears in Load World & Continue
     this.saveManager.saveToSlot(worldId, this.captureSaveSource(true));
@@ -8533,6 +8691,9 @@ export class GameEngine {
     this.input?.setTouchMode(this.touchModeEnabled);
     this.worldLifecycleState = 'GAMEPLAY';
     this.setPhase('playing');
+    if (modInitWarning) {
+      this.callbacks.onWorldNotice(modInitWarning);
+    }
     if (!this.touchModeEnabled) {
       this.input?.requestPointerLock();
     }
@@ -8891,28 +9052,30 @@ export class GameEngine {
       }
     }
     const isHostRole = Boolean(room && localId && room.hostId === localId);
-    const mpSpawner = this.getOrCreateModSpawner();
     this.lastSyncedModSpawnsDigest = '';
     this.pendingModSpawnBatch = [];
     const mpWorldId = this.hostLanWorldSlotId || `mp-${this.world.seed}`;
-    if (isHostRole) {
-      if (saved?.world.modSpawnState) {
-        mpSpawner.restoreSaveState(saved.world.modSpawnState, this.world.seed, mpWorldId);
+    this.isolateModOperation('spawns', () => {
+      const mpSpawner = this.getOrCreateModSpawner();
+      if (isHostRole) {
+        if (saved?.world.modSpawnState) {
+          mpSpawner.restoreSaveState(saved.world.modSpawnState, this.world.seed, mpWorldId);
+        }
+        mpSpawner.initializeForWorld({
+          worldSeed: this.world.seed,
+          worldId: mpWorldId,
+          lifecycle: saved ? 'world_load' : 'new_world',
+          isRemoteClient: false,
+        });
+      } else {
+        mpSpawner.reset({
+          worldSeed: this.world.seed,
+          worldId: mpWorldId,
+          lifecycle: 'world_load',
+          isRemoteClient: true,
+        });
       }
-      mpSpawner.initializeForWorld({
-        worldSeed: this.world.seed,
-        worldId: mpWorldId,
-        lifecycle: saved ? 'world_load' : 'new_world',
-        isRemoteClient: false,
-      });
-    } else {
-      mpSpawner.reset({
-        worldSeed: this.world.seed,
-        worldId: mpWorldId,
-        lifecycle: 'world_load',
-        isRemoteClient: true,
-      });
-    }
+    });
 
     const cachedSnap = this.multiplayerService?.getLatestWorldSnapshot?.();
     if (cachedSnap) {
@@ -8924,17 +9087,20 @@ export class GameEngine {
       this.sendHostModSpawnsSync(true);
     }
 
-    if (saved?.playerModEventState) {
-      getModPlayerEventStore().mergeSnapshot(saved.playerModEventState);
-    }
-    this.getOrCreateModEventManager().initializeForWorld({
-      worldId: this.hostLanWorldSlotId || `mp-${this.world.seed}`,
-      lifecycle: saved ? 'world_load' : 'new_world',
-      localPlayerId: this.getLocalModPlayerId(),
-      isMultiplayer: true,
-      isHost: isHostRole,
-      savedWorldState: saved?.world.modEventState,
+    this.isolateModOperation('events', () => {
+      if (saved?.playerModEventState) {
+        getModPlayerEventStore().mergeSnapshot(saved.playerModEventState);
+      }
+      this.getOrCreateModEventManager().initializeForWorld({
+        worldId: this.hostLanWorldSlotId || `mp-${this.world.seed}`,
+        lifecycle: saved ? 'world_load' : 'new_world',
+        localPlayerId: this.getLocalModPlayerId(),
+        isMultiplayer: true,
+        isHost: isHostRole,
+        savedWorldState: saved?.world.modEventState,
+      });
     });
+    this.ensureFinitePlayerAndCamera();
 
     if (isLanHost && this.hostLanWorldSlotId) {
       this.saveManager.saveToSlot(
@@ -9836,120 +10002,149 @@ export class GameEngine {
     this.lastRenderTimeMs = now;
     this.performanceMonitor.recordFrame(now);
 
-    const rawDt = this.clock.getDelta();
-    const dt = Math.min(rawDt, 0.05);
+    try {
+      const canvasEl = this.renderer.domElement;
+      if (
+        canvasEl.clientWidth === 0 ||
+        canvasEl.clientHeight === 0 ||
+        !Number.isFinite(this.camera.aspect) ||
+        this.camera.aspect <= 0
+      ) {
+        this.handleResize();
+      }
+      this.ensureFinitePlayerAndCamera();
 
-    if (this.phase !== 'paused') {
-      this.elapsed += dt;
-      this.updateDust(dt);
-    }
+      const rawDt = this.clock.getDelta();
+      const dt = Number.isFinite(rawDt) ? Math.max(0, Math.min(rawDt, 0.05)) : 0.016;
 
-    let weatherSnap = this.weatherManager.getSnapshot();
+      if (this.phase !== 'paused') {
+        this.elapsed += dt;
+        this.updateDust(dt);
+      }
 
-    if (this.phase === 'title') {
-      this.cameraRig.updateTitleOrbit(dt, this.controller.position);
-      this.skyRig.updateTimeOfDay(
-        this.timeManager.getWorldHours(),
-        this.elapsed,
-        weatherSnap,
-      );
-      this.skyRig.updateSunFollow(this.controller.position);
-      this.weatherEffects.update(
-        this.elapsed,
-        this.controller.position,
-        weatherSnap,
-        this.timeManager.getNightFactor(),
-      );
-      this.atmosphericParticles.update(
-        this.reducedMotionEnabled ? this.elapsed * 0.25 : this.elapsed,
-        this.controller.position,
-        weatherSnap,
-        this.timeManager.getNightFactor(),
-      );
-      this.sound.stopWorldAmbienceSmooth(0.16);
-      const groundY = groundHeightAt(
-        this.controller.position.x,
-        this.controller.position.z,
-      );
-      this.player.updateAnimation(dt, 0, true, 0, 'idle', groundY);
-    } else if (this.phase === 'playing') {
-      if (this.isSleeping) {
-        this.sleepTimer += dt;
-        this.controller.updateIdleOnly(dt);
+      let weatherSnap = this.weatherManager.getSnapshot();
+
+      if (this.phase === 'title') {
+        this.cameraRig.updateTitleOrbit(dt, this.controller.position);
+        this.skyRig.updateTimeOfDay(
+          this.timeManager.getWorldHours(),
+          this.elapsed,
+          weatherSnap,
+        );
+        this.skyRig.updateSunFollow(this.controller.position);
+        this.weatherEffects.update(
+          this.elapsed,
+          this.controller.position,
+          weatherSnap,
+          this.timeManager.getNightFactor(),
+        );
+        this.atmosphericParticles.update(
+          this.reducedMotionEnabled ? this.elapsed * 0.25 : this.elapsed,
+          this.controller.position,
+          weatherSnap,
+          this.timeManager.getNightFactor(),
+        );
         this.sound.stopWorldAmbienceSmooth(0.16);
-        if (this.sleepTimer >= this.SLEEP_DURATION_SEC) {
-          this.completeSleepTransition();
+        const groundY = groundHeightAt(
+          this.controller.position.x,
+          this.controller.position.z,
+        );
+        this.player.updateAnimation(dt, 0, true, 0, 'idle', groundY);
+      } else if (this.phase === 'playing') {
+        if (this.isSleeping) {
+          this.sleepTimer += dt;
+          this.controller.updateIdleOnly(dt);
+          this.sound.stopWorldAmbienceSmooth(0.16);
+          if (this.sleepTimer >= this.SLEEP_DURATION_SEC) {
+            this.completeSleepTransition();
+          } else {
+            this.emitHud();
+          }
+        } else if (!this.modalOpen) {
+          this.updateGameplay(dt);
+          weatherSnap = this.weatherManager.getSnapshot();
         } else {
-          this.emitHud();
+          this.controller.updateIdleOnly(dt);
+          this.sound.stopWorldAmbienceSmooth(0.16);
         }
-      } else if (!this.modalOpen) {
-        this.updateGameplay(dt);
-        weatherSnap = this.weatherManager.getSnapshot();
+        if (this.multiplayerSessionActive) {
+          this.remotePlayersManager?.update(dt, Date.now(), this.controller.position);
+        }
       } else {
-        this.controller.updateIdleOnly(dt);
         this.sound.stopWorldAmbienceSmooth(0.16);
       }
-      if (this.multiplayerSessionActive) {
-        this.remotePlayersManager?.update(dt, Date.now(), this.controller.position);
-      }
-    } else {
-      this.sound.stopWorldAmbienceSmooth(0.16);
-    }
 
-    this.world.update(
-      this.elapsed,
-      this.controller.position,
-      this.camera,
-      this.phase === 'paused' ? 0 : dt,
-      this.timeManager.getWorldHours(),
-      weatherSnap.atmosphere.windStrength,
-      weatherSnap.windAngleRad,
-      this.skyRig,
-      this.getTotalWorldHours(),
-      weatherSnap.currentState === 'rain' || weatherSnap.currentState === 'storm',
-    );
-    if (import.meta.env.DEV && this.worldGenDebugEnabled && this.worldGenDebugRenderer) {
-      let loadedKey = '';
-      const vs = this.world.village.villages;
-      for (let i = 0; i < vs.length; i++) {
-        loadedKey += vs[i].isLoaded ? `${vs[i].id}|` : '|';
-      }
-      if (loadedKey !== this.lastDebugLoadedVillagesKey) {
-        this.refreshWorldGenDebugRenderer();
-      }
-    }
-    if (this.postProcessing && !this.isSoftwareGl) {
-      this.postProcessing.update(
-        this.timeManager.getNightFactor(),
-        weatherSnap.lightningFlash,
+      this.world.update(
+        this.elapsed,
+        this.controller.position,
+        this.camera,
+        this.phase === 'paused' ? 0 : dt,
+        this.timeManager.getWorldHours(),
+        weatherSnap.atmosphere.windStrength,
+        weatherSnap.windAngleRad,
+        this.skyRig,
+        this.getTotalWorldHours(),
+        weatherSnap.currentState === 'rain' || weatherSnap.currentState === 'storm',
       );
-      this.postProcessing.render();
-    } else {
-      this.renderer.render(this.scene, this.camera);
-    }
-
-    if (this.debugOverlayEnabled) {
-      this.objectCountTimer += dt;
-      if (this.objectCountTimer >= 1.0) {
-        this.objectCountTimer = 0;
-        let objCount = 0;
-        this.scene.traverseVisible(() => {
-          objCount++;
-        });
-        this.cachedActiveObjects = objCount;
+      if (import.meta.env.DEV && this.worldGenDebugEnabled && this.worldGenDebugRenderer) {
+        let loadedKey = '';
+        const vs = this.world.village.villages;
+        for (let i = 0; i < vs.length; i++) {
+          loadedKey += vs[i].isLoaded ? `${vs[i].id}|` : '|';
+        }
+        if (loadedKey !== this.lastDebugLoadedVillagesKey) {
+          this.refreshWorldGenDebugRenderer();
+        }
       }
-      this.debugEmitTimer += dt;
-      if (this.debugEmitTimer >= 0.25) {
-        this.debugEmitTimer = 0;
-        this.callbacks.onDebugPerfUpdate?.(this.getDebugPerformanceSnapshot());
+      this.ensureFinitePlayerAndCamera();
+      if (this.postProcessing && !this.isSoftwareGl) {
+        try {
+          this.postProcessing.update(
+            this.timeManager.getNightFactor(),
+            weatherSnap.lightningFlash,
+          );
+          this.postProcessing.render();
+        } catch (ppErr) {
+          if (now - this.tickErrorLastLogMs > 2500) {
+            this.tickErrorLastLogMs = now;
+            console.error('[GameEngine] PostProcessing failed, falling back to direct render:', ppErr);
+          }
+          this.renderer.render(this.scene, this.camera);
+        }
+      } else {
+        this.renderer.render(this.scene, this.camera);
       }
-    }
 
-    this.scheduleNextFrame();
+      if (this.debugOverlayEnabled) {
+        this.objectCountTimer += dt;
+        if (this.objectCountTimer >= 1.0) {
+          this.objectCountTimer = 0;
+          let objCount = 0;
+          this.scene.traverseVisible(() => {
+            objCount++;
+          });
+          this.cachedActiveObjects = objCount;
+        }
+        this.debugEmitTimer += dt;
+        if (this.debugEmitTimer >= 0.25) {
+          this.debugEmitTimer = 0;
+          this.callbacks.onDebugPerfUpdate?.(this.getDebugPerformanceSnapshot());
+        }
+      }
+    } catch (err) {
+      if (now - this.tickErrorLastLogMs > 2000) {
+        this.tickErrorLastLogMs = now;
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error('[GameEngine] Frame tick error recovered:', err);
+        getModManager().recordRuntimeError('mod_runtime', 'tick', msg, 'TICK_FRAME_EXCEPTION');
+      }
+    } finally {
+      this.scheduleNextFrame();
+    }
   };
 
   private scheduleNextFrame(): void {
-    if (this.disposed) return;
+    if (this.disposed || !this.worldRuntimeLoaded || !this.renderer) return;
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
     } else {
@@ -9958,20 +10153,28 @@ export class GameEngine {
   }
 
   private afterDraw(cb: () => void): void {
-    const gl = this.renderer.getContext() as WebGL2RenderingContext;
-    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-    gl.flush();
-    const poll = () => {
-      if (this.disposed) return;
-      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-      if (state === gl.UNSIGNALED) {
-        this.frameId = window.setTimeout(poll, 5);
-      } else {
-        if (sync) gl.deleteSync(sync);
+    try {
+      const gl = this.renderer.getContext() as WebGL2RenderingContext;
+      const sync = gl?.fenceSync?.(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl?.flush?.();
+      if (!sync) {
         this.frameId = window.setTimeout(cb, 80);
+        return;
       }
-    };
-    this.frameId = window.setTimeout(poll, 5);
+      const poll = () => {
+        if (this.disposed) return;
+        const state = gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (state === gl.UNSIGNALED) {
+          this.frameId = window.setTimeout(poll, 5);
+        } else {
+          gl.deleteSync(sync);
+          this.frameId = window.setTimeout(cb, 80);
+        }
+      };
+      this.frameId = window.setTimeout(poll, 5);
+    } catch {
+      this.frameId = window.setTimeout(cb, 80);
+    }
   }
 
   private updateGameplay(dt: number): void {
@@ -10060,22 +10263,62 @@ export class GameEngine {
     }
 
     this.syncMultiplayerCombatTargets();
-    this.combat.syncPlayerStats(
-      this.controller.getHealth(),
-      this.controller.getMaxHealth(),
-    );
-    this.combat.update(
-      dt,
-      this.elapsed,
-      this.controller.position,
-      this.camera,
-      this.queryCollidersCb,
-      this.isVillageClearanceCb,
-    );
-    this.modSpawner?.update(dt, this.elapsed);
-    this.updateModStatusEffects(dt);
-    this.modEventManager?.update(dt);
-    this.modEventManager?.updatePlayerPosition(px, this.controller.position.y, pz);
+    try {
+      this.combat.syncPlayerStats(
+        this.controller.getHealth(),
+        this.controller.getMaxHealth(),
+      );
+      this.combat.update(
+        dt,
+        this.elapsed,
+        this.controller.position,
+        this.camera,
+        this.queryCollidersCb,
+        this.isVillageClearanceCb,
+      );
+    } catch (err) {
+      const nowMs = performance.now();
+      if (nowMs - this.modLoopErrorLastLogMs > 2500) {
+        this.modLoopErrorLastLogMs = nowMs;
+        console.error('[GameEngine] Isolated combat.update failure:', err);
+      }
+    }
+
+    try {
+      this.modSpawner?.update(dt, this.elapsed);
+    } catch (err) {
+      const nowMs = performance.now();
+      if (nowMs - this.modLoopErrorLastLogMs > 2500) {
+        this.modLoopErrorLastLogMs = nowMs;
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error('[GameEngine] Isolated modSpawner.update failure:', err);
+        getModManager().recordRuntimeError('mod_runtime', 'spawns', msg, 'MOD_SPAWNER_UPDATE_EXCEPTION');
+      }
+    }
+
+    try {
+      this.updateModStatusEffects(dt);
+    } catch (err) {
+      const nowMs = performance.now();
+      if (nowMs - this.modLoopErrorLastLogMs > 2500) {
+        this.modLoopErrorLastLogMs = nowMs;
+        console.error('[GameEngine] Isolated mod status effect failure:', err);
+      }
+    }
+
+    try {
+      this.modEventManager?.update(dt);
+      this.modEventManager?.updatePlayerPosition(px, this.controller.position.y, pz);
+    } catch (err) {
+      const nowMs = performance.now();
+      if (nowMs - this.modLoopErrorLastLogMs > 2500) {
+        this.modLoopErrorLastLogMs = nowMs;
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error('[GameEngine] Isolated modEventManager.update failure:', err);
+        getModManager().recordRuntimeError('mod_runtime', 'events', msg, 'MOD_EVENT_UPDATE_EXCEPTION');
+      }
+    }
+
     if (this.multiplayerSessionActive && this.isLocalMultiplayerHost()) {
       this.modSpawnSyncCheckTimer += dt;
       if (this.modSpawnSyncCheckTimer >= 0.75) {
@@ -11819,8 +12062,8 @@ export class GameEngine {
   private handleResize = (): void => {
     if (!this.renderer || !this.camera) return;
     const vpState = OrientationManager.getState();
-    const w = Math.max(1, this.container.clientWidth || vpState.width);
-    const h = Math.max(1, this.container.clientHeight || vpState.height);
+    const w = Math.max(1, this.container.clientWidth || vpState.width || window.innerWidth || 1280);
+    const h = Math.max(1, this.container.clientHeight || vpState.height || window.innerHeight || 720);
     const pr = this.graphicsManager
       ? this.graphicsManager.getProfile().pixelRatio
       : this.isSoftwareGl
@@ -11835,11 +12078,14 @@ export class GameEngine {
       return;
     }
 
+    const aspect = w / h;
+    if (!Number.isFinite(aspect) || aspect <= 0) return;
+
     this.lastResizeW = w;
     this.lastResizeH = h;
     this.lastResizePr = pr;
 
-    this.camera.aspect = w / h;
+    this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h);

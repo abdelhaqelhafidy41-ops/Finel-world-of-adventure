@@ -145,6 +145,105 @@ export const DebugPerformanceOverlay: React.FC<DebugPerformanceOverlayProps> = (
             {!isReleaseBuildVersion() ? ` (${t.buildDevBadge})` : ''}
           </span>
         </div>
+
+        {snapshot.runtimeDebug && (
+          <div
+            data-testid="debug-runtime-mod-section"
+            className="col-span-2 mt-1 pt-1.5 border-t border-[#24382d] flex flex-col gap-1 text-[10px]"
+          >
+            <div className="flex items-center justify-between text-[#e5a93c] font-bold uppercase tracking-wide">
+              <span>Runtime &amp; Mods</span>
+              <span className="text-[#9cb0a0] font-normal">
+                {snapshot.runtimeDebug.worldLifecycleState}/{snapshot.runtimeDebug.phase}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-[#9cb0a0]">
+              <span>Renderer</span>
+              <span className={snapshot.runtimeDebug.rendererReady ? 'text-[#7fe094]' : 'text-[#f07167]'}>
+                {snapshot.runtimeDebug.rendererReady ? 'ready' : 'not-ready'} ({snapshot.runtimeDebug.canvasWidth}x{snapshot.runtimeDebug.canvasHeight})
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-[#9cb0a0]">
+              <span>Camera</span>
+              <span className={snapshot.runtimeDebug.cameraValid ? 'text-[#d3e2d3]' : 'text-[#f07167]'}>
+                {snapshot.runtimeDebug.cameraPosition
+                  ? `${snapshot.runtimeDebug.cameraPosition.x.toFixed(1)}, ${snapshot.runtimeDebug.cameraPosition.y.toFixed(1)}, ${snapshot.runtimeDebug.cameraPosition.z.toFixed(1)}`
+                  : 'null'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-[#9cb0a0]">
+              <span>Player</span>
+              <span className={snapshot.runtimeDebug.playerValid ? 'text-[#d3e2d3]' : 'text-[#f07167]'}>
+                {snapshot.runtimeDebug.playerPosition
+                  ? `${snapshot.runtimeDebug.playerPosition.x.toFixed(1)}, ${snapshot.runtimeDebug.playerPosition.y.toFixed(1)}, ${snapshot.runtimeDebug.playerPosition.z.toFixed(1)}`
+                  : 'null'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-[#9cb0a0]">
+              <span>Active Mods</span>
+              <span className="text-[#d3e2d3]">
+                {snapshot.runtimeDebug.mods.length} (err: {snapshot.runtimeDebug.runtimeErrors.length})
+              </span>
+            </div>
+            {snapshot.runtimeDebug.mods.length > 0 && (
+              <div className="max-h-[72px] overflow-y-auto space-y-0.5 bg-[#0e1b14] rounded p-1 border border-[#1f3227]">
+                {snapshot.runtimeDebug.mods.map((m) => (
+                  <div key={m.modId} className="flex items-center justify-between gap-1 text-[9px]">
+                    <span className="truncate text-[#d3e2d3]" title={m.modId}>
+                      {m.name || m.modId}
+                    </span>
+                    <span
+                      className={
+                        m.lifecycleState === 'failed'
+                          ? 'text-[#f07167] shrink-0'
+                          : m.lifecycleState === 'partiallyReady'
+                            ? 'text-[#e5a93c] shrink-0'
+                            : 'text-[#7fe094] shrink-0'
+                      }
+                    >
+                      {m.lifecycleState}
+                      {m.runtimeErrorCount > 0 ? ` (${m.runtimeErrorCount})` : ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {snapshot.runtimeDebug.spawns.length > 0 && (
+              <div className="max-h-[72px] overflow-y-auto space-y-0.5 bg-[#0e1b14] rounded p-1 border border-[#1f3227]">
+                {snapshot.runtimeDebug.spawns.slice(0, 8).map((s) => (
+                  <div
+                    key={`${s.modId}:${s.spawnId}`}
+                    className="flex items-center justify-between gap-1 text-[9px]"
+                  >
+                    <span className="truncate text-[#b8cbb9]" title={`${s.modId}:${s.spawnId} (${s.coords.x}, ${s.coords.y ?? 'ground'}, ${s.coords.z})`}>
+                      {s.spawnId} [{s.coords.x}, {s.coords.y ?? 'G'}, {s.coords.z}]
+                    </span>
+                    <span
+                      className={
+                        s.status === 'failed'
+                          ? 'text-[#f07167] shrink-0'
+                          : s.status === 'pending_condition' || s.status === 'pending_chunk'
+                            ? 'text-[#e5a93c] shrink-0'
+                            : 'text-[#7fe094] shrink-0'
+                      }
+                    >
+                      {s.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {snapshot.runtimeDebug.runtimeErrors.length > 0 && (
+              <div className="max-h-[60px] overflow-y-auto space-y-0.5 bg-[#201212] rounded p-1 border border-[#522828] text-[9px] text-[#f4a29e]">
+                {snapshot.runtimeDebug.runtimeErrors.slice(0, 4).map((e, idx) => (
+                  <div key={`${e.modId}:${e.errorCode}:${idx}`} className="truncate" title={e.message}>
+                    [{e.modId}] {e.errorCode}: {e.message}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </aside>
   );

@@ -360,7 +360,12 @@ function attachPbrTextureSlot(
         },
       );
     })
-    .catch(() => {});
+    .catch((err) => {
+      externalAssetLogger?.(
+        `[ModAsset] Failed loading ${slot} texture "${norm.canonicalRef}" for model "${modelLabel}": ${err instanceof Error ? err.message : 'TEXTURE_LOAD_FAILED'}`,
+        modId,
+      );
+    });
 }
 
 function applyTextureToObject3D(
@@ -408,10 +413,20 @@ function applyTextureToObject3D(
           });
         },
         undefined,
-        () => {},
+        () => {
+          externalAssetLogger?.(
+            `[ModAsset] Failed decoding texture "${norm.canonicalRef}".`,
+            modId,
+          );
+        },
       );
     })
-    .catch(() => {});
+    .catch((err) => {
+      externalAssetLogger?.(
+        `[ModAsset] Failed loading texture "${norm.canonicalRef}": ${err instanceof Error ? err.message : 'TEXTURE_LOAD_FAILED'}`,
+        modId,
+      );
+    });
 }
 
 export interface AttachExternalModelOptions {
@@ -506,14 +521,23 @@ export function attachExternalModelByPath(
           if (options?.receiveShadow !== undefined) m.receiveShadow = options.receiveShadow;
         }
       });
-      if (options?.targetMaxDimension && options.targetMaxDimension > 0) {
-        const box = new THREE.Box3().setFromObject(cloned);
-        const size = new THREE.Vector3();
-        box.getSize(size);
-        const maxAxis = Math.max(size.x, size.y, size.z);
-        if (maxAxis > 0.001) {
-          const factor = options.targetMaxDimension / maxAxis;
-          cloned.scale.multiplyScalar(factor);
+      if (options?.targetMaxDimension && Number.isFinite(options.targetMaxDimension) && options.targetMaxDimension > 0) {
+        try {
+          const box = new THREE.Box3().setFromObject(cloned);
+          const size = new THREE.Vector3();
+          box.getSize(size);
+          const maxAxis = Math.max(size.x, size.y, size.z);
+          if (Number.isFinite(maxAxis) && maxAxis > 0.001) {
+            const factor = options.targetMaxDimension / maxAxis;
+            if (Number.isFinite(factor) && factor > 0) {
+              cloned.scale.multiplyScalar(factor);
+            }
+          }
+        } catch (err) {
+          externalAssetLogger?.(
+            `[ModAsset] Failed computing bounds for model "${canonicalRef}": ${err instanceof Error ? err.message : 'BOUNDS_ERROR'}`,
+            modId || undefined,
+          );
         }
       }
       if (options?.texturePath && modId) {
@@ -529,7 +553,12 @@ export function attachExternalModelByPath(
       }
       targetGroup.add(cloned);
     })
-    .catch(() => {});
+    .catch((err) => {
+      externalAssetLogger?.(
+        `[ModAsset] Failed attaching external 3D model "${canonicalRef}": ${err instanceof Error ? err.message : 'MODEL_ATTACH_FAILED'}`,
+        modId || undefined,
+      );
+    });
 
   return true;
 }
