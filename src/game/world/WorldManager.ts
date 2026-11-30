@@ -331,6 +331,11 @@ export class WorldManager {
     isSoftwareGl: boolean,
     seed = DEFAULT_WORLD_SEED,
     onStep?: (progress: number, label: string) => void,
+    options?: {
+      deferHeavyStartup?: boolean;
+      spawnX?: number;
+      spawnZ?: number;
+    },
   ) {
     this.scene = scene;
     this.isSoftwareGl = isSoftwareGl;
@@ -642,7 +647,13 @@ export class WorldManager {
         this.npcs.setVillageActive(activeKeys.has(this.villageChunkKey));
       },
     });
-    this.chunkManager.preloadAround(0, 4);
+    const spawnX = Number.isFinite(options?.spawnX) ? (options!.spawnX as number) : 0;
+    const spawnZ = Number.isFinite(options?.spawnZ) ? (options!.spawnZ as number) : 4;
+    if (options?.deferHeavyStartup) {
+      this.chunkManager.preloadAround(spawnX, spawnZ, true, true);
+    } else {
+      this.chunkManager.preloadAround(spawnX, spawnZ);
+    }
     this.buildings.syncActiveChunks(this.chunkManager.getActiveChunkKeys());
 
     // Audit all procedural villages & initial resources for zero water violations

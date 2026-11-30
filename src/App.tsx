@@ -2049,16 +2049,16 @@ export default function App() {
     : null;
   const isHealthyPlaying =
     phase === 'playing' &&
+    startupDiagnostics.coreWorldReady &&
     startupDiagnostics.gameLoop === 'RUNNING' &&
-    startupDiagnostics.frameCount > 3 &&
+    startupDiagnostics.frameCount >= 1 &&
     startupDiagnostics.renderer === 'READY' &&
     startupDiagnostics.scene === 'READY' &&
     startupDiagnostics.camera === 'READY' &&
     startupDiagnostics.world === 'READY' &&
     startupDiagnostics.player === 'READY' &&
     startupDiagnostics.chunks === 'READY' &&
-    startupDiagnostics.mods === 'READY' &&
-    !startupDiagnostics.lastError &&
+    !startupDiagnostics.worldLoadFailed?.failed &&
     !startupDiagnostics.webglContextLost;
 
   return (
@@ -2775,6 +2775,23 @@ export default function App() {
           onClose={() => setDebugOverlayOpen(false)}
         />
       )}
+
+      {phase === 'playing' &&
+        !worldLoadFailed &&
+        startupDiagnostics.optionalLoadingLabel && (
+          <div
+            data-testid="optional-content-loading-banner"
+            dir={language === 'ar' ? 'rtl' : 'ltr'}
+            className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[42] pointer-events-none px-3.5 py-1.5 rounded-lg bg-[#0c1611]/88 border border-[#325241] text-[11px] font-medium text-[#cbe0cf] shadow-lg backdrop-blur-sm flex items-center gap-2"
+          >
+            <span className="inline-block w-2 h-2 rounded-full bg-[#e6b85c] animate-pulse" />
+            <span>
+              {UI_TEXT[language].optionalContentLoadingBanner(
+                startupDiagnostics.optionalLoadingLabel,
+              )}
+            </span>
+          </div>
+        )}
 
       {startupDiagnostics.active &&
         !worldLoadFailed &&

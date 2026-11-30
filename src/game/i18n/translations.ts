@@ -1832,12 +1832,19 @@ export interface UiStrings {
   startupDiagNone: string;
   startupDiagStatusInit: string;
   startupDiagStatusReady: string;
+  startupDiagStatusPartial: string;
+  startupDiagStatusPending: string;
   startupDiagStatusFailed: string;
+  startupDiagCoreWorld: string;
+  startupDiagOptionalNpcs: string;
+  startupDiagOptionalMods: string;
+  optionalContentLoadingBanner: (label: string) => string;
   startupDiagLoopRunning: string;
   startupDiagLoopStopped: string;
   startupDiagHideBtn: string;
   worldLoadFailedTitle: string;
   worldLoadFailedStepLabel: string;
+  worldLoadFailedOpLabel: string;
   worldLoadFailedErrorLabel: string;
   worldLoadFailedRetryBtn: string;
   worldLoadFailedNoModsBtn: string;
@@ -3375,12 +3382,19 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     startupDiagNone: 'None',
     startupDiagStatusInit: 'INITIALIZING',
     startupDiagStatusReady: 'READY',
+    startupDiagStatusPartial: 'PARTIAL',
+    startupDiagStatusPending: 'PENDING',
     startupDiagStatusFailed: 'FAILED',
+    startupDiagCoreWorld: 'Core World',
+    startupDiagOptionalNpcs: 'Optional NPCs',
+    startupDiagOptionalMods: 'Optional Mods',
+    optionalContentLoadingBanner: (label: string) => `OPTIONAL CONTENT LOADING: ${label}`,
     startupDiagLoopRunning: 'RUNNING',
     startupDiagLoopStopped: 'STOPPED',
     startupDiagHideBtn: 'Hide',
     worldLoadFailedTitle: 'WORLD LOAD FAILED',
     worldLoadFailedStepLabel: 'Last successful initialization step',
+    worldLoadFailedOpLabel: 'Failed operation',
     worldLoadFailedErrorLabel: 'Error',
     worldLoadFailedRetryBtn: 'Retry',
     worldLoadFailedNoModsBtn: 'Load without mods',
@@ -4915,12 +4929,19 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     startupDiagNone: 'لا يوجد',
     startupDiagStatusInit: 'جارٍ التهيئة',
     startupDiagStatusReady: 'جاهز',
+    startupDiagStatusPartial: 'جزئي',
+    startupDiagStatusPending: 'قيد الانتظار',
     startupDiagStatusFailed: 'فشل',
+    startupDiagCoreWorld: 'العالم الأساسي',
+    startupDiagOptionalNpcs: 'الشخصيات الإضافية',
+    startupDiagOptionalMods: 'المودات الاختيارية',
+    optionalContentLoadingBanner: (label: string) => `جارٍ تحميل المحتوى الإضافي: ${label}`,
     startupDiagLoopRunning: 'تعمل',
     startupDiagLoopStopped: 'متوقفة',
     startupDiagHideBtn: 'إخفاء',
     worldLoadFailedTitle: 'فشل تحميل العالم',
     worldLoadFailedStepLabel: 'آخر خطوة تهيئة ناجحة',
+    worldLoadFailedOpLabel: 'العملية الفاشلة',
     worldLoadFailedErrorLabel: 'الخطأ',
     worldLoadFailedRetryBtn: 'إعادة المحاولة',
     worldLoadFailedNoModsBtn: 'التحميل بدون مودات',

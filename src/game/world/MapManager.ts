@@ -231,6 +231,18 @@ export class MapManager {
   private terrainCanvas: HTMLCanvasElement | null = null;
   private cachedSeed: number | null = null;
   private cachedVillageKey = '';
+  private pendingPrewarm: {
+    seed: number;
+    vKey: string;
+    villageSite: VillageSite | null;
+    villages?: MapVillageEntry[];
+    canvas: HTMLCanvasElement;
+    ctx: CanvasRenderingContext2D;
+    imgData: ImageData;
+    heights: Float32Array;
+    phase: 'heights' | 'pixels';
+    rowCursor: number;
+  } | null = null;
 
   private readonly fogGrid = new Uint8Array(FOG_GRID_SIZE * FOG_GRID_SIZE);
   private fogCanvas: HTMLCanvasElement | null = null;
@@ -502,47 +514,139 @@ export class MapManager {
     this.ensureTerrainCache(seed, villageSite, villages);
   }
 
+  public beginIncrementalTerrainPrewarm(
+    seed: number,
+    villageSite: VillageSite | null,
+    villages?: MapVillageEntry[],
+  ): void {
+    const vKey = this.computeVillageKey(villageSite, villages);
+    if (
+      this.terrainCanvas &&
+      this.cachedSeed === seed &&
+      this.cachedVillageKey === vKey
+    ) {
+      this.pendingPrewarm = null;
+      return;
+    }
+    if (
+      this.pendingPrewarm &&
+      this.pendingPrewarm.seed === seed &&
+      this.pendingPrewarm.vKey === vKey
+    ) {
+      return;
+    }
+    const canvas = this.terrainCanvas ?? document.createElement('canvas');
+    canvas.width = TERRAIN_CACHE_RES;
+    canvas.height = TERRAIN_CACHE_RES;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const imgData = ctx.createImageData(TERRAIN_CACHE_RES, TERRAIN_CACHE_RES);
+    const heights = new Float32Array(TERRAIN_CACHE_RES * TERRAIN_CACHE_RES);
+    this.pendingPrewarm = {
+      seed,
+      vKey,
+      villageSite,
+      villages,
+      canvas,
+      ctx,
+      imgData,
+      heights,
+      phase: 'heights',
+      rowCursor: 0,
+    };
+  }
+
+  public isTerrainPrewarmComplete(): boolean {
+    return this.pendingPrewarm === null && this.terrainCanvas !== null;
+  }
+
+  public stepTerrainPrewarm(rowBudget = 16): boolean {
+    const job = this.pendingPrewarm;
+    if (!job) return true;
+    const size = TERRAIN_CACHE_RES;
+    const budget = Math.max(1, rowBudget);
+
+    if (job.phase === 'heights') {
+      const endRow = Math.min(size, job.rowCursor + budget);
+      for (let py = job.rowCursor; py < endRow; py++) {
+        const wz = -MAP_WORLD_HALF + ((py + 0.5) / size) * (MAP_WORLD_HALF * 2);
+        for (let px = 0; px < size; px++) {
+          const wx = -MAP_WORLD_HALF + ((px + 0.5) / size) * (MAP_WORLD_HALF * 2);
+          job.heights[py * size + px] = groundHeightAt(wx, wz);
+        }
+      }
+      job.rowCursor = endRow;
+      if (job.rowCursor >= size) {
+        job.phase = 'pixels';
+        job.rowCursor = 0;
+      }
+      return false;
+    }
+
+    const endRow = Math.min(size, job.rowCursor + budget);
+    this.shadeTerrainRows(job.heights, job.imgData.data, size, job.rowCursor, endRow);
+    job.rowCursor = endRow;
+    if (job.rowCursor < size) {
+      return false;
+    }
+
+    this.finalizeTerrainCanvas(job.canvas, job.ctx, job.imgData, job.seed, job.vKey, job.villageSite, job.villages);
+    this.pendingPrewarm = null;
+    return true;
+  }
+
+  private computeVillageKey(
+    villageSite: VillageSite | null,
+    villages?: MapVillageEntry[],
+  ): string {
+    const vBase = villageSite
+      ? `${villageSite.centerX.toFixed(1)},${villageSite.centerZ.toFixed(1)}`
+      : 'none';
+    const vCount = villages ? villages.length : 0;
+    return `${vBase}:${vCount}`;
+  }
+
   private ensureTerrainCache(
     seed: number,
     villageSite: VillageSite | null,
     villages?: MapVillageEntry[],
   ): void {
-    const vBase = villageSite
-      ? `${villageSite.centerX.toFixed(1)},${villageSite.centerZ.toFixed(1)}`
-      : 'none';
-    const vCount = villages ? villages.length : 0;
-    const vKey = `${vBase}:${vCount}`;
+    const vKey = this.computeVillageKey(villageSite, villages);
 
     if (
       this.terrainCanvas &&
       this.cachedSeed === seed &&
       this.cachedVillageKey === vKey
     ) {
+      this.pendingPrewarm = null;
       return;
     }
 
-    const canvas = this.terrainCanvas ?? document.createElement('canvas');
-    canvas.width = TERRAIN_CACHE_RES;
-    canvas.height = TERRAIN_CACHE_RES;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const size = TERRAIN_CACHE_RES;
-    const imgData = ctx.createImageData(size, size);
-    const data = imgData.data;
-    const stepMeters = (MAP_WORLD_HALF * 2) / size;
-
-    // Sample elevation grid first so we can compute crisp cartographic hillshading + contours
-    const heights = new Float32Array(size * size);
-    for (let py = 0; py < size; py++) {
-      const wz = -MAP_WORLD_HALF + ((py + 0.5) / size) * (MAP_WORLD_HALF * 2);
-      for (let px = 0; px < size; px++) {
-        const wx = -MAP_WORLD_HALF + ((px + 0.5) / size) * (MAP_WORLD_HALF * 2);
-        heights[py * size + px] = groundHeightAt(wx, wz);
-      }
+    if (
+      !this.pendingPrewarm ||
+      this.pendingPrewarm.seed !== seed ||
+      this.pendingPrewarm.vKey !== vKey
+    ) {
+      this.beginIncrementalTerrainPrewarm(seed, villageSite, villages);
     }
 
-    for (let py = 0; py < size; py++) {
+    if (this.pendingPrewarm) {
+      while (!this.stepTerrainPrewarm(TERRAIN_CACHE_RES)) {
+        // Complete remaining rows on-demand when Map modal opens synchronously
+      }
+    }
+  }
+
+  private shadeTerrainRows(
+    heights: Float32Array,
+    data: Uint8ClampedArray,
+    size: number,
+    startRow: number,
+    endRow: number,
+  ): void {
+    const stepMeters = (MAP_WORLD_HALF * 2) / size;
+
+    for (let py = startRow; py < endRow; py++) {
       const wz = -MAP_WORLD_HALF + ((py + 0.5) / size) * (MAP_WORLD_HALF * 2);
       const pyU = Math.max(0, py - 1);
       const pyD = Math.min(size - 1, py + 1);
@@ -653,7 +757,18 @@ export class MapManager {
         data[idx + 3] = 255;
       }
     }
+  }
 
+  private finalizeTerrainCanvas(
+    canvas: HTMLCanvasElement,
+    ctx: CanvasRenderingContext2D,
+    imgData: ImageData,
+    seed: number,
+    vKey: string,
+    villageSite: VillageSite | null,
+    villages?: MapVillageEntry[],
+  ): void {
+    const size = TERRAIN_CACHE_RES;
     ctx.putImageData(imgData, 0, 0);
 
     const toCache = (wx: number, wz: number) => ({

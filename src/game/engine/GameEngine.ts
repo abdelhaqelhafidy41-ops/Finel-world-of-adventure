@@ -232,8 +232,10 @@ import {
 import { resolveExternalWoa3dModel } from '../mods/Woa3dModelBuilder';
 import {
   createInitialStartupDiagnostics,
+  type CheckpointPhase,
   type StartupDiagnosticsSnapshot,
   type StartupModMode,
+  type SubsystemStatus,
   type WorldLoadSourceAction,
 } from './StartupDiagnostics';
 
@@ -539,6 +541,11 @@ export class GameEngine {
   private diagnosticsLastEmitMs = 0;
   private postProcessingDisabled = false;
   private modBootSessionToken = 0;
+  private worldStartupEpoch = 0;
+  private startupWatchdogTimer = 0;
+  private startupTimedOut = false;
+  private readonly stepStartTimes = new Map<string, number>();
+  private lastPendingConditionCount = -1;
 
   private cameraSettings: CameraSettings = loadExtendedSettings().camera;
   private footstepVolume = loadExtendedSettings().audio.footstepVolume;
@@ -1783,6 +1790,7 @@ export class GameEngine {
   public getStartupDiagnostics(): StartupDiagnosticsSnapshot {
     return {
       ...this.startupDiagnostics,
+      checkpoints: this.startupDiagnostics.checkpoints.map((c) => ({ ...c })),
       worldLoadFailed: this.startupDiagnostics.worldLoadFailed
         ? { ...this.startupDiagnostics.worldLoadFailed }
         : null,
@@ -1790,8 +1798,123 @@ export class GameEngine {
   }
 
   public clearStartupWorldFailure(): void {
+    this.clearCoreStartupWatchdog();
+    this.startupTimedOut = false;
+    this.stepStartTimes.clear();
     this.startupDiagnostics = createInitialStartupDiagnostics('vanilla', false);
     this.emitStartupDiagnostics(true);
+  }
+
+  private recordCheckpoint(
+    step: string,
+    phase: CheckpointPhase,
+    detail?: string,
+  ): void {
+    const now = performance.now();
+    let durationMs: number | undefined;
+    if (phase === 'START') {
+      this.stepStartTimes.set(step, now);
+    } else {
+      const started = this.stepStartTimes.get(step);
+      if (typeof started === 'number') {
+        durationMs = Math.max(0, Math.round(now - started));
+        this.stepStartTimes.delete(step);
+      }
+    }
+    const entry = {
+      step,
+      phase,
+      timestampMs: Math.round(now),
+      ...(typeof durationMs === 'number' ? { durationMs } : {}),
+      ...(detail ? { detail } : {}),
+    };
+    const nextCheckpoints = [...this.startupDiagnostics.checkpoints, entry].slice(-40);
+    this.startupDiagnostics = {
+      ...this.startupDiagnostics,
+      checkpoints: nextCheckpoints,
+    };
+    if (phase === 'FAILURE' || phase === 'TIMEOUT') {
+      console.error(`[WorldInit][${phase}] ${step}${detail ? `: ${detail}` : ''}`);
+    } else if (import.meta.env?.DEV) {
+      console.debug(
+        `[WorldInit][${phase}] ${step}${typeof durationMs === 'number' ? ` (${durationMs}ms)` : ''}${detail ? ` - ${detail}` : ''}`,
+      );
+    }
+  }
+
+  private withAsyncTimeout<T>(
+    promise: Promise<T>,
+    operationName: string,
+    timeoutMs: number,
+  ): Promise<T> {
+    let timer = 0;
+    return new Promise<T>((resolve, reject) => {
+      timer = window.setTimeout(() => {
+        const timeoutErr = new Error(`${operationName} timed out after ${timeoutMs}ms`);
+        (timeoutErr as Error & { isTimeout?: boolean }).isTimeout = true;
+        reject(timeoutErr);
+      }, timeoutMs);
+      promise.then(
+        (value) => {
+          window.clearTimeout(timer);
+          resolve(value);
+        },
+        (err) => {
+          window.clearTimeout(timer);
+          reject(err);
+        },
+      );
+    });
+  }
+
+  private startCoreStartupWatchdog(
+    sourceAction: WorldLoadSourceAction,
+    timeoutMs = 25_000,
+  ): void {
+    this.clearCoreStartupWatchdog();
+    this.startupTimedOut = false;
+    const expectedEpoch = this.worldStartupEpoch;
+    this.startupWatchdogTimer = window.setTimeout(() => {
+      this.startupWatchdogTimer = 0;
+      if (
+        this.disposed ||
+        expectedEpoch !== this.worldStartupEpoch ||
+        this.worldRuntimeLoaded ||
+        this.worldLifecycleState !== 'WORLD_LOADING'
+      ) {
+        return;
+      }
+      this.startupTimedOut = true;
+      const stalledStep =
+        this.startupDiagnostics.lastStep || 'Core world initialization';
+      const sub: 'renderer' | 'scene' | 'camera' | 'world' | 'player' | 'chunks' =
+        this.startupDiagnostics.renderer !== 'READY'
+          ? 'renderer'
+          : this.startupDiagnostics.scene !== 'READY'
+            ? 'scene'
+            : this.startupDiagnostics.camera !== 'READY'
+              ? 'camera'
+              : this.startupDiagnostics.player !== 'READY'
+                ? 'player'
+                : this.startupDiagnostics.world !== 'READY'
+                  ? 'world'
+                  : 'chunks';
+      this.failWorldStartup(
+        sub,
+        stalledStep,
+        new Error(`World initialization timed out after ${timeoutMs}ms during "${stalledStep}"`),
+        sourceAction,
+        stalledStep,
+        true,
+      );
+    }, timeoutMs);
+  }
+
+  private clearCoreStartupWatchdog(): void {
+    if (this.startupWatchdogTimer) {
+      window.clearTimeout(this.startupWatchdogTimer);
+      this.startupWatchdogTimer = 0;
+    }
   }
 
   private emitStartupDiagnostics(force = false): void {
@@ -1823,13 +1946,24 @@ export class GameEngine {
     stepLabel: string,
     err: unknown,
     sourceAction: WorldLoadSourceAction,
+    failedOperation?: string,
+    timedOut = false,
   ): void {
+    this.clearCoreStartupWatchdog();
+    this.worldStartupEpoch += 1;
+    this.modBootSessionToken += 1;
     const msg = err instanceof Error ? err.message : String(err || 'UNKNOWN_STARTUP_ERROR');
-    console.error(`[GameEngine] World startup failed at "${stepLabel}":`, err);
+    const isTimedOut =
+      timedOut ||
+      Boolean(err && typeof err === 'object' && (err as { isTimeout?: boolean }).isTimeout);
+    const opLabel = failedOperation || stepLabel;
+    this.recordCheckpoint(opLabel, isTimedOut ? 'TIMEOUT' : 'FAILURE', msg);
+    console.error(`[GameEngine] World startup failed at "${stepLabel}" (${opLabel}):`, err);
     this.worldLifecycleState = 'MENU';
     this.patchStartupDiagnostics(
       {
         active: true,
+        coreWorldReady: false,
         [subsystem]: 'FAILED',
         gameLoop: 'STOPPED',
         lastStep: stepLabel,
@@ -1837,6 +1971,8 @@ export class GameEngine {
         worldLoadFailed: {
           failed: true,
           lastStep: stepLabel,
+          failedOperation: opLabel,
+          timedOut: isTimedOut,
           error: msg,
           sourceAction,
           canSafeModeRetry: sourceAction !== 'multiplayer',
@@ -1942,53 +2078,12 @@ export class GameEngine {
       return this.worldLoadingPromise;
     }
 
+    const loadEpoch = this.worldStartupEpoch;
+    const isAborted = (): boolean =>
+      this.disposed || this.startupTimedOut || loadEpoch !== this.worldStartupEpoch;
+
     const loadTask = (async (): Promise<boolean> => {
-      if (this.worldRuntimeLoaded && this.world) {
-        if (this.world.seed !== seed) {
-          this.worldLifecycleState = 'WORLD_LOADING';
-          this.setPhase('loading');
-          this.patchStartupDiagnostics({
-            active: true,
-            renderer: 'READY',
-            scene: 'READY',
-            camera: 'READY',
-            player: 'READY',
-            world: 'INITIALIZING',
-            chunks: 'INITIALIZING',
-            lastStep: 'Step 5: Rebuilding world for seed',
-          });
-          this.callbacks.onLoadProgress(20, 'Loading World...');
-          await this.yieldFrame();
-          if (this.disposed) return false;
-          this.callbacks.onLoadProgress(45, 'Generating nearby terrain...');
-          try {
-            this.rebuildWorldForSeed(seed);
-            this.patchStartupDiagnostics({
-              world: 'READY',
-              chunks: 'READY',
-              lastStep: 'Step 7: Nearby terrain chunks ready',
-            });
-          } catch (err) {
-            this.failWorldStartup('world', 'Step 5: Rebuilding world for seed', err, sourceAction);
-            return false;
-          }
-          await this.yieldFrame();
-          if (this.disposed) return false;
-          this.callbacks.onLoadProgress(90, 'Preparing world...');
-          await this.yieldFrame();
-          this.worldLifecycleState = 'WORLD_READY';
-        }
-        return !this.disposed;
-      }
-
-      this.worldLifecycleState = 'WORLD_LOADING';
-      this.setPhase('loading');
-      this.postProcessingDisabled = false;
-      this.callbacks.onLoadProgress(8, 'Loading World...');
-      await this.yieldFrame();
-      if (this.disposed) return false;
-
-      const initialProfile = this.graphicsManager.getProfile();
+      this.startCoreStartupWatchdog(sourceAction, 25_000);
       const safeSpawn = (() => {
         const sx = Number.isFinite(initialSpawn.x) ? initialSpawn.x : 0;
         const sz = Number.isFinite(initialSpawn.z) ? initialSpawn.z : 4;
@@ -1999,9 +2094,78 @@ export class GameEngine {
         return { x: safeLand.x, z: safeLand.z };
       })();
 
+      if (this.worldRuntimeLoaded && this.world) {
+        if (this.world.seed !== seed) {
+          this.worldLifecycleState = 'WORLD_LOADING';
+          this.setPhase('loading');
+          this.recordCheckpoint('Step 5: Rebuilding core world for seed', 'START');
+          this.patchStartupDiagnostics({
+            active: true,
+            coreWorldReady: false,
+            renderer: 'READY',
+            scene: 'READY',
+            camera: 'READY',
+            player: 'READY',
+            world: 'INITIALIZING',
+            chunks: 'INITIALIZING',
+            lastStep: 'Step 5: Rebuilding world for seed',
+          });
+          this.callbacks.onLoadProgress(40, 'Generating nearby terrain...');
+          await this.yieldFrame();
+          if (isAborted()) return false;
+          try {
+            this.rebuildWorldForSeed(seed, {
+              deferHeavyStartup: true,
+              spawnX: safeSpawn.x,
+              spawnZ: safeSpawn.z,
+            });
+            const spawnGroundY = groundHeightAt(safeSpawn.x, safeSpawn.z);
+            if (!Number.isFinite(spawnGroundY)) {
+              throw new Error('Non-finite terrain height at spawn coordinates');
+            }
+            if (this.world.chunkManager.getActiveChunkKeys().size < 1) {
+              throw new Error('Spawn chunk failed to generate');
+            }
+            this.recordCheckpoint('Step 5: Rebuilding core world for seed', 'SUCCESS');
+            this.patchStartupDiagnostics({
+              coreWorldReady: true,
+              world: 'READY',
+              chunks: 'READY',
+              lastStep: 'Step 7: Spawn chunk ready',
+            });
+          } catch (err) {
+            this.failWorldStartup(
+              'world',
+              'Step 5: Rebuilding world for seed',
+              err,
+              sourceAction,
+              'Rebuilding core world for seed',
+            );
+            return false;
+          }
+          await this.yieldFrame();
+          if (isAborted()) return false;
+          this.callbacks.onLoadProgress(100, 'Preparing world...');
+          this.worldLifecycleState = 'WORLD_READY';
+        }
+        this.clearCoreStartupWatchdog();
+        return !isAborted();
+      }
+
+      this.worldLifecycleState = 'WORLD_LOADING';
+      this.setPhase('loading');
+      this.postProcessingDisabled = false;
+      this.callbacks.onLoadProgress(8, 'Loading World...');
+      await this.yieldFrame();
+      if (isAborted()) return false;
+
+      const initialProfile = this.graphicsManager.getProfile();
+
       // Step 1: Create renderer
+      this.recordCheckpoint('Step 1: Creating WebGL renderer', 'START');
       this.patchStartupDiagnostics({
         active: true,
+        coreWorldReady: false,
         renderer: 'INITIALIZING',
         lastStep: 'Step 1: Creating WebGL renderer',
         lastError: null,
@@ -2038,23 +2202,31 @@ export class GameEngine {
         this.container.appendChild(this.renderer.domElement);
         this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
         this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
+        this.recordCheckpoint('Step 1: Creating WebGL renderer', 'SUCCESS');
         this.patchStartupDiagnostics({
           renderer: 'READY',
           lastStep: 'Step 1: Renderer ready',
         });
       } catch (err) {
-        this.failWorldStartup('renderer', 'Step 1: Creating WebGL renderer', err, sourceAction);
+        this.failWorldStartup(
+          'renderer',
+          'Step 1: Creating WebGL renderer',
+          err,
+          sourceAction,
+          'Creating WebGL renderer',
+        );
         return false;
       }
 
       // Step 2: Create scene
+      this.recordCheckpoint('Step 2: Creating 3D scene & lighting', 'START');
       this.patchStartupDiagnostics({
         scene: 'INITIALIZING',
         lastStep: 'Step 2: Creating 3D scene & lighting',
       });
-      this.callbacks.onLoadProgress(20, 'Loading resources...');
+      this.callbacks.onLoadProgress(22, 'Loading resources...');
       await this.yieldFrame();
-      if (this.disposed) return false;
+      if (isAborted()) return false;
 
       let maxAniso = 1;
       try {
@@ -2067,16 +2239,24 @@ export class GameEngine {
         this.skyRig = createSkyAndLighting(this.scene, this.renderer, this.isSoftwareGl);
         this.weatherEffects = new WeatherEffects(this.scene);
         this.atmosphericParticles = new AtmosphericParticles(this.scene);
+        this.recordCheckpoint('Step 2: Creating 3D scene & lighting', 'SUCCESS');
         this.patchStartupDiagnostics({
           scene: 'READY',
           lastStep: 'Step 2: Scene ready',
         });
       } catch (err) {
-        this.failWorldStartup('scene', 'Step 2: Creating 3D scene & lighting', err, sourceAction);
+        this.failWorldStartup(
+          'scene',
+          'Step 2: Creating 3D scene & lighting',
+          err,
+          sourceAction,
+          'Creating 3D scene & lighting',
+        );
         return false;
       }
 
       // Step 3: Create camera (and optional post-processing with safe fallback)
+      this.recordCheckpoint('Step 3: Creating camera', 'START');
       this.patchStartupDiagnostics({
         camera: 'INITIALIZING',
         lastStep: 'Step 3: Creating camera',
@@ -2090,8 +2270,12 @@ export class GameEngine {
           0.15,
           initialProfile.cameraFar,
         );
-        this.camera.position.set(safeSpawn.x, groundHeightAt(safeSpawn.x, safeSpawn.z) + 4, safeSpawn.z + 6);
-        this.camera.lookAt(safeSpawn.x, groundHeightAt(safeSpawn.x, safeSpawn.z) + 1.2, safeSpawn.z);
+        const camGroundY = groundHeightAt(safeSpawn.x, safeSpawn.z);
+        if (!Number.isFinite(camGroundY)) {
+          throw new Error('Non-finite terrain height when positioning camera');
+        }
+        this.camera.position.set(safeSpawn.x, camGroundY + 4, safeSpawn.z + 6);
+        this.camera.lookAt(safeSpawn.x, camGroundY + 1.2, safeSpawn.z);
         this.camera.updateProjectionMatrix();
 
         this.cameraRig = new ThirdPersonCamera(this.camera);
@@ -2129,20 +2313,29 @@ export class GameEngine {
             });
           }
         }
+        this.recordCheckpoint('Step 3: Creating camera', 'SUCCESS');
         this.patchStartupDiagnostics({
           camera: 'READY',
           lastStep: 'Step 3: Camera ready',
         });
       } catch (err) {
-        this.failWorldStartup('camera', 'Step 3: Creating camera', err, sourceAction);
+        this.failWorldStartup(
+          'camera',
+          'Step 3: Creating camera',
+          err,
+          sourceAction,
+          'Creating camera & post-processing',
+        );
         return false;
       }
 
       // Step 4: Create player
+      this.recordCheckpoint('Step 4: Creating player character', 'START');
       this.patchStartupDiagnostics({
         player: 'INITIALIZING',
         lastStep: 'Step 4: Creating player character',
       });
+      this.callbacks.onLoadProgress(36, 'Loading resources...');
       try {
         this.player = new PlayerCharacter(this.textures.contactShadowMap);
         this.scene.add(this.player.root);
@@ -2232,40 +2425,49 @@ export class GameEngine {
         this.initDustPool();
         this.controller.reset(safeSpawn.x, safeSpawn.z);
         this.ensureFinitePlayerAndCamera();
+        this.recordCheckpoint('Step 4: Creating player character', 'SUCCESS');
         this.patchStartupDiagnostics({
           player: 'READY',
           lastStep: 'Step 4: Player ready',
         });
       } catch (err) {
-        this.failWorldStartup('player', 'Step 4: Creating player character', err, sourceAction);
+        this.failWorldStartup(
+          'player',
+          'Step 4: Creating player character',
+          err,
+          sourceAction,
+          'Creating player character & controller',
+        );
         return false;
       }
 
-      // Step 5: Create world
+      // Step 5: Create minimal core world & immediate spawn chunk ONLY (First-Frame-First)
+      this.recordCheckpoint('Step 5: Creating core world & spawn chunk', 'START');
       this.patchStartupDiagnostics({
         world: 'INITIALIZING',
         chunks: 'INITIALIZING',
-        lastStep: 'Step 5: Creating world & terrain systems',
+        lastStep: 'Step 5: Creating core world & spawn chunk',
       });
-      this.callbacks.onLoadProgress(34, 'Generating nearby terrain...');
+      this.callbacks.onLoadProgress(52, 'Generating nearby terrain...');
       await this.yieldFrame();
-      if (this.disposed) return false;
+      if (isAborted()) return false;
 
       try {
+        let lastWorldPct = 52;
         this.world = new WorldManager(
           this.scene,
           this.textures,
           this.isSoftwareGl,
           seed,
           (p, label) => {
-            const stageLabel =
-              label ||
-              (p < 55
-                ? 'Generating nearby terrain...'
-                : p < 70
-                  ? 'Loading village...'
-                  : 'Loading NPCs...');
-            this.callbacks.onLoadProgress(p, stageLabel);
+            const clamped = Math.max(lastWorldPct, Math.min(82, Math.round(52 + (p / 100) * 30)));
+            lastWorldPct = clamped;
+            this.callbacks.onLoadProgress(clamped, label || 'Generating nearby terrain...');
+          },
+          {
+            deferHeavyStartup: true,
+            spawnX: safeSpawn.x,
+            spawnZ: safeSpawn.z,
           },
         );
         this.world.npcs.setLanguage(this.language);
@@ -2275,21 +2477,14 @@ export class GameEngine {
         this.world.setBiomeDebugEnabled(this.biomeDebugEnabled);
         this.biomeValidationOk = this.world.validateBiomeMaterialAssignments().valid;
 
-        this.callbacks.onLoadProgress(78, 'Loading NPCs...');
-        await this.yieldFrame();
-        if (this.disposed) return false;
-
-        generateAndRegisterProceduralQuests(
-          this.world.seed,
-          this.world.village.villages,
-          this.world.npcs.npcs,
-        );
-        if (import.meta.env.DEV && this.worldGenDebugEnabled) {
+        if (import.meta.env?.DEV && this.worldGenDebugEnabled) {
           this.refreshWorldGenDebugRenderer();
         }
         this.interactables = this.world.interactables;
         this.landmarks = this.world.landmarks;
-        this.mapManager.prewarmTerrain(
+
+        // Defer heavy 640x640 terrain height/color map generation cleanly across post-first-frame ticks
+        this.mapManager.beginIncrementalTerrainPrewarm(
           this.world.seed,
           this.world.village.site,
           this.getVillageMapEntries(),
@@ -2447,53 +2642,67 @@ export class GameEngine {
         );
         this.handleResize();
 
+        if (this.world.chunkManager.getActiveChunkKeys().size < 1) {
+          throw new Error('Core spawn chunk was not initialized');
+        }
+        const spawnTerrainY = groundHeightAt(safeSpawn.x, safeSpawn.z);
+        if (!Number.isFinite(spawnTerrainY)) {
+          throw new Error('Terrain height at player spawn is non-finite');
+        }
+
+        this.recordCheckpoint('Step 5: Creating core world & spawn chunk', 'SUCCESS');
         this.patchStartupDiagnostics({
           world: 'READY',
-          lastStep: 'Step 5: World ready',
+          lastStep: 'Step 5: Core world & spawn chunk ready',
         });
       } catch (err) {
-        this.failWorldStartup('world', 'Step 5: Creating world & terrain systems', err, sourceAction);
+        this.failWorldStartup(
+          'world',
+          'Step 5: Creating core world & spawn chunk',
+          err,
+          sourceAction,
+          'Creating core world, terrain & spawn chunk',
+        );
         return false;
       }
 
-      // Step 6: Render first frame explicitly before terrain streaming / mods
+      // Step 6: Validate finite player/camera/terrain and render First Frame immediately
+      this.recordCheckpoint('Step 6: Rendering first frame', 'START');
       this.patchStartupDiagnostics({
         lastStep: 'Step 6: Rendering first frame',
       });
+      this.callbacks.onLoadProgress(88, 'Preparing world...');
       try {
         this.ensureFinitePlayerAndCamera();
         this.skyRig.updateSunFollow(this.controller.position);
         this.renderSingleFrame(false);
+        this.recordCheckpoint('Step 6: Rendering first frame', 'SUCCESS');
         this.patchStartupDiagnostics({
           lastStep: 'Step 6: First frame rendered',
         });
       } catch (err) {
-        this.failWorldStartup('renderer', 'Step 6: Rendering first frame', err, sourceAction);
+        this.failWorldStartup(
+          'renderer',
+          'Step 6: Rendering first frame',
+          err,
+          sourceAction,
+          'Rendering first frame',
+        );
         return false;
       }
 
-      // Step 7: Load nearby terrain chunks & finalize world compile
+      // Step 7: Start game loop & finalize Core World ready (surrounding chunks stream smoothly post-First-Frame)
+      this.recordCheckpoint('Step 7: Starting game loop', 'START');
       this.patchStartupDiagnostics({
         chunks: 'INITIALIZING',
-        lastStep: 'Step 7: Loading nearby terrain chunks',
+        lastStep: 'Step 7: Starting game loop',
       });
-      this.callbacks.onLoadProgress(88, 'Preparing world...');
+      this.callbacks.onLoadProgress(95, 'Preparing world...');
       await this.yieldFrame();
-      if (this.disposed) return false;
+      if (isAborted()) return false;
 
       try {
-        this.world.update(
-          0,
-          this.controller.position,
-          this.camera,
-          0.016,
-          this.timeManager.getWorldHours(),
-          0.16,
-          0.62,
-          this.skyRig,
-          this.getTotalWorldHours(),
-          this.isCurrentlyRaining(),
-        );
+        this.ensureFinitePlayerAndCamera();
         this.syncAuthoritativeEntities(true);
 
         if (!this.isSoftwareGl) {
@@ -2506,15 +2715,24 @@ export class GameEngine {
         this.clock.start();
         this.lastRenderTimeMs = 0;
         this.renderSingleFrame(true);
+        this.clearCoreStartupWatchdog();
+        this.recordCheckpoint('Step 7: Starting game loop', 'SUCCESS');
         this.patchStartupDiagnostics({
+          coreWorldReady: true,
           chunks: 'READY',
           gameLoop: 'RUNNING',
-          lastStep: 'Step 7: Nearby terrain chunks loaded',
+          lastStep: 'Step 7: Core world & game loop running',
         });
         this.scheduleNextFrame();
         return true;
       } catch (err) {
-        this.failWorldStartup('chunks', 'Step 7: Loading nearby terrain chunks', err, sourceAction);
+        this.failWorldStartup(
+          'chunks',
+          'Step 7: Starting game loop',
+          err,
+          sourceAction,
+          'Finalizing core world & starting game loop',
+        );
         return false;
       }
     })();
@@ -2619,23 +2837,108 @@ export class GameEngine {
       void (async () => {
         if (isStale()) return;
 
+        // Step 8b: Persist initial lightweight save cleanly post-First-Frame if requested
+        if (params.persistInitialSaveAfterInit && this.canPersistLocalWorld()) {
+          try {
+            this.saveManager.saveToSlot(params.worldId, this.captureSaveSource(false));
+          } catch (saveErr) {
+            console.warn('[GameEngine] Deferred initial save failed cleanly:', saveErr);
+          }
+        }
+
+        // Step 8c: Run procedural quests & check isolated NPC initialization cleanly after First Frame
+        this.recordCheckpoint('Optional: Procedural quests & NPCs', 'START');
+        this.patchStartupDiagnostics({
+          optionalNpcs: 'INITIALIZING',
+          optionalLoadingLabel: 'NPCs',
+          lastStep: 'Optional: Registering procedural quests & NPCs',
+        });
+        await this.yieldFrame();
+        if (isStale()) return;
+
+        let npcPartial = (this.world?.npcs.getIsolatedNpcErrorCount() ?? 0) > 0;
+        try {
+          generateAndRegisterProceduralQuests(
+            this.world.seed,
+            this.world.village.villages,
+            this.world.npcs.npcs,
+          );
+          if (this.world.npcs.getIsolatedNpcErrorCount() > 0) {
+            npcPartial = true;
+          }
+          this.recordCheckpoint(
+            'Optional: Procedural quests & NPCs',
+            'SUCCESS',
+            npcPartial
+              ? `isolatedNpcSkips=${this.world.npcs.getIsolatedNpcErrorCount()}`
+              : undefined,
+          );
+          this.patchStartupDiagnostics({
+            optionalNpcs: npcPartial ? 'PARTIAL' : 'READY',
+            optionalLoadingLabel: null,
+          });
+        } catch (npcErr) {
+          const msg = npcErr instanceof Error ? npcErr.message : String(npcErr);
+          this.recordCheckpoint('Optional: Procedural quests & NPCs', 'FAILURE', msg);
+          console.error('[GameEngine] Non-fatal optional NPC/quest step failed cleanly:', npcErr);
+          this.patchStartupDiagnostics({
+            optionalNpcs: 'PARTIAL',
+            optionalLoadingLabel: null,
+            lastError: `Optional NPC/quest warning: ${msg}`,
+          });
+        }
+
+        if (isStale()) return;
+
         const modMgr = getModManager();
         let modErrorMsg: string | null = null;
+        let hasIsolatedModIssue = false;
 
-        // Step 9: Initialize mods asynchronously
+        // Step 9: Initialize mods asynchronously with bounded timeouts
+        const skipMods =
+          params.safeRecoveryMode ||
+          params.modsMode === 'vanilla' ||
+          params.modsMode === 'safe_no_mods';
+
+        this.recordCheckpoint('Step 9: Initializing mods asynchronously', 'START');
         this.patchStartupDiagnostics({
-          mods: 'INITIALIZING',
-          lastStep: 'Step 9: Initializing mods asynchronously',
+          mods: skipMods ? 'PENDING' : 'INITIALIZING',
+          optionalMods: skipMods ? 'READY' : 'INITIALIZING',
+          optionalLoadingLabel: skipMods ? null : 'Mods',
+          lastStep: skipMods
+            ? 'Step 9: Vanilla scope active (no mods)'
+            : 'Step 9: Initializing mods asynchronously',
         });
 
         try {
-          if (params.safeRecoveryMode || params.modsMode === 'vanilla' || params.modsMode === 'safe_no_mods') {
-            await modMgr.clearWorldModScope();
-          } else {
-            await modMgr.initialize();
+          if (skipMods) {
+            await this.withAsyncTimeout(
+              modMgr.clearWorldModScope(),
+              'Clearing world mod scope',
+              5_000,
+            );
             if (isStale()) return;
-            await modMgr.applyWorldModSelection(params.selectionToApply);
+            this.recordCheckpoint('Step 9: Initializing mods asynchronously', 'SUCCESS', 'vanilla');
+            this.patchStartupDiagnostics({
+              mods: 'READY',
+              optionalMods: 'READY',
+              optionalLoadingLabel: null,
+              lastStep: 'Step 12: World ready (vanilla)',
+            });
+            return;
           }
+
+          await this.withAsyncTimeout(
+            modMgr.initialize(),
+            'Mod storage discovery & initialization',
+            7_000,
+          );
+          if (isStale()) return;
+          await this.withAsyncTimeout(
+            modMgr.applyWorldModSelection(params.selectionToApply),
+            'Applying world mod selection',
+            10_000,
+          );
           if (isStale()) return;
           if (params.lifecycle === 'new_world' && !params.isMultiplayer) {
             this.worldPreservedModMetadata = modMgr.getActiveWorldModMetadata();
@@ -2651,12 +2954,28 @@ export class GameEngine {
               }
             }
           }
+          this.recordCheckpoint('Step 9: Initializing mods asynchronously', 'SUCCESS');
         } catch (err) {
           modErrorMsg = err instanceof Error ? err.message : String(err);
+          const timedOut = Boolean(
+            err && typeof err === 'object' && (err as { isTimeout?: boolean }).isTimeout,
+          );
+          this.recordCheckpoint(
+            'Step 9: Initializing mods asynchronously',
+            timedOut ? 'TIMEOUT' : 'FAILURE',
+            modErrorMsg,
+          );
           console.error('[GameEngine] Async mod initialization failed cleanly:', err);
-          modMgr.recordRuntimeError('mod_runtime', 'init', modErrorMsg, 'ASYNC_MOD_INIT_EXCEPTION');
+          modMgr.recordRuntimeError(
+            'mod_runtime',
+            'init',
+            modErrorMsg,
+            timedOut ? 'ASYNC_MOD_INIT_TIMEOUT' : 'ASYNC_MOD_INIT_EXCEPTION',
+          );
           this.patchStartupDiagnostics({
             mods: 'FAILED',
+            optionalMods: 'FAILED',
+            optionalLoadingLabel: null,
             lastStep: 'Step 9: Mod initialization failed (world continues)',
             lastError: modErrorMsg,
           });
@@ -2667,7 +2986,9 @@ export class GameEngine {
         if (isStale()) return;
 
         // Step 10: Load & validate mod 3D/material/animation assets asynchronously in small batches
+        this.recordCheckpoint('Step 10: Loading mod assets asynchronously', 'START');
         this.patchStartupDiagnostics({
+          optionalLoadingLabel: 'Mods',
           lastStep: 'Step 10: Loading mod assets asynchronously',
         });
         try {
@@ -2681,22 +3002,41 @@ export class GameEngine {
               }
             } catch (assetErr) {
               const assetMsg = assetErr instanceof Error ? assetErr.message : String(assetErr);
-              modMgr.recordRuntimeError(model.modId, 'assets', assetMsg, 'ASYNC_MOD_ASSET_EXCEPTION');
+              modMgr.recordRuntimeError(
+                model.modId,
+                'assets',
+                assetMsg,
+                'ASYNC_MOD_ASSET_EXCEPTION',
+              );
+              hasIsolatedModIssue = true;
               modErrorMsg = modErrorMsg ?? assetMsg;
             }
             if ((i + 1) % 4 === 0) {
               await this.yieldFrame();
             }
           }
+          this.recordCheckpoint(
+            'Step 10: Loading mod assets asynchronously',
+            'SUCCESS',
+            hasIsolatedModIssue ? 'with isolated asset warnings' : undefined,
+          );
         } catch (err) {
           const assetBatchMsg = err instanceof Error ? err.message : String(err);
-          modMgr.recordRuntimeError('mod_runtime', 'assets', assetBatchMsg, 'ASYNC_MOD_ASSET_BATCH_ERR');
+          modMgr.recordRuntimeError(
+            'mod_runtime',
+            'assets',
+            assetBatchMsg,
+            'ASYNC_MOD_ASSET_BATCH_ERR',
+          );
+          hasIsolatedModIssue = true;
           modErrorMsg = modErrorMsg ?? assetBatchMsg;
+          this.recordCheckpoint('Step 10: Loading mod assets asynchronously', 'FAILURE', assetBatchMsg);
         }
 
         if (isStale()) return;
 
         // Step 11: Process mod entities & events
+        this.recordCheckpoint('Step 11: Processing mod entities & events', 'START');
         this.patchStartupDiagnostics({
           lastStep: 'Step 11: Processing mod entities & events',
         });
@@ -2717,13 +3057,18 @@ export class GameEngine {
           });
         });
         if (!eventsOk) {
+          hasIsolatedModIssue = true;
           modErrorMsg = modErrorMsg ?? 'Mod event runtime initialization error';
+          this.recordCheckpoint('Step 11: Processing mod entities & events', 'FAILURE', modErrorMsg);
+        } else {
+          this.recordCheckpoint('Step 11: Processing mod entities & events', 'SUCCESS');
         }
 
         await this.yieldFrame();
         if (isStale()) return;
 
-        // Step 12: Process mod spawns
+        // Step 12: Process mod spawns (pending_condition spawns remain deferred safely!)
+        this.recordCheckpoint('Step 12: Processing mod spawns', 'START');
         this.patchStartupDiagnostics({
           lastStep: 'Step 12: Processing mod spawns',
         });
@@ -2753,11 +3098,16 @@ export class GameEngine {
           }
         });
         if (!spawnsOk) {
+          hasIsolatedModIssue = true;
           modErrorMsg = modErrorMsg ?? 'Mod spawner initialization error';
+          this.recordCheckpoint('Step 12: Processing mod spawns', 'FAILURE', modErrorMsg);
+        } else {
+          this.recordCheckpoint('Step 12: Processing mod spawns', 'SUCCESS');
         }
 
         if (isStale()) return;
 
+        // Validate player & camera were never altered or corrupted by mod hooks
         this.ensureFinitePlayerAndCamera();
         this.syncAuthoritativeEntities(true);
         this.emitInventorySnapshot();
@@ -2768,23 +3118,47 @@ export class GameEngine {
         }
 
         if (params.persistInitialSaveAfterInit && this.canPersistLocalWorld()) {
-          this.saveManager.saveToSlot(params.worldId, this.captureSaveSource(true));
+          try {
+            this.saveManager.saveToSlot(params.worldId, this.captureSaveSource(false));
+          } catch (saveErr) {
+            console.warn('[GameEngine] Post-mod save failed cleanly:', saveErr);
+          }
         }
 
-        if (modErrorMsg) {
-          this.patchStartupDiagnostics({
-            mods: 'FAILED',
-            lastStep: 'Step 12: Mods initialized with isolated error',
-            lastError: modErrorMsg,
-          });
-        } else {
-          this.patchStartupDiagnostics({
-            mods: 'READY',
-            lastStep: 'Step 12: Mod runtime ready',
-          });
-          if (params.successNotice) {
-            this.callbacks.onWorldNotice(params.successNotice);
-          }
+        const spawnerSummary = this.modSpawner?.getRuntimeDebugSummary();
+        const pendingConditionCount = spawnerSummary?.pendingConditionCount ?? 0;
+        const failedSpawnCount = spawnerSummary?.failedCount ?? 0;
+        this.lastPendingConditionCount = pendingConditionCount;
+
+        const hasPartialRecords = modMgr
+          .getSnapshot()
+          .mods.some(
+            (m) =>
+              m.enabled &&
+              (m.lifecycleState === 'partiallyReady' || m.lifecycleState === 'failed'),
+          );
+        const hasModRuntimeErrors = modMgr.getRuntimeErrors().length > 0;
+        const partial =
+          hasIsolatedModIssue ||
+          failedSpawnCount > 0 ||
+          hasPartialRecords ||
+          hasModRuntimeErrors;
+        const resolvedModStatus: SubsystemStatus = partial ? 'PARTIAL' : 'READY';
+
+        this.patchStartupDiagnostics({
+          mods: resolvedModStatus,
+          optionalMods: resolvedModStatus,
+          optionalLoadingLabel: null,
+          pendingConditionalSpawns: pendingConditionCount,
+          lastStep: partial
+            ? 'Step 12: Mod runtime partially ready (isolated non-fatal warnings)'
+            : pendingConditionCount > 0
+              ? `Step 12: Mod runtime ready (${pendingConditionCount} pending conditional spawn(s))`
+              : 'Step 12: Mod runtime ready',
+          ...(modErrorMsg ? { lastError: modErrorMsg } : {}),
+        });
+        if (!partial && params.successNotice) {
+          this.callbacks.onWorldNotice(params.successNotice);
         }
       })();
     }, 0);
@@ -2796,7 +3170,12 @@ export class GameEngine {
    * so returning to the main menu does not keep the world resident in memory.
    */
   public unloadWorld(): void {
+    this.clearCoreStartupWatchdog();
+    this.startupTimedOut = false;
+    this.stepStartTimes.clear();
+    this.worldStartupEpoch += 1;
     this.modBootSessionToken += 1;
+    this.lastPendingConditionCount = -1;
     if (!this.worldRuntimeLoaded && !this.world && !this.renderer) {
       this.worldLifecycleState = 'MENU';
       return;
@@ -6060,10 +6439,23 @@ export class GameEngine {
   private ensureFinitePlayerAndCamera(): void {
     if (this.controller) {
       const p = this.controller.position;
-      if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) {
+      const groundY = Number.isFinite(p.x) && Number.isFinite(p.z) ? groundHeightAt(p.x, p.z) : NaN;
+      if (
+        !Number.isFinite(p.x) ||
+        !Number.isFinite(p.y) ||
+        !Number.isFinite(p.z) ||
+        !Number.isFinite(groundY)
+      ) {
         const safeLand = findNearestValidLand(0, 4, 4, 0.32, 220);
         this.controller.reset(safeLand.x, safeLand.z);
-        console.error('[GameEngine] Recovered non-finite player position to safe land');
+        console.error('[GameEngine] Recovered non-finite player/terrain position to safe land');
+      }
+      if (this.player) {
+        const pp = this.player.root.position;
+        if (!Number.isFinite(pp.x) || !Number.isFinite(pp.y) || !Number.isFinite(pp.z)) {
+          this.player.root.position.copy(this.controller.position);
+          console.error('[GameEngine] Recovered non-finite player mesh transform');
+        }
       }
     }
     if (this.camera) {
@@ -6079,6 +6471,7 @@ export class GameEngine {
       if (!Number.isFinite(this.camera.aspect) || this.camera.aspect <= 0) {
         this.handleResize();
       }
+      this.camera.updateProjectionMatrix();
     }
   }
 
@@ -6443,7 +6836,14 @@ export class GameEngine {
     });
   }
 
-  private rebuildWorldForSeed(seed: number): void {
+  private rebuildWorldForSeed(
+    seed: number,
+    options?: {
+      deferHeavyStartup?: boolean;
+      spawnX?: number;
+      spawnZ?: number;
+    },
+  ): void {
     if (!this.world || this.world.seed === seed) return;
     if (
       this.multiplayerSessionActive &&
@@ -6462,6 +6862,14 @@ export class GameEngine {
       this.textures,
       this.isSoftwareGl,
       seed,
+      undefined,
+      options?.deferHeavyStartup
+        ? {
+            deferHeavyStartup: true,
+            spawnX: options.spawnX ?? 0,
+            spawnZ: options.spawnZ ?? 4,
+          }
+        : undefined,
     );
     this.world.npcs.setLanguage(this.language);
     this.world.setDoorAudioCallback((_doorId, isOpen, x, y, z) => {
@@ -6469,17 +6877,19 @@ export class GameEngine {
     });
     this.world.setBiomeDebugEnabled(this.biomeDebugEnabled);
     this.biomeValidationOk = this.world.validateBiomeMaterialAssignments().valid;
-    generateAndRegisterProceduralQuests(
-      this.world.seed,
-      this.world.village.villages,
-      this.world.npcs.npcs,
-    );
-    if (import.meta.env.DEV && this.worldGenDebugEnabled) {
+    if (!options?.deferHeavyStartup) {
+      generateAndRegisterProceduralQuests(
+        this.world.seed,
+        this.world.village.villages,
+        this.world.npcs.npcs,
+      );
+    }
+    if (import.meta.env?.DEV && this.worldGenDebugEnabled) {
       this.refreshWorldGenDebugRenderer();
     }
     this.interactables = this.world.interactables;
     this.landmarks = this.world.landmarks;
-    this.mapManager.prewarmTerrain(
+    this.mapManager.beginIncrementalTerrainPrewarm(
       this.world.seed,
       this.world.village.site,
       this.getVillageMapEntries(),
@@ -9018,20 +9428,48 @@ export class GameEngine {
       : loadOptions?.overrideModSelection?.selectionMode === 'vanilla'
         ? 'vanilla'
         : 'modded';
+    this.clearCoreStartupWatchdog();
+    this.startupTimedOut = false;
+    this.stepStartTimes.clear();
+    this.worldStartupEpoch += 1;
     this.startupDiagnostics = createInitialStartupDiagnostics(modMode, true);
+    this.recordCheckpoint('Reading save slot data', 'START');
     this.patchStartupDiagnostics({ lastStep: 'Reading save slot data...' });
 
-    const res = await this.loadManager.loadSlotAsync(slotId);
+    let res: Awaited<ReturnType<LoadManager['loadSlotAsync']>>;
+    try {
+      res = await this.withAsyncTimeout(
+        this.loadManager.loadSlotAsync(slotId),
+        'Reading save slot data',
+        8_000,
+      );
+    } catch (err) {
+      const isTimedOut = Boolean(
+        err && typeof err === 'object' && (err as { isTimeout?: boolean }).isTimeout,
+      );
+      this.failWorldStartup(
+        'world',
+        'Reading save slot data',
+        err,
+        'load_slot',
+        'Reading save slot data',
+        isTimedOut,
+      );
+      this.callbacks.onWorldNotice(UI_TEXT[this.language].loadFailedNotice);
+      return false;
+    }
     if (!res.ok) {
       this.failWorldStartup(
         'world',
         'Reading save slot data',
         new Error('Save slot failed to load or is corrupted'),
         'load_slot',
+        'Reading save slot data',
       );
       this.callbacks.onWorldNotice(UI_TEXT[this.language].loadFailedNotice);
       return false;
     }
+    this.recordCheckpoint('Reading save slot data', 'SUCCESS');
 
     const selectionToApply = this.safeRecoveryModeActive
       ? { selectionMode: 'vanilla' as const, selectedMods: [] }
@@ -9064,7 +9502,7 @@ export class GameEngine {
     this.sound.unlock();
     this.sound.playUiClick();
 
-    // Steps 1-7: Create renderer -> scene -> camera -> player -> world -> first frame -> nearby chunks
+    // Steps 1-7: Create renderer -> scene -> camera -> player -> core world -> first frame -> game loop
     const loaded = await this.ensureWorldRuntimeLoaded(
       res.data.world.worldSeed,
       {
@@ -9076,19 +9514,28 @@ export class GameEngine {
     if (!loaded || !this.controller || !this.world) return false;
 
     try {
+      this.recordCheckpoint('Step 8: Applying loaded save state', 'START');
       this.applyLoadedSave(res.data);
       this.saveManager.setLastActiveSlot(slotId);
       this.renderSingleFrame(true);
+      this.recordCheckpoint('Step 8: Applying loaded save state', 'SUCCESS');
     } catch (err) {
-      this.failWorldStartup('world', 'Applying loaded world state', err, 'load_slot');
+      this.failWorldStartup(
+        'world',
+        'Applying loaded world state',
+        err,
+        'load_slot',
+        'Applying loaded save state',
+      );
       return false;
     }
 
-    // Step 8: Display playable world BEFORE initializing mods/assets/spawns
+    // Step 8: Display playable world BEFORE initializing optional NPC quests / mods / assets / spawns
     this.input?.setTouchMode(this.touchModeEnabled);
     this.worldLifecycleState = 'GAMEPLAY';
     this.setPhase('playing');
     this.patchStartupDiagnostics({
+      coreWorldReady: true,
       gameLoop: 'RUNNING',
       lastStep: 'Step 8: Playable world displayed',
     });
@@ -9105,7 +9552,7 @@ export class GameEngine {
           ),
     );
 
-    // Steps 9-12: Async non-blocking mod init -> assets -> events -> spawns
+    // Steps 9-12: Async non-blocking optional NPCs/quests -> mod init -> assets -> events -> spawns
     this.scheduleAsyncModInitialization({
       sessionToken,
       worldId: loadedWorldId,
@@ -9131,6 +9578,10 @@ export class GameEngine {
   public async createNewWorld(options: NewWorldOptions): Promise<boolean> {
     this.multiplayerSessionActive = false;
     this.safeRecoveryModeActive = false;
+    this.clearCoreStartupWatchdog();
+    this.startupTimedOut = false;
+    this.stepStartTimes.clear();
+    this.worldStartupEpoch += 1;
     this.modBootSessionToken += 1;
     const sessionToken = this.modBootSessionToken;
     this.worldPreservedModMetadata = null;
@@ -9151,16 +9602,24 @@ export class GameEngine {
       ? Math.floor(Math.abs(options.seed)) || DEFAULT_WORLD_SEED
       : DEFAULT_WORLD_SEED;
 
+    const wasLoadedBeforeCall = this.worldRuntimeLoaded && Boolean(this.world);
+
     this.sound.unlock();
     this.sound.playUiClick();
     this.endNpcDialogue();
 
-    // Steps 1-7: Renderer -> Scene -> Camera -> Player -> World -> First frame -> Nearby chunks
+    // Steps 1-7: Renderer -> Scene -> Camera -> Player -> Core World & Spawn Chunk -> First frame -> Game Loop
     const loaded = await this.ensureWorldRuntimeLoaded(seed, { x: 0, z: 4 }, 'new_world');
     if (!loaded || !this.controller || !this.world) return false;
 
     try {
-      this.rebuildWorldForSeed(seed);
+      if (this.world.seed !== seed) {
+        this.rebuildWorldForSeed(seed, {
+          deferHeavyStartup: true,
+          spawnX: 0,
+          spawnZ: 4,
+        });
+      }
       this.playTimeSeconds = 0;
       this.autosaveTimer = 0;
       this.playerLevel = 1;
@@ -9225,9 +9684,14 @@ export class GameEngine {
       this.lastStatTrackZ = 4;
       ProfileManager.recordGameplayDelta({ worldsCreated: 1 });
 
-      this.combat.dispose();
-      this.combat = this.createCombatManager(this.world.seed);
-      this.wireWorldAndCombatLinks();
+      if (wasLoadedBeforeCall || !this.combat) {
+        this.combat?.dispose();
+        this.combat = this.createCombatManager(this.world.seed);
+        this.wireWorldAndCombatLinks();
+      } else {
+        this.combat.resetPlayerAndAggro();
+        this.combat.clearVillageDefenseRaiders();
+      }
       this.world.villageDev.restoreState(undefined, this.world.village.villages);
       this.world.farmAnimals.restoreState(
         undefined,
@@ -9236,36 +9700,28 @@ export class GameEngine {
       );
       this.syncWorldTimeImmediate();
       this.skyRig.updateSunFollow(this.controller.position);
-      this.world.update(
-        this.elapsed,
-        this.controller.position,
-        this.camera,
-        0,
-        this.timeManager.getWorldHours(),
-        0.16,
-        0.62,
-        this.skyRig,
-        this.getTotalWorldHours(),
-        this.isCurrentlyRaining(),
-      );
       this.ensureFinitePlayerAndCamera();
-
-      // Save initial base world state immediately so it appears in Load World & Continue
-      this.saveManager.saveToSlot(worldId, this.captureSaveSource(true));
 
       this.emitInventorySnapshot();
       this.emitHud();
       this.renderSingleFrame(true);
     } catch (err) {
-      this.failWorldStartup('world', 'Initializing new world state', err, 'new_world');
+      this.failWorldStartup(
+        'world',
+        'Initializing new world state',
+        err,
+        'new_world',
+        'Initializing new world state',
+      );
       return false;
     }
 
-    // Step 8: Display playable world BEFORE initializing mods/assets/spawns
+    // Step 8: Display playable world IMMEDIATELY before saving / procedural quests / mods / assets / spawns
     this.input?.setTouchMode(this.touchModeEnabled);
     this.worldLifecycleState = 'GAMEPLAY';
     this.setPhase('playing');
     this.patchStartupDiagnostics({
+      coreWorldReady: true,
       gameLoop: 'RUNNING',
       lastStep: 'Step 8: Playable world displayed',
     });
@@ -9273,7 +9729,14 @@ export class GameEngine {
       this.input?.requestPointerLock();
     }
 
-    // Steps 9-12: Async non-blocking mod init -> assets -> entities/events -> spawns
+    // Persist initial lightweight world slot cleanly without blocking transition into gameplay
+    try {
+      this.saveManager.saveToSlot(worldId, this.captureSaveSource(false));
+    } catch (saveErr) {
+      console.warn('[GameEngine] Initial lightweight world save failed cleanly:', saveErr);
+    }
+
+    // Steps 9-12: Async non-blocking optional NPCs/quests -> mod init -> assets -> entities/events -> spawns
     this.scheduleAsyncModInitialization({
       sessionToken,
       worldId,
@@ -9308,6 +9771,10 @@ export class GameEngine {
   }): Promise<boolean> {
     this.multiplayerSessionActive = true;
     this.safeRecoveryModeActive = false;
+    this.clearCoreStartupWatchdog();
+    this.startupTimedOut = false;
+    this.stepStartTimes.clear();
+    this.worldStartupEpoch += 1;
     this.modBootSessionToken += 1;
     const sessionToken = this.modBootSessionToken;
     this.worldPreservedModMetadata = null;
@@ -9316,10 +9783,36 @@ export class GameEngine {
     this.preservedUnloadedCompletedQuests = [];
     this.preservedUnloadedBuildings = [];
     this.startupDiagnostics = createInitialStartupDiagnostics('multiplayer', true);
+    this.recordCheckpoint('Validating multiplayer mod compatibility', 'START');
     this.patchStartupDiagnostics({ lastStep: 'Validating multiplayer mod compatibility...' });
 
-    await getModManager().initialize();
-    await getModManager().clearWorldModScope();
+    try {
+      await this.withAsyncTimeout(
+        getModManager().initialize(),
+        'Initializing mods for multiplayer',
+        7_000,
+      );
+      await this.withAsyncTimeout(
+        getModManager().clearWorldModScope(),
+        'Clearing previous world mod scope',
+        5_000,
+      );
+      this.recordCheckpoint('Validating multiplayer mod compatibility', 'SUCCESS');
+    } catch (err) {
+      const isTimedOut = Boolean(
+        err && typeof err === 'object' && (err as { isTimeout?: boolean }).isTimeout,
+      );
+      this.multiplayerSessionActive = false;
+      this.failWorldStartup(
+        'world',
+        'Validating multiplayer mod compatibility',
+        err,
+        'multiplayer',
+        'Validating multiplayer mod compatibility',
+        isTimedOut,
+      );
+      return false;
+    }
     const room = this.multiplayerService?.getRoomState();
     const localId =
       options.localPlayerId ?? this.multiplayerService?.getLocalPlayerId() ?? null;
@@ -9662,13 +10155,6 @@ export class GameEngine {
 
     this.ensureFinitePlayerAndCamera();
 
-    if (isLanHost && this.hostLanWorldSlotId) {
-      this.saveManager.saveToSlot(
-        this.hostLanWorldSlotId,
-        this.captureSaveSource(true),
-      );
-    }
-
     this.emitInventorySnapshot();
     this.emitHud();
     this.renderSingleFrame(true);
@@ -9677,11 +10163,23 @@ export class GameEngine {
     this.worldLifecycleState = 'GAMEPLAY';
     this.setPhase('playing');
     this.patchStartupDiagnostics({
+      coreWorldReady: true,
       gameLoop: 'RUNNING',
       lastStep: 'Step 8: Playable world displayed',
     });
     if (!this.touchModeEnabled) {
       this.input?.requestPointerLock();
+    }
+
+    if (isLanHost && this.hostLanWorldSlotId) {
+      try {
+        this.saveManager.saveToSlot(
+          this.hostLanWorldSlotId,
+          this.captureSaveSource(false),
+        );
+      } catch (saveErr) {
+        console.warn('[GameEngine] Multiplayer host initial save failed cleanly:', saveErr);
+      }
     }
 
     const mpSelection =
@@ -10127,7 +10625,7 @@ export class GameEngine {
     );
     this.graphicsManager?.setDynamicQualityEnabled(ext.dynamicQuality);
     this.setWorldGenDebugEnabled(
-      import.meta.env.DEV ? Boolean(ext.gameplay.showWorldGenDebug) : false,
+      import.meta.env?.DEV ? Boolean(ext.gameplay.showWorldGenDebug) : false,
     );
     this.biomeDebugEnabled = Boolean(ext.gameplay.showBiomeDebug);
     this.showPlayerNamesSetting = Boolean(ext.gameplay.showPlayerNames);
@@ -10139,7 +10637,7 @@ export class GameEngine {
   }
 
   private setWorldGenDebugEnabled(enabled: boolean): void {
-    const effective = import.meta.env.DEV && enabled;
+    const effective = import.meta.env?.DEV && enabled;
     this.worldGenDebugEnabled = effective;
     if (!effective) {
       this.worldGenDebugRenderer?.setVisible(false);
@@ -10149,7 +10647,7 @@ export class GameEngine {
   }
 
   private refreshWorldGenDebugRenderer(): void {
-    if (!import.meta.env.DEV || !this.scene || !this.world) return;
+    if (!import.meta.env?.DEV || !this.scene || !this.world) return;
     if (!this.worldGenDebugRenderer) {
       this.worldGenDebugRenderer = new WorldGenDebugRenderer(this.scene);
     }
@@ -10677,7 +11175,7 @@ export class GameEngine {
         this.getTotalWorldHours(),
         weatherSnap.currentState === 'rain' || weatherSnap.currentState === 'storm',
       );
-      if (import.meta.env.DEV && this.worldGenDebugEnabled && this.worldGenDebugRenderer) {
+      if (import.meta.env?.DEV && this.worldGenDebugEnabled && this.worldGenDebugRenderer) {
         let loadedKey = '';
         const vs = this.world.village.villages;
         for (let i = 0; i < vs.length; i++) {
@@ -10686,6 +11184,9 @@ export class GameEngine {
         if (loadedKey !== this.lastDebugLoadedVillagesKey) {
           this.refreshWorldGenDebugRenderer();
         }
+      }
+      if (!this.mapManager.isTerrainPrewarmComplete()) {
+        this.mapManager.stepTerrainPrewarm(12);
       }
       this.ensureFinitePlayerAndCamera();
       this.renderSingleFrame(true);
@@ -10745,13 +11246,27 @@ export class GameEngine {
         this.frameId = window.setTimeout(cb, 80);
         return;
       }
+      let polls = 0;
+      const MAX_FENCE_POLLS = 40;
       const poll = () => {
-        if (this.disposed) return;
+        if (this.disposed) {
+          try {
+            gl.deleteSync(sync);
+          } catch {
+            // ignore
+          }
+          return;
+        }
         const state = gl.getSyncParameter(sync, gl.SYNC_STATUS);
-        if (state === gl.UNSIGNALED) {
+        if (state === gl.UNSIGNALED && polls < MAX_FENCE_POLLS) {
+          polls += 1;
           this.frameId = window.setTimeout(poll, 5);
         } else {
-          gl.deleteSync(sync);
+          try {
+            gl.deleteSync(sync);
+          } catch {
+            // ignore
+          }
           this.frameId = window.setTimeout(cb, 80);
         }
       };
@@ -10870,6 +11385,13 @@ export class GameEngine {
 
     try {
       this.modSpawner?.update(dt, this.elapsed);
+      if (this.modSpawner) {
+        const pendingNow = this.modSpawner.getRuntimeDebugSummary().pendingConditionCount;
+        if (pendingNow !== this.lastPendingConditionCount) {
+          this.lastPendingConditionCount = pendingNow;
+          this.startupDiagnostics.pendingConditionalSpawns = pendingNow;
+        }
+      }
     } catch (err) {
       const nowMs = performance.now();
       if (nowMs - this.modLoopErrorLastLogMs > 2500) {

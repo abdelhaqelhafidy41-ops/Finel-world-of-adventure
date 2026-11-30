@@ -232,8 +232,15 @@ export class ChunkManager {
    * Synchronously builds nearby chunks around `(wx, wz)`.
    * When `coreOnly` is true, builds only the immediate 3x3 core (`distSq <= 2`)
    * so terrain collision is instant while outer rings stream progressively over frames.
+   * When `spawnChunkOnly` is true, builds only the single spawn chunk `(pcx, pcz)` synchronously
+   * so the first playable frame renders immediately.
    */
-  public preloadAround(wx: number, wz: number, coreOnly = false): void {
+  public preloadAround(
+    wx: number,
+    wz: number,
+    coreOnly = false,
+    spawnChunkOnly = false,
+  ): void {
     const { cx: pcx, cz: pcz } = this.getChunkCoordsAt(wx, wz);
     this.lastPlayerCx = pcx;
     this.lastPlayerCz = pcz;
@@ -241,7 +248,7 @@ export class ChunkManager {
     this.evictFarChunks(pcx, pcz);
 
     const { loadRadius, simplifiedRadius, maxChunkExtent } = this.config;
-    const effectiveRadius = coreOnly ? Math.min(1, loadRadius) : simplifiedRadius;
+    const effectiveRadius = spawnChunkOnly ? 0 : coreOnly ? Math.min(1, loadRadius) : simplifiedRadius;
     const activeCutoffSq = (loadRadius + 0.35) * (loadRadius + 0.35);
     const simplifiedCutoffSq =
       (effectiveRadius + 0.25) * (effectiveRadius + 0.25);

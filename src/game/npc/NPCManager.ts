@@ -121,6 +121,7 @@ export class NPCManager {
   private readonly modNpcs = new Map<string, NPCBase>();
   private readonly persistedNpcStates = new Map<string, PersistedNpcLogicalState>();
   private lastQueryCollidersNear?: (x: number, z: number) => WorldCollider[];
+  private isolatedNpcErrorCount = 0;
 
   constructor(
     scene: THREE.Scene,
@@ -142,16 +143,30 @@ export class NPCManager {
     };
 
     const oakhollow = villages?.find((v) => v.id === 'oakhollow');
-    this.spawnVillageNpcs(villageSite, oakhollow?.houses ?? [], oakhollow);
+    try {
+      this.spawnVillageNpcs(villageSite, oakhollow?.houses ?? [], oakhollow);
+    } catch (err) {
+      this.isolatedNpcErrorCount += 1;
+      console.error('[NPCManager] Isolated Oakhollow NPC spawn error:', err);
+    }
     if (villages) {
       for (const v of villages) {
         if (v.id === 'oakhollow') continue;
         // Only spawn NPCs for villages that are currently streamed in.
         // Distant villages spawn their NPCs lazily via loadVillageNpcs() when approached.
         if (v.isLoaded === false) continue;
-        this.loadVillageNpcs(v);
+        try {
+          this.loadVillageNpcs(v);
+        } catch (err) {
+          this.isolatedNpcErrorCount += 1;
+          console.error(`[NPCManager] Isolated village NPC load error (${v.id}):`, err);
+        }
       }
     }
+  }
+
+  public getIsolatedNpcErrorCount(): number {
+    return this.isolatedNpcErrorCount;
   }
 
   public loadVillageNpcs(v: VillageSiteRecord): void {
@@ -192,7 +207,12 @@ export class NPCManager {
     this.lastQueryCollidersNear = queryCollidersNear;
     const targets = villageId ? (this.villageNpcs.get(villageId) ?? []) : this.npcs;
     for (let i = 0; i < targets.length; i++) {
-      targets[i].validateSpawnPlacement(queryCollidersNear);
+      try {
+        targets[i].validateSpawnPlacement(queryCollidersNear);
+      } catch (err) {
+        this.isolatedNpcErrorCount += 1;
+        console.warn(`[NPCManager] Isolated placement error for NPC "${targets[i]?.id}":`, err);
+      }
     }
   }
 
@@ -1375,12 +1395,17 @@ export class NPCManager {
         : undefined;
 
     const addRegionalNpc = (cfg: NpcConfig) => {
-      const npc = createNpcByRole(cfg, this.assets);
-      npc.setLanguage(this.language);
-      this.npcs.push(npc);
-      this.villageNpcIds.add(npc.id);
-      this.npcGroup.add(npc.rig.root);
-      this.positionCache.push({ id: npc.id, x: npc.position.x, z: npc.position.z });
+      try {
+        const npc = createNpcByRole(cfg, this.assets);
+        npc.setLanguage(this.language);
+        this.npcs.push(npc);
+        this.villageNpcIds.add(npc.id);
+        this.npcGroup.add(npc.rig.root);
+        this.positionCache.push({ id: npc.id, x: npc.position.x, z: npc.position.z });
+      } catch (err) {
+        this.isolatedNpcErrorCount += 1;
+        console.warn(`[NPCManager] Skipped regional NPC "${cfg.id}":`, err);
+      }
     };
 
     const roleRosterByKind = REGIONAL_ROLE_ROSTER_BY_KIND;
@@ -1830,12 +1855,17 @@ export class NPCManager {
         },
       };
 
-      const npc = createNpcByRole(cfg, this.assets);
-      npc.setLanguage(this.language);
-      this.npcs.push(npc);
-      this.villageNpcIds.add(npc.id);
-      this.npcGroup.add(npc.rig.root);
-      this.positionCache.push({ id: npc.id, x: npc.position.x, z: npc.position.z });
+      try {
+        const npc = createNpcByRole(cfg, this.assets);
+        npc.setLanguage(this.language);
+        this.npcs.push(npc);
+        this.villageNpcIds.add(npc.id);
+        this.npcGroup.add(npc.rig.root);
+        this.positionCache.push({ id: npc.id, x: npc.position.x, z: npc.position.z });
+      } catch (err) {
+        this.isolatedNpcErrorCount += 1;
+        console.warn(`[NPCManager] Skipped procedural NPC "${cfg.id}":`, err);
+      }
     }
   }
 

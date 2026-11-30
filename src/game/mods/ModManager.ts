@@ -536,25 +536,45 @@ export class ModManager {
 
   public async initialize(): Promise<ModsSnapshot> {
     if (this.initPromise) return this.initPromise;
-    this.initPromise = (async () => {
-      const info = await this.storage.getModsInfo();
-      this.stateConfig = await this.storage.readState();
-      this.snapshot = {
-        ...this.snapshot,
-        modsDir: info.modsDir,
-        writable: info.writable,
-        platform: info.platform,
-        lastError: info.error ?? null,
-      };
-      const result = await this.refreshMods();
-      this.snapshot = {
-        ...this.snapshot,
-        initialized: true,
-      };
-      this.emit();
-      return result;
+    const task = (async () => {
+      try {
+        const withInitTimeout = async <T,>(p: Promise<T>, label: string, ms: number): Promise<T> => {
+          let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+          try {
+            return await Promise.race([
+              p,
+              new Promise<T>((_, reject) => {
+                timer = globalThis.setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+              }),
+            ]);
+          } finally {
+            if (timer !== undefined) globalThis.clearTimeout(timer);
+          }
+        };
+
+        const info = await withInitTimeout(this.storage.getModsInfo(), 'getModsInfo', 5000);
+        this.stateConfig = await withInitTimeout(this.storage.readState(), 'readModState', 5000);
+        this.snapshot = {
+          ...this.snapshot,
+          modsDir: info.modsDir,
+          writable: info.writable,
+          platform: info.platform,
+          lastError: info.error ?? null,
+        };
+        const result = await withInitTimeout(this.refreshMods(), 'refreshMods', 10000);
+        this.snapshot = {
+          ...this.snapshot,
+          initialized: true,
+        };
+        this.emit();
+        return result;
+      } catch (err) {
+        this.initPromise = null;
+        throw err;
+      }
     })();
-    return this.initPromise;
+    this.initPromise = task;
+    return task;
   }
 
   public async refreshMods(): Promise<ModsSnapshot> {

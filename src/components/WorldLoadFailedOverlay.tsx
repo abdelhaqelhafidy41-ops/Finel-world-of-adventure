@@ -51,6 +51,17 @@ export const WorldLoadFailedOverlay: React.FC<WorldLoadFailedOverlayProps> = ({
             </div>
           </div>
 
+          {failure.failedOperation && (
+            <div className="pt-2 border-t border-white/10" data-testid="world-load-failed-operation">
+              <div className="text-[11px] font-medium text-[#95a99b]">
+                {t.worldLoadFailedOpLabel}
+              </div>
+              <div className="mt-0.5 font-mono text-[#f2be57] break-words">
+                {failure.failedOperation}
+              </div>
+            </div>
+          )}
+
           <div className="pt-2 border-t border-white/10" data-testid="world-load-failed-error">
             <div className="text-[11px] font-medium text-[#95a99b]">
               {t.worldLoadFailedErrorLabel}

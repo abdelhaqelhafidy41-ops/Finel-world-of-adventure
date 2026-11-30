@@ -184,9 +184,46 @@ interface WebZipEntry {
   localHeaderOffset: number;
 }
 
+function withTimeoutFallback<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  fallback: T,
+): Promise<T> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = globalThis.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(fallback);
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        if (settled) return;
+        settled = true;
+        globalThis.clearTimeout(timer);
+        resolve(val);
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        globalThis.clearTimeout(timer);
+        resolve(fallback);
+      },
+    );
+  });
+}
+
 function openWebModsDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (db: IDBDatabase | null) => {
+      if (settled) return;
+      settled = true;
+      globalThis.clearTimeout(timer);
+      resolve(db);
+    };
+    const timer = globalThis.setTimeout(() => finish(null), 2500);
     try {
       const req = indexedDB.open(WEB_MODS_DB_NAME, 1);
       req.onupgradeneeded = () => {
@@ -195,10 +232,11 @@ function openWebModsDb(): Promise<IDBDatabase | null> {
           db.createObjectStore(WEB_MODS_STORE_NAME, { keyPath: 'sourceId' });
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => finish(req.result);
+      req.onerror = () => finish(null);
+      req.onblocked = () => finish(null);
     } catch {
-      resolve(null);
+      finish(null);
     }
   });
 }
@@ -206,18 +244,22 @@ function openWebModsDb(): Promise<IDBDatabase | null> {
 async function readAllWebPackages(): Promise<StoredWebZipPackage[]> {
   const db = await openWebModsDb();
   if (!db) return [];
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(WEB_MODS_STORE_NAME, 'readonly');
-      const req = tx.objectStore(WEB_MODS_STORE_NAME).getAll();
-      req.onsuccess = () => {
-        resolve(Array.isArray(req.result) ? (req.result as StoredWebZipPackage[]) : []);
-      };
-      req.onerror = () => resolve([]);
-    } catch {
-      resolve([]);
-    }
-  });
+  return withTimeoutFallback(
+    new Promise<StoredWebZipPackage[]>((resolve) => {
+      try {
+        const tx = db.transaction(WEB_MODS_STORE_NAME, 'readonly');
+        const req = tx.objectStore(WEB_MODS_STORE_NAME).getAll();
+        req.onsuccess = () => {
+          resolve(Array.isArray(req.result) ? (req.result as StoredWebZipPackage[]) : []);
+        };
+        req.onerror = () => resolve([]);
+      } catch {
+        resolve([]);
+      }
+    }),
+    3500,
+    [],
+  );
 }
 
 async function putWebPackage(pkg: StoredWebZipPackage): Promise<void> {
@@ -497,7 +539,16 @@ export class ModStorageAdapter {
 
     if (platform === 'electron' && window.desktopApp?.modStorage) {
       try {
-        const res = await window.desktopApp.modStorage.getInfo();
+        const res = await withTimeoutFallback(
+          window.desktopApp.modStorage.getInfo(),
+          4000,
+          {
+            ok: false,
+            modsDir: 'Documents/World of Adventure/Mods/',
+            writable: false,
+            error: 'MODS_INFO_TIMEOUT',
+          },
+        );
         return {
           ok: Boolean(res.ok),
           platform: 'electron',
@@ -559,7 +610,16 @@ export class ModStorageAdapter {
     const platform = this.getPlatform();
 
     if (platform === 'electron' && window.desktopApp?.modStorage) {
-      return window.desktopApp.modStorage.discoverMods();
+      return withTimeoutFallback(
+        window.desktopApp.modStorage.discoverMods(),
+        5000,
+        {
+          ok: false,
+          modsDir: 'Documents/World of Adventure/Mods/',
+          entries: [],
+          error: 'MOD_DISCOVERY_TIMEOUT',
+        },
+      );
     }
 
     if (platform === 'android' && window.AndroidNativeBridge?.listLocalMods) {

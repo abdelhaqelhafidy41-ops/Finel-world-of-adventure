@@ -17,6 +17,8 @@ interface StartupDiagnosticsOverlayProps {
 function getSubsystemColor(status: SubsystemStatus): string {
   if (status === 'READY') return 'text-[#76e08c]';
   if (status === 'FAILED') return 'text-[#ff7b72]';
+  if (status === 'PARTIAL') return 'text-[#f2be57]';
+  if (status === 'PENDING') return 'text-[#8ec5e8]';
   return 'text-[#f2be57]';
 }
 
@@ -26,6 +28,8 @@ function getSubsystemLabel(
 ): string {
   if (status === 'READY') return t.startupDiagStatusReady;
   if (status === 'FAILED') return t.startupDiagStatusFailed;
+  if (status === 'PARTIAL') return t.startupDiagStatusPartial;
+  if (status === 'PENDING') return t.startupDiagStatusPending;
   return t.startupDiagStatusInit;
 }
 
@@ -42,6 +46,12 @@ export const StartupDiagnosticsOverlay: React.FC<StartupDiagnosticsOverlayProps>
   const t = UI_TEXT[lang];
   const isRtl = lang === 'ar';
 
+  const coreStatus: SubsystemStatus = diagnostics.worldLoadFailed?.failed
+    ? 'FAILED'
+    : diagnostics.coreWorldReady
+      ? 'READY'
+      : 'INITIALIZING';
+
   const rows: Array<{ label: string; status: SubsystemStatus; testId: string }> = [
     { label: t.startupDiagRenderer, status: diagnostics.renderer, testId: 'diag-renderer' },
     { label: t.startupDiagScene, status: diagnostics.scene, testId: 'diag-scene' },
@@ -49,6 +59,8 @@ export const StartupDiagnosticsOverlay: React.FC<StartupDiagnosticsOverlayProps>
     { label: t.startupDiagWorld, status: diagnostics.world, testId: 'diag-world' },
     { label: t.startupDiagPlayer, status: diagnostics.player, testId: 'diag-player' },
     { label: t.startupDiagChunks, status: diagnostics.chunks, testId: 'diag-chunks' },
+    { label: t.startupDiagCoreWorld, status: coreStatus, testId: 'diag-core-world' },
+    { label: t.startupDiagOptionalNpcs, status: diagnostics.optionalNpcs, testId: 'diag-optional-npcs' },
     { label: t.startupDiagMods, status: diagnostics.mods, testId: 'diag-mods' },
   ];
 
