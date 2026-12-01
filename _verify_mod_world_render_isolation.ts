@@ -621,9 +621,10 @@ async function main() {
     assert.equal(initialDiag.world, 'INITIALIZING');
     assert.equal(initialDiag.player, 'INITIALIZING');
     assert.equal(initialDiag.chunks, 'INITIALIZING');
-    assert.equal(initialDiag.mods, 'INITIALIZING');
+    assert.equal(initialDiag.mods, 'PENDING');
     assert.equal(initialDiag.gameLoop, 'STOPPED');
     assert.equal(initialDiag.frameCount, 0);
+    assert.equal(createInitialStartupDiagnostics('modded', true).mods, 'INITIALIZING');
 
     const ensureBody = gameEngineSrc.slice(
       gameEngineSrc.indexOf('private async ensureWorldRuntimeLoaded('),
@@ -638,9 +639,9 @@ async function main() {
       'Step 2: Creating 3D scene & lighting',
       'Step 3: Creating camera',
       'Step 4: Creating player character',
-      'Step 5: Creating world & terrain systems',
+      'Step 5: Creating core world & spawn chunk',
       'Step 6: Rendering first frame',
-      'Step 7: Loading nearby terrain chunks',
+      'Step 7: Starting game loop',
     ];
     let prevPos = -1;
     for (const marker of ensureSteps) {

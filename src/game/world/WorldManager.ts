@@ -685,6 +685,10 @@ export class WorldManager {
     return false;
   }
 
+  public isWorldRootAttached(): boolean {
+    return this.worldGroup.parent === this.scene;
+  }
+
   public setBiomeDebugEnabled(enabled: boolean): void {
     this.biomeDebugEnabled = enabled;
     this.terrainBiomeDebugUniform.value = enabled ? 1.0 : 0.0;

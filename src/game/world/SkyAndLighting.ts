@@ -2,6 +2,10 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { WeatherSnapshot } from './WeatherManager';
 import type { ResolvedGraphicsProfile } from '../engine/GraphicsQualityManager';
+import {
+  drainWebGLErrors,
+  probeWebGLRenderCapabilities,
+} from '../engine/WebGLCapabilityProber';
 
 export interface SkyLightingRig {
   sunLight: THREE.DirectionalLight;
@@ -450,14 +454,41 @@ export function createSkyAndLighting(
   const sunOffset = new THREE.Vector3(62, 86, 48);
 
   // 1. Studio / Sky PMREM environment reflection for realistic PBR response
-  const pmremGenerator = new THREE.PMREMGenerator(renderer);
-  const envScene = new RoomEnvironment();
-  const envTarget = pmremGenerator.fromScene(envScene, 0.04);
-  let reflectionsEnabled = !isSoftwareGl;
-  scene.environment = reflectionsEnabled ? envTarget.texture : null;
-  scene.environmentIntensity = reflectionsEnabled ? 0.56 : 0;
-  envScene.dispose();
-  pmremGenerator.dispose();
+  // Only generate PMREM if the WebGL driver supports half-float FBOs and half-float mipmaps;
+  // otherwise Android GPUs emit GL_INVALID_OPERATION on glGenerateMipmap and leave a black envMap.
+  const caps = probeWebGLRenderCapabilities(renderer);
+  const canUsePmrem =
+    !isSoftwareGl && caps.halfFloatRenderable && caps.halfFloatMipmapSupported;
+  let envTarget: THREE.WebGLRenderTarget | null = null;
+  let reflectionsEnabled = false;
+  if (canUsePmrem) {
+    const gl = renderer.getContext?.();
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    const envScene = new RoomEnvironment();
+    try {
+      drainWebGLErrors(gl);
+      const generated = pmremGenerator.fromScene(envScene, 0.04);
+      const pmremErrors = drainWebGLErrors(gl);
+      if (pmremErrors.length === 0) {
+        envTarget = generated;
+        reflectionsEnabled = true;
+      } else {
+        generated.dispose();
+        console.warn(
+          '[SkyAndLighting] PMREMGenerator emitted WebGL errors; disabling environment reflections cleanly:',
+          pmremErrors.map((e) => `0x${e.toString(16)}`),
+        );
+      }
+    } catch (pmremErr) {
+      drainWebGLErrors(gl);
+      console.warn('[SkyAndLighting] PMREMGenerator failed; disabling environment reflections cleanly:', pmremErr);
+    } finally {
+      envScene.dispose();
+      pmremGenerator.dispose();
+    }
+  }
+  scene.environment = reflectionsEnabled && envTarget ? envTarget.texture : null;
+  scene.environmentIntensity = reflectionsEnabled && envTarget ? 0.56 : 0;
 
   // 2. Horizon-matched atmospheric fog
   const horizonColor = new THREE.Color(0xc5dce8);
@@ -891,8 +922,8 @@ export function createSkyAndLighting(
     stars.geometry.setDrawRange(0, Math.min(1600, Math.max(0, profile.starCount)));
     fillLight.visible = profile.fillLightEnabled;
 
-    reflectionsEnabled = profile.reflectionsEnabled;
-    scene.environment = reflectionsEnabled ? envTarget.texture : null;
+    reflectionsEnabled = Boolean(profile.reflectionsEnabled && envTarget);
+    scene.environment = reflectionsEnabled && envTarget ? envTarget.texture : null;
     if (!reflectionsEnabled) {
       scene.environmentIntensity = 0;
     }
@@ -958,7 +989,7 @@ export function createSkyAndLighting(
       moonTex.dispose();
       stars.geometry.dispose();
       stars.material.dispose();
-      envTarget.dispose();
+      envTarget?.dispose();
     },
   };
 }

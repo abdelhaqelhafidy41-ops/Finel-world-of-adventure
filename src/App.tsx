@@ -2048,10 +2048,17 @@ export default function App() {
     ? startupDiagnostics.worldLoadFailed
     : null;
   const isHealthyPlaying =
-    phase === 'playing' &&
+    (phase === 'playing' || phase === 'paused') &&
     startupDiagnostics.coreWorldReady &&
     startupDiagnostics.gameLoop === 'RUNNING' &&
+    startupDiagnostics.rafRunning &&
     startupDiagnostics.frameCount >= 1 &&
+    startupDiagnostics.actualRenderCalls >= 1 &&
+    startupDiagnostics.webglContextValid &&
+    startupDiagnostics.canvasWidth > 0 &&
+    startupDiagnostics.canvasHeight > 0 &&
+    startupDiagnostics.worldRootAttached &&
+    startupDiagnostics.visibleTerrainCount >= 1 &&
     startupDiagnostics.renderer === 'READY' &&
     startupDiagnostics.scene === 'READY' &&
     startupDiagnostics.camera === 'READY' &&
@@ -2800,7 +2807,7 @@ export default function App() {
           <StartupDiagnosticsOverlay
             diagnostics={startupDiagnostics}
             lang={language}
-            allowDismiss={phase === 'playing'}
+            allowDismiss={phase === 'playing' || phase === 'paused'}
             onDismiss={() => setDiagDismissedByUser(true)}
           />
         )}

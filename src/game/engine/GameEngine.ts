@@ -93,6 +93,7 @@ import {
 import { WeatherEffects } from '../world/WeatherEffects';
 import { AtmosphericParticles } from '../world/AtmosphericParticles';
 import { PostProcessingPipeline } from './PostProcessing';
+import { drainWebGLErrors, formatWebGLError } from './WebGLCapabilityProber';
 import {
   MapManager,
   type MapAnimalEntry,
@@ -469,6 +470,7 @@ export class GameEngine {
   private frameId = 0;
   private disposed = false;
   private unsubscribeOrientation: (() => void) | null = null;
+  private resizeObserver: ResizeObserver | null = null;
   private lastResizeW = 0;
   private lastResizeH = 0;
   private lastResizePr = 0;
@@ -1996,8 +1998,26 @@ export class GameEngine {
     if (!gl || (typeof gl.isContextLost === 'function' && gl.isContextLost())) {
       throw new Error('WebGL context is null or lost');
     }
-    if (!Number.isFinite(this.camera.aspect) || this.camera.aspect <= 0) {
+    const canvas = this.renderer.domElement;
+    if (
+      canvas.width <= 0 ||
+      canvas.height <= 0 ||
+      gl.drawingBufferWidth <= 0 ||
+      gl.drawingBufferHeight <= 0 ||
+      !Number.isFinite(this.camera.aspect) ||
+      this.camera.aspect <= 0
+    ) {
       this.handleResize();
+    }
+    if (
+      canvas.width <= 0 ||
+      canvas.height <= 0 ||
+      gl.drawingBufferWidth <= 0 ||
+      gl.drawingBufferHeight <= 0
+    ) {
+      throw new Error(
+        `Canvas drawingBuffer has zero size (${gl.drawingBufferWidth}x${gl.drawingBufferHeight})`,
+      );
     }
     this.camera.updateProjectionMatrix();
     const proj = this.camera.projectionMatrix?.elements;
@@ -2016,21 +2036,93 @@ export class GameEngine {
     }
   }
 
+  private getPostProcessingModeLabel(): string {
+    if (this.isSoftwareGl) return 'direct (software)';
+    if (this.postProcessingDisabled) return 'bypassed';
+    if (!this.postProcessing) return 'direct';
+    const st = this.postProcessing.getRuntimeStatus();
+    if (st.runtimeBypassed) return 'bypassed';
+    if (!st.active) return 'direct';
+    return `${st.postTier}/${st.aaMode}`;
+  }
+
+  private collectRenderDiagnosticsPatch(): Partial<StartupDiagnosticsSnapshot> {
+    const gl = this.renderer?.getContext?.();
+    const contextLost = Boolean(!gl || (typeof gl.isContextLost === 'function' && gl.isContextLost()));
+    const dbW = gl ? gl.drawingBufferWidth || 0 : 0;
+    const dbH = gl ? gl.drawingBufferHeight || 0 : 0;
+    const canvasW = this.renderer?.domElement?.clientWidth || dbW;
+    const canvasH = this.renderer?.domElement?.clientHeight || dbH;
+    const visibleTerrainCount = this.world
+      ? this.world.chunkManager.getVisibleTerrainMeshCount()
+      : 0;
+    const loadedChunksCount = this.world
+      ? this.world.chunkManager.getLoadedChunkCount()
+      : 0;
+    const activeChunksCount = this.world
+      ? this.world.chunkManager.getActiveChunkCount()
+      : 0;
+    const worldRootAttached = Boolean(this.world && this.world.isWorldRootAttached());
+
+    return {
+      webglContextValid: !contextLost && dbW > 0 && dbH > 0,
+      canvasWidth: canvasW,
+      canvasHeight: canvasH,
+      devicePixelRatio: this.renderer?.getPixelRatio?.() ?? 1,
+      sceneChildrenCount: this.scene?.children.length ?? 0,
+      visibleTerrainCount,
+      loadedChunksCount,
+      worldRootAttached,
+      initialChunkAttached: worldRootAttached && activeChunksCount >= 1 && visibleTerrainCount >= 1,
+      cameraPosition: this.camera?.position
+        ? {
+            x: Math.round(this.camera.position.x * 100) / 100,
+            y: Math.round(this.camera.position.y * 100) / 100,
+            z: Math.round(this.camera.position.z * 100) / 100,
+          }
+        : null,
+      cameraTarget: this.controller?.position
+        ? {
+            x: Math.round(this.controller.position.x * 100) / 100,
+            y: Math.round(this.controller.position.y * 100) / 100,
+            z: Math.round(this.controller.position.z * 100) / 100,
+          }
+        : null,
+      postProcessingMode: this.getPostProcessingModeLabel(),
+    };
+  }
+
   private renderSingleFrame(usePostProcessing = true): void {
     this.verifySceneAndCameraSanity();
+    const gl = this.renderer.getContext?.();
+    drainWebGLErrors(gl);
+
     const weatherSnap = this.weatherManager.getSnapshot();
-    if (
+    const shouldUsePost =
       usePostProcessing &&
-      this.postProcessing &&
+      Boolean(this.postProcessing) &&
       !this.isSoftwareGl &&
-      !this.postProcessingDisabled
-    ) {
+      !this.postProcessingDisabled;
+
+    if (shouldUsePost && this.postProcessing) {
       try {
         this.postProcessing.update(
           this.timeManager.getNightFactor(),
           weatherSnap.lightningFlash,
         );
         this.postProcessing.render();
+        if (this.postProcessing.isRuntimeBypassed()) {
+          const reason = this.postProcessing.getBypassReason() || 'Unsupported offscreen FBO';
+          this.postProcessingDisabled = true;
+          this.patchStartupDiagnostics(
+            {
+              postProcessingBypassed: true,
+              postProcessingMode: 'bypassed',
+              lastError: `Post-processing bypassed cleanly: ${reason}`,
+            },
+            true,
+          );
+        }
       } catch (ppErr) {
         const msg = ppErr instanceof Error ? ppErr.message : String(ppErr);
         console.error('[GameEngine] PostProcessing failed, disabling and bypassing directly:', ppErr);
@@ -2041,9 +2133,11 @@ export class GameEngine {
           // ignore dispose error
         }
         this.postProcessing = null;
+        this.renderer.setRenderTarget(null);
         this.patchStartupDiagnostics(
           {
             postProcessingBypassed: true,
+            postProcessingMode: 'bypassed',
             lastError: `Post-processing bypassed cleanly: ${msg}`,
           },
           true,
@@ -2051,17 +2145,62 @@ export class GameEngine {
         this.renderer.render(this.scene, this.camera);
       }
     } else {
+      this.renderer.setRenderTarget(null);
       this.renderer.render(this.scene, this.camera);
     }
 
-    this.startupDiagnostics.frameCount += 1;
-    const gl = this.renderer.getContext?.();
-    if (gl && typeof gl.getError === 'function' && this.startupDiagnostics.frameCount <= 2) {
-      const glErr = gl.getError();
-      if (glErr && glErr !== gl.NO_ERROR && !this.startupDiagnostics.lastError) {
-        this.startupDiagnostics.lastError = `WebGL gl.getError() code 0x${glErr.toString(16)}`;
+    let glErrors = drainWebGLErrors(gl);
+    const hasFatalFboError = glErrors.some(
+      (e) =>
+        e === 0x0506 || // GL_INVALID_FRAMEBUFFER_OPERATION
+        e === 0x0505, // GL_OUT_OF_MEMORY
+    );
+
+    if (hasFatalFboError && shouldUsePost) {
+      const firstErr = glErrors[0];
+      console.warn(
+        `[GameEngine] Detected ${formatWebGLError(firstErr)} after post-processing draw; auto-bypassing to direct WebGL render.`,
+      );
+      this.postProcessingDisabled = true;
+      try {
+        this.postProcessing?.dispose();
+      } catch {
+        // ignore
       }
+      this.postProcessing = null;
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.scene, this.camera);
+      glErrors = drainWebGLErrors(gl);
+      this.patchStartupDiagnostics(
+        {
+          postProcessingBypassed: true,
+          postProcessingMode: 'bypassed',
+          lastError: `Auto-bypassed post-processing after ${formatWebGLError(firstErr)}`,
+        },
+        true,
+      );
     }
+
+    const stillHasFatalError = glErrors.some((e) => e === 0x0506 || e === 0x0505);
+    const diagPatch = this.collectRenderDiagnosticsPatch();
+    const renderSucceeded = Boolean(diagPatch.webglContextValid) && !stillHasFatalError;
+
+    if (!renderSucceeded && glErrors.length > 0 && !this.startupDiagnostics.lastError) {
+      this.startupDiagnostics.lastError = `WebGL draw failed: ${glErrors.map(formatWebGLError).join(', ')}`;
+    } else if (glErrors.length > 0 && !this.startupDiagnostics.lastError) {
+      this.startupDiagnostics.lastError = `WebGL warning: ${glErrors.map(formatWebGLError).join(', ')}`;
+    }
+
+    if (renderSucceeded) {
+      this.startupDiagnostics.frameCount += 1;
+      this.startupDiagnostics.actualRenderCalls += 1;
+      this.startupDiagnostics.lastRenderTimestampMs = Date.now();
+    }
+
+    this.startupDiagnostics = {
+      ...this.startupDiagnostics,
+      ...diagPatch,
+    };
   }
 
   /**
@@ -2185,12 +2324,12 @@ export class GameEngine {
         this.renderer.outputColorSpace = THREE.SRGBColorSpace;
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
         this.renderer.toneMappingExposure = 1.08;
+        this.renderer.setClearColor(0x88b4d6, 1);
 
+        const initRendererW = Math.max(1, this.container.clientWidth || window.innerWidth || 1280);
+        const initRendererH = Math.max(1, this.container.clientHeight || window.innerHeight || 720);
         this.renderer.setPixelRatio(initialProfile.pixelRatio);
-        this.renderer.setSize(
-          Math.max(1, this.container.clientWidth || window.innerWidth || 1280),
-          Math.max(1, this.container.clientHeight || window.innerHeight || 720),
-        );
+        this.renderer.setSize(initRendererW, initRendererH, false);
         this.renderer.shadowMap.enabled = initialProfile.shadowEnabled && !this.isSoftwareGl;
         this.renderer.shadowMap.type = initialProfile.shadowBasicFilter
           ? THREE.BasicShadowMap
@@ -2205,6 +2344,10 @@ export class GameEngine {
         this.recordCheckpoint('Step 1: Creating WebGL renderer', 'SUCCESS');
         this.patchStartupDiagnostics({
           renderer: 'READY',
+          webglContextValid: gl.drawingBufferWidth > 0 && gl.drawingBufferHeight > 0,
+          canvasWidth: initRendererW,
+          canvasHeight: initRendererH,
+          devicePixelRatio: initialProfile.pixelRatio,
           lastStep: 'Step 1: Renderer ready',
         });
       } catch (err) {
@@ -2302,6 +2445,13 @@ export class GameEngine {
               initialProfile.postProcessing,
               initialProfile.antiAliasing,
             );
+            if (this.postProcessing.isRuntimeBypassed()) {
+              this.postProcessingDisabled = true;
+              this.patchStartupDiagnostics({
+                postProcessingBypassed: true,
+                postProcessingMode: 'bypassed',
+              });
+            }
           } catch (ppErr) {
             const ppMsg = ppErr instanceof Error ? ppErr.message : String(ppErr);
             console.error('[GameEngine] PostProcessing init failed, bypassing directly:', ppErr);
@@ -2309,6 +2459,7 @@ export class GameEngine {
             this.postProcessingDisabled = true;
             this.patchStartupDiagnostics({
               postProcessingBypassed: true,
+              postProcessingMode: 'bypassed',
               lastError: `Post-processing init bypassed cleanly: ${ppMsg}`,
             });
           }
@@ -2640,6 +2791,13 @@ export class GameEngine {
         this.unsubscribeOrientation = OrientationManager.subscribe(() =>
           this.handleResize(),
         );
+        this.resizeObserver?.disconnect();
+        if (typeof ResizeObserver !== 'undefined') {
+          this.resizeObserver = new ResizeObserver(() => {
+            this.handleResize();
+          });
+          this.resizeObserver.observe(this.container);
+        }
         this.handleResize();
 
         if (this.world.chunkManager.getActiveChunkKeys().size < 1) {
@@ -2714,16 +2872,30 @@ export class GameEngine {
         this.callbacks.onLoadProgress(100, 'Preparing world...');
         this.clock.start();
         this.lastRenderTimeMs = 0;
+        const firstWeather = this.weatherManager.getSnapshot();
+        this.world.update(
+          this.elapsed,
+          this.controller.position,
+          this.camera,
+          0,
+          this.timeManager.getWorldHours(),
+          firstWeather.atmosphere.windStrength,
+          firstWeather.windAngleRad,
+          this.skyRig,
+          this.getTotalWorldHours(),
+          this.isCurrentlyRaining(),
+        );
         this.renderSingleFrame(true);
         this.clearCoreStartupWatchdog();
         this.recordCheckpoint('Step 7: Starting game loop', 'SUCCESS');
+        this.scheduleNextFrame();
         this.patchStartupDiagnostics({
           coreWorldReady: true,
           chunks: 'READY',
           gameLoop: 'RUNNING',
+          rafRunning: this.frameId !== 0,
           lastStep: 'Step 7: Core world & game loop running',
         });
-        this.scheduleNextFrame();
         return true;
       } catch (err) {
         this.failWorldStartup(
@@ -3189,6 +3361,8 @@ export class GameEngine {
 
     this.unsubscribeOrientation?.();
     this.unsubscribeOrientation = null;
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
 
     if (this.renderer?.domElement) {
       this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
@@ -3612,10 +3786,19 @@ export class GameEngine {
     }
 
     this.renderer.setPixelRatio(profile.pixelRatio);
-    this.renderer.setSize(w, h);
+    this.renderer.setSize(w, h, false);
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
     if (this.postProcessing && !this.isSoftwareGl && !this.postProcessingDisabled) {
       this.postProcessing.setMode(profile.postProcessing, profile.antiAliasing);
       this.postProcessing.setSize(w, h, profile.pixelRatio);
+      if (this.postProcessing.isRuntimeBypassed()) {
+        this.postProcessingDisabled = true;
+        this.patchStartupDiagnostics({
+          postProcessingBypassed: true,
+          postProcessingMode: 'bypassed',
+        });
+      }
     }
     this.lastResizeW = w;
     this.lastResizeH = h;
@@ -9700,6 +9883,19 @@ export class GameEngine {
       );
       this.syncWorldTimeImmediate();
       this.skyRig.updateSunFollow(this.controller.position);
+      const newWeather = this.weatherManager.getSnapshot();
+      this.world.update(
+        this.elapsed,
+        this.controller.position,
+        this.camera,
+        0,
+        this.timeManager.getWorldHours(),
+        newWeather.atmosphere.windStrength,
+        newWeather.windAngleRad,
+        this.skyRig,
+        this.getTotalWorldHours(),
+        this.isCurrentlyRaining(),
+      );
       this.ensureFinitePlayerAndCamera();
 
       this.emitInventorySnapshot();
@@ -11093,9 +11289,11 @@ export class GameEngine {
 
     try {
       const canvasEl = this.renderer.domElement;
+      const glCtx = this.renderer.getContext?.();
       if (
         canvasEl.clientWidth === 0 ||
         canvasEl.clientHeight === 0 ||
+        (glCtx && (glCtx.drawingBufferWidth === 0 || glCtx.drawingBufferHeight === 0)) ||
         !Number.isFinite(this.camera.aspect) ||
         this.camera.aspect <= 0
       ) {
@@ -11190,8 +11388,12 @@ export class GameEngine {
       }
       this.ensureFinitePlayerAndCamera();
       this.renderSingleFrame(true);
-      if (this.startupDiagnostics.gameLoop !== 'RUNNING') {
+      if (this.startupDiagnostics.webglContextValid) {
         this.startupDiagnostics.gameLoop = 'RUNNING';
+        this.startupDiagnostics.rafRunning = true;
+      } else {
+        this.startupDiagnostics.gameLoop = 'STOPPED';
+        this.startupDiagnostics.rafRunning = false;
       }
       if (this.startupDiagnostics.active) {
         this.emitStartupDiagnostics(false);
@@ -13176,7 +13378,11 @@ export class GameEngine {
         ? 1
         : Math.min(window.devicePixelRatio || 1, 1.5);
 
+    const glCtx = this.renderer.getContext?.();
+    const dbNonZero =
+      glCtx && glCtx.drawingBufferWidth > 0 && glCtx.drawingBufferHeight > 0;
     if (
+      dbNonZero &&
       w === this.lastResizeW &&
       h === this.lastResizeH &&
       Math.abs(pr - this.lastResizePr) < 0.001
@@ -13194,8 +13400,19 @@ export class GameEngine {
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(pr);
-    this.renderer.setSize(w, h);
-    this.postProcessing?.setSize(w, h, pr);
+    this.renderer.setSize(w, h, false);
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    if (this.postProcessing && !this.postProcessingDisabled) {
+      this.postProcessing.setSize(w, h, pr);
+      if (this.postProcessing.isRuntimeBypassed()) {
+        this.postProcessingDisabled = true;
+        this.patchStartupDiagnostics({
+          postProcessingBypassed: true,
+          postProcessingMode: 'bypassed',
+        });
+      }
+    }
   };
 
   private handleContextLost = (e: Event): void => {
@@ -13208,6 +13425,8 @@ export class GameEngine {
         active: true,
         renderer: 'FAILED',
         gameLoop: 'STOPPED',
+        rafRunning: false,
+        webglContextValid: false,
         webglContextLost: true,
         lastStep: 'WebGL context lost',
         lastError: 'WebGL rendering context lost (GPU reset or driver error).',

@@ -210,6 +210,23 @@ export class ChunkManager {
     return Math.max(0, this.chunks.size - this.activeKeys.size);
   }
 
+  public getVisibleTerrainMeshCount(): number {
+    let count = 0;
+    this.chunks.forEach((c) => {
+      if (!c.rootGroup.visible) return;
+      if (c.state === 'active' && c.terrainLod && c.terrainLod.visible) {
+        count += 1;
+      } else if (
+        c.state === 'simplified' &&
+        c.simplifiedTerrainMesh &&
+        c.simplifiedTerrainMesh.visible
+      ) {
+        count += 1;
+      }
+    });
+    return count;
+  }
+
   public isChunkActive(cx: number, cz: number): boolean {
     return this.activeKeys.has(toChunkKey(cx, cz));
   }

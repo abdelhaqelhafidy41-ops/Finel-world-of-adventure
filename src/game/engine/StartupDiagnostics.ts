@@ -42,6 +42,21 @@ export interface StartupDiagnosticsSnapshot {
   pendingConditionalSpawns: number;
   gameLoop: GameLoopStatus;
   frameCount: number;
+  actualRenderCalls: number;
+  webglContextValid: boolean;
+  canvasWidth: number;
+  canvasHeight: number;
+  devicePixelRatio: number;
+  sceneChildrenCount: number;
+  visibleTerrainCount: number;
+  loadedChunksCount: number;
+  worldRootAttached: boolean;
+  initialChunkAttached: boolean;
+  cameraPosition: { x: number; y: number; z: number } | null;
+  cameraTarget: { x: number; y: number; z: number } | null;
+  rafRunning: boolean;
+  lastRenderTimestampMs: number | null;
+  postProcessingMode: string;
   lastStep: string;
   lastError: string | null;
   webglContextLost: boolean;
@@ -71,6 +86,21 @@ export function createInitialStartupDiagnostics(
     pendingConditionalSpawns: 0,
     gameLoop: 'STOPPED',
     frameCount: 0,
+    actualRenderCalls: 0,
+    webglContextValid: false,
+    canvasWidth: 0,
+    canvasHeight: 0,
+    devicePixelRatio: 1,
+    sceneChildrenCount: 0,
+    visibleTerrainCount: 0,
+    loadedChunksCount: 0,
+    worldRootAttached: false,
+    initialChunkAttached: false,
+    cameraPosition: null,
+    cameraTarget: null,
+    rafRunning: false,
+    lastRenderTimestampMs: null,
+    postProcessingMode: 'direct',
     lastStep: active ? 'Starting world initialization...' : 'Idle (Main Menu)',
     lastError: null,
     webglContextLost: false,

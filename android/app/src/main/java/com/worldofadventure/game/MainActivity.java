@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
+import android.graphics.Color;
 import android.hardware.input.InputManager;
 import android.net.Uri;
 import android.os.Build;
@@ -605,6 +606,7 @@ public class MainActivity extends BridgeActivity implements InputManager.InputDe
         if (webView == null) {
             return;
         }
+        webView.setBackgroundColor(Color.parseColor("#0d1712"));
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         webView.setHorizontalScrollBarEnabled(false);
         webView.setVerticalScrollBarEnabled(false);

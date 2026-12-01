@@ -119,8 +119,58 @@ export const StartupDiagnosticsOverlay: React.FC<StartupDiagnosticsOverlayProps>
         >
           <span className="text-[#9cb1a2]">{t.startupDiagFrame}:</span>
           <span dir="ltr" className="font-semibold text-[#f2be57]">
-            {diagnostics.frameCount}
+            {diagnostics.frameCount} (draws: {diagnostics.actualRenderCalls})
           </span>
+        </div>
+
+        <div
+          data-testid="diag-render-details"
+          className="col-span-2 grid grid-cols-2 gap-x-3 gap-y-1 pt-1 border-t border-white/10 text-[10px] tabular-nums"
+        >
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[#9cb1a2]">Canvas:</span>
+            <span
+              dir="ltr"
+              className={
+                diagnostics.canvasWidth > 0 && diagnostics.canvasHeight > 0
+                  ? 'text-[#76e08c] font-semibold'
+                  : 'text-[#ff7b72] font-semibold'
+              }
+            >
+              {diagnostics.canvasWidth}x{diagnostics.canvasHeight}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[#9cb1a2]">WebGL:</span>
+            <span
+              className={
+                diagnostics.webglContextValid
+                  ? 'text-[#76e08c] font-semibold'
+                  : 'text-[#ff7b72] font-semibold'
+              }
+            >
+              {diagnostics.webglContextValid ? 'VALID' : 'INVALID'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[#9cb1a2]">Terrain:</span>
+            <span
+              dir="ltr"
+              className={
+                diagnostics.visibleTerrainCount > 0
+                  ? 'text-[#76e08c] font-semibold'
+                  : 'text-[#f2be57] font-semibold'
+              }
+            >
+              {diagnostics.visibleTerrainCount} ({diagnostics.loadedChunksCount} chunks)
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[#9cb1a2]">PostFX:</span>
+            <span dir="ltr" className="text-[#8ec5e8] font-semibold truncate max-w-[90px]">
+              {diagnostics.postProcessingMode}
+            </span>
+          </div>
         </div>
       </div>
 
