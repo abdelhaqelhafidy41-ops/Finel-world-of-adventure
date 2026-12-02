@@ -1,12 +1,5 @@
 import * as THREE from 'three';
 import type { EnemyArchetypeId, EnemyBehaviorState } from './combatTypes';
-import { attachExternalModelByPath, updateModModelAnimations } from '../mods/Woa3dModelBuilder';
-
-export interface EnemyCustomModelOptions {
-  modelPath?: string;
-  texturePath?: string;
-  modId?: string;
-}
 
 export interface EnemySharedAssets {
   shadowGeo: THREE.PlaneGeometry;
@@ -332,10 +325,8 @@ export class EnemyRig {
   private readonly farLodMesh: THREE.Mesh;
 
   private readonly shadowCasters: THREE.Mesh[] = [];
-  private readonly customDisposables: Array<{ dispose: () => void }> = [];
   private readonly archetype: EnemyArchetypeId;
   private readonly isSoftwareGl: boolean;
-  private readonly hasCustomModel: boolean;
 
   private walkPhase = 0;
   private hitFlashTimer = 0;
@@ -347,11 +338,9 @@ export class EnemyRig {
     archetype: EnemyArchetypeId,
     assets: EnemySharedAssets,
     isSoftwareGl: boolean,
-    customModel?: EnemyCustomModelOptions,
   ) {
     this.archetype = archetype;
     this.isSoftwareGl = isSoftwareGl;
-    this.hasCustomModel = Boolean(customModel?.modelPath);
     const cast = !isSoftwareGl;
     this.lastCastShadow = cast;
 
@@ -400,22 +389,6 @@ export class EnemyRig {
       this.barHeight = 2.85;
     }
 
-    if (customModel?.modelPath) {
-      const vanillaParts = [...this.bodyPivot.children];
-      attachExternalModelByPath(
-        this.bodyPivot,
-        customModel.modelPath,
-        this.customDisposables,
-        {
-          categoryHint: 'monsters',
-          texturePath: customModel.texturePath,
-          modId: customModel.modId,
-          targetMaxDimension: Math.max(1.2, this.barHeight - 0.35),
-          fallbackNodesToHide: vanillaParts,
-        },
-      );
-    }
-
     this.bodyPivot.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh && (obj as THREE.Mesh).castShadow) {
         this.shadowCasters.push(obj as THREE.Mesh);
@@ -433,12 +406,6 @@ export class EnemyRig {
   }
 
   public setLodDetail(isFar: boolean): void {
-    if (this.hasCustomModel) {
-      this.bodyPivot.visible = true;
-      this.farLodMesh.visible = false;
-      this.isFarLod = false;
-      return;
-    }
     if (this.isFarLod === isFar) return;
     this.isFarLod = isFar;
     this.bodyPivot.visible = !isFar;
@@ -838,10 +805,6 @@ export class EnemyRig {
       return;
     }
 
-    if (this.hasCustomModel && state !== 'dead') {
-      updateModModelAnimations(this.bodyPivot, dt);
-    }
-
     if (this.hitFlashTimer > 0) {
       this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
       const flashScale = 1 + (this.hitFlashTimer / 0.16) * 0.08;
@@ -938,10 +901,6 @@ export class EnemyRig {
   }
 
   public dispose(): void {
-    for (let i = 0; i < this.customDisposables.length; i++) {
-      this.customDisposables[i].dispose();
-    }
-    this.customDisposables.length = 0;
     this.root.removeFromParent();
   }
 }

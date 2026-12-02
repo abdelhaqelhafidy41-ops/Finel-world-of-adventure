@@ -4,8 +4,6 @@ export type GameLoopStatus = 'RUNNING' | 'STOPPED';
 
 export type WorldLoadSourceAction = 'new_world' | 'load_slot' | 'multiplayer';
 
-export type StartupModMode = 'vanilla' | 'modded' | 'safe_no_mods' | 'multiplayer';
-
 export type CheckpointPhase = 'START' | 'SUCCESS' | 'FAILURE' | 'TIMEOUT';
 
 export type DirectRenderDiagnosticMode = 'A' | 'B' | 'C' | 'D';
@@ -25,7 +23,6 @@ export interface WorldLoadFailureInfo {
   timedOut?: boolean;
   error: string;
   sourceAction: WorldLoadSourceAction | null;
-  canSafeModeRetry: boolean;
 }
 
 export interface StartupDiagnosticsSnapshot {
@@ -37,11 +34,8 @@ export interface StartupDiagnosticsSnapshot {
   world: SubsystemStatus;
   player: SubsystemStatus;
   chunks: SubsystemStatus;
-  mods: SubsystemStatus;
   optionalNpcs: SubsystemStatus;
-  optionalMods: SubsystemStatus;
   optionalLoadingLabel: string | null;
-  pendingConditionalSpawns: number;
   gameLoop: GameLoopStatus;
   frameCount: number;
   actualRenderCalls: number;
@@ -89,13 +83,11 @@ export interface StartupDiagnosticsSnapshot {
   lastError: string | null;
   webglContextLost: boolean;
   postProcessingBypassed: boolean;
-  modsMode: StartupModMode;
   worldLoadFailed: WorldLoadFailureInfo | null;
   checkpoints: InitializationCheckpoint[];
 }
 
 export function createInitialStartupDiagnostics(
-  modsMode: StartupModMode = 'vanilla',
   active = false,
 ): StartupDiagnosticsSnapshot {
   return {
@@ -107,11 +99,8 @@ export function createInitialStartupDiagnostics(
     world: 'INITIALIZING',
     player: 'INITIALIZING',
     chunks: 'INITIALIZING',
-    mods: modsMode === 'vanilla' || modsMode === 'safe_no_mods' ? 'PENDING' : 'INITIALIZING',
     optionalNpcs: 'PENDING',
-    optionalMods: modsMode === 'vanilla' || modsMode === 'safe_no_mods' ? 'READY' : 'PENDING',
     optionalLoadingLabel: null,
-    pendingConditionalSpawns: 0,
     gameLoop: 'STOPPED',
     frameCount: 0,
     actualRenderCalls: 0,
@@ -159,7 +148,6 @@ export function createInitialStartupDiagnostics(
     lastError: null,
     webglContextLost: false,
     postProcessingBypassed: false,
-    modsMode,
     worldLoadFailed: null,
     checkpoints: [],
   };

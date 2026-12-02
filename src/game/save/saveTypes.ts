@@ -5,12 +5,6 @@ import type { BiomeType, CameraPerspective, NpcRoutinePeriod } from '../types';
 import type { WeatherQuality, WeatherState } from '../world/WeatherManager';
 import type { SavedPlayerBuilding } from '../building/buildingTypes';
 import type { SavedVillageDevelopmentState } from '../village/villageDevTypes';
-import type {
-  WorldModMetadataSnapshot,
-  WorldModSelectionEntry,
-} from '../mods/modTypes';
-import type { SavedWorldModEventState } from '../mods/ModEventConfig';
-import type { SavedPlayerModEventState } from '../mods/ModPlayerEventStore';
 
 export const CURRENT_SAVE_VERSION = 6;
 
@@ -25,14 +19,6 @@ export interface NewWorldOptions {
   seed: number;
   worldType: WorldType;
   difficulty: DifficultyLevel;
-  modMode?: 'vanilla' | 'modded';
-  selectedMods?: WorldModSelectionEntry[];
-}
-
-export interface WorldSaveModSummary {
-  selectionMode: 'vanilla' | 'custom';
-  enabledCount: number;
-  modIds: string[];
 }
 
 export const MANUAL_SAVE_SLOTS: LegacySaveSlotId[] = [
@@ -235,48 +221,6 @@ export interface SavedWorldState {
     z: number;
     label?: string;
   } | null;
-  modSpawnState?: SavedModSpawnState;
-  modEventState?: SavedWorldModEventState;
-}
-
-export interface SavedModSpawnInstanceState {
-  instanceId: string;
-  modId: string;
-  spawnId: string;
-  contentId: string;
-  contentType: string;
-  worldId?: string;
-  quantity?: number;
-  count?: number;
-  x: number;
-  y: number;
-  z: number;
-  rotationX: number;
-  rotationY: number;
-  rotationZ: number;
-  scaleX: number;
-  scaleY: number;
-  scaleZ: number;
-  collected?: boolean;
-  defeated?: boolean;
-  respawnAtElapsed?: number;
-  yaw?: number;
-  hp?: number;
-  maxHealth?: number;
-  isDead?: boolean;
-  dialogueState?: 'idle' | 'talking';
-  questState?: string;
-  health?: number;
-  doorOpen?: boolean;
-}
-
-export interface SavedModSpawnState {
-  collectedKeys: string[];
-  perPlayerCollectedKeys: string[];
-  oneTimeTriggeredKeys: string[];
-  defeatedKeys: string[];
-  respawnTimers: Record<string, number>;
-  instances: SavedModSpawnInstanceState[];
 }
 
 export interface SaveGameMeta {
@@ -298,7 +242,6 @@ export interface SaveGameMeta {
   activeQuestsCount: number;
   worldSeed: number;
   thumbnailDataUrl?: string;
-  modSummary?: WorldSaveModSummary;
 }
 
 export interface SaveGameData {
@@ -318,8 +261,6 @@ export interface SaveGameData {
   audio?: {
     footstepVolume?: number;
   };
-  modMetadata?: WorldModMetadataSnapshot;
-  playerModEventState?: SavedPlayerModEventState;
 }
 
 export interface SaveSlotSummary {

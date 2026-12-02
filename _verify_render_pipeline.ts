@@ -452,7 +452,7 @@ function testSourceArchitectureAndPlatformBridges() {
   assert.ok(electronMainSrc.includes('notifyRendererViewportSync'), 'Electron main.cjs must notify renderer on resize/fullscreen/maximize/focus');
   assert.ok(diagOverlaySrc.includes('showDevRenderModeControls'), 'Diagnostics overlay must gate diagnostic render mode buttons');
 
-  const initSnap = createInitialStartupDiagnostics('vanilla', true);
+  const initSnap = createInitialStartupDiagnostics(true);
   assert.equal(initSnap.renderDiagMode, 'A');
   assert.equal(initSnap.contextsCreated, 0);
   assert.equal(typeof detectRuntimePlatformLabel(), 'string');

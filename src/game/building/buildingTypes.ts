@@ -101,7 +101,6 @@ export interface BuildingBlueprint {
   /** Snap metadata */
   snapType?: SnapAnchorType;
   snapAnchors?: SnapAnchorDef[];
-  modelPath?: string;
 }
 
 export interface PlayerStructureStorageItem {
@@ -136,14 +135,6 @@ export interface PlayerBuiltStructure {
   y: number;
   z: number;
   yaw: number;
-  rotationX?: number;
-  rotationZ?: number;
-  scaleX?: number;
-  scaleY?: number;
-  scaleZ?: number;
-  isModSpawn?: boolean;
-  modSpawnId?: string;
-  modId?: string;
   health: number;
   maxHealth: number;
   ownerId: string;
@@ -162,14 +153,6 @@ export interface SavedPlayerBuilding {
   y: number;
   z: number;
   yaw: number;
-  rotationX?: number;
-  rotationZ?: number;
-  scaleX?: number;
-  scaleY?: number;
-  scaleZ?: number;
-  isModSpawn?: boolean;
-  modSpawnId?: string;
-  modId?: string;
   health: number;
   maxHealth: number;
   ownerId: string;

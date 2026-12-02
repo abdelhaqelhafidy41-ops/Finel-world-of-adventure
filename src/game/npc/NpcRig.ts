@@ -1,12 +1,5 @@
 import * as THREE from 'three';
 import type { NpcBehaviorState, NpcRole } from '../types';
-import { attachExternalModelByPath, updateModModelAnimations } from '../mods/Woa3dModelBuilder';
-
-export interface NpcCustomModelOptions {
-  modelPath?: string;
-  texturePath?: string;
-  modId?: string;
-}
 
 export interface NpcSharedAssets {
   torsoGeo: THREE.CylinderGeometry;
@@ -311,8 +304,6 @@ export class NpcRig {
   private nameplateDispose: (() => void) | null = null;
   private readonly shadowCasters: THREE.Mesh[] = [];
   private readonly farLodMesh: THREE.Mesh;
-  private readonly customDisposables: Array<{ dispose: () => void }> = [];
-  private readonly hasCustomModel: boolean;
   private lastCastShadow = true;
   private isFarLod = false;
   private isDeadState = false;
@@ -322,10 +313,8 @@ export class NpcRig {
     role: NpcRole,
     assets: NpcSharedAssets,
     phaseOffset: number,
-    customModel?: NpcCustomModelOptions,
   ) {
     this.idlePhase = phaseOffset;
-    this.hasCustomModel = Boolean(customModel?.modelPath);
     const { tunic, accent } = assets.roleMaterials[role];
 
     this.root.add(this.bodyPivot);
@@ -449,22 +438,6 @@ export class NpcRig {
       this.root.add(np.sprite);
     }
 
-    if (customModel?.modelPath) {
-      const vanillaParts = [...this.bodyPivot.children];
-      attachExternalModelByPath(
-        this.bodyPivot,
-        customModel.modelPath,
-        this.customDisposables,
-        {
-          categoryHint: 'npcs',
-          texturePath: customModel.texturePath,
-          modId: customModel.modId,
-          targetMaxDimension: 1.75,
-          fallbackNodesToHide: vanillaParts,
-        },
-      );
-    }
-
     this.bodyPivot.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh && (obj as THREE.Mesh).castShadow) {
         this.shadowCasters.push(obj as THREE.Mesh);
@@ -473,12 +446,6 @@ export class NpcRig {
   }
 
   public setLodDetail(isFar: boolean): void {
-    if (this.hasCustomModel) {
-      this.bodyPivot.visible = true;
-      this.farLodMesh.visible = false;
-      this.isFarLod = false;
-      return;
-    }
     if (this.isFarLod === isFar) return;
     this.isFarLod = isFar;
     this.bodyPivot.visible = !isFar;
@@ -513,9 +480,6 @@ export class NpcRig {
     horizontalSpeed: number,
   ): void {
     if (this.isFarLod) return;
-    if (this.hasCustomModel && !this.isDeadState) {
-      updateModModelAnimations(this.bodyPivot, dt);
-    }
     this.idlePhase += dt * 2.0;
 
     if (this.isDeadState) {
@@ -612,10 +576,6 @@ export class NpcRig {
 
   public dispose(): void {
     this.nameplateDispose?.();
-    for (let i = 0; i < this.customDisposables.length; i++) {
-      this.customDisposables[i].dispose();
-    }
-    this.customDisposables.length = 0;
     this.root.removeFromParent();
   }
 }

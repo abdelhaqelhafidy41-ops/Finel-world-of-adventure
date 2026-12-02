@@ -40,7 +40,6 @@ import {
   loadSavedMultiplayerName,
   saveMultiplayerName,
 } from '../../game/multiplayer/MultiplayerService';
-import { getModManager } from '../../game/mods';
 import {
   checkMultiplayerServerHealth,
   formatMultiplayerDiagnosticReport,
@@ -69,11 +68,6 @@ import {
   type RoomPrivacy,
 } from '../../game/multiplayer/multiplayerTypes';
 import { ProfileManager } from '../../game/profile/ProfileManager';
-import {
-  sanitizeProtocolWorldModMetadata,
-  type ProtocolModCompatibilityReport,
-  type ProtocolWorldModMetadata,
-} from '../../../shared/multiplayerProtocol';
 import type { PlayerSearchSummary } from '../../../shared/profileTypes';
 import type {
   SaveGameData,
@@ -82,7 +76,6 @@ import type {
   WorldType,
 } from '../../game/save/saveTypes';
 import { useMenuNavigation } from '../../hooks/useMenuNavigation';
-import { ModCompatibilityPanel } from '../multiplayer/ModCompatibilityPanel';
 import { PlayerInteractionModal } from '../multiplayer/PlayerInteractionModal';
 import { PartyPanel } from '../multiplayer/PartyPanel';
 import { RoomChatPanel } from '../multiplayer/RoomChatPanel';
@@ -246,12 +239,6 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
   const [inspectedPlayer, setInspectedPlayer] =
     useState<MultiplayerPlayer | null>(null);
   const [, setSocialRevision] = useState(0);
-  const [modCompatError, setModCompatError] = useState<{
-    report: ProtocolModCompatibilityReport;
-    hostModMetadata?: ProtocolWorldModMetadata;
-    retryAction?: () => Promise<void>;
-  } | null>(null);
-  const [, setModSnapRev] = useState(0);
 
   const mpConfig = useMemo(() => getMultiplayerConfig(), []);
   const isBackendConfigured = service.isConfigured();
@@ -266,11 +253,6 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
     const res = await checkMultiplayerServerHealth(effectiveUrl, 5000);
     setServerHealthStatus(res.ok ? 'connected' : 'unavailable');
   }, [mpConfig.baseUrl, service]);
-
-  useEffect(() => {
-    void getModManager().initialize();
-    return getModManager().subscribe(() => setModSnapRev((r) => r + 1));
-  }, []);
 
   useEffect(() => {
     void ProfileManager.ensureServerSyncedProfile();
@@ -292,7 +274,6 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
   const clearNotices = useCallback(() => {
     setStatusNotice(null);
     setErrorNotice(null);
-    setModCompatError(null);
   }, []);
 
   const formatServiceError = useCallback(
@@ -341,11 +322,6 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
             return t.mpErrorRoomFull;
           case 'GAME_ALREADY_STARTED':
             return t.mpErrorGameAlreadyStarted;
-          case 'MOD_INCOMPATIBLE':
-            return err.modCompatibility?.summary || err.message || t.mpModCompatMismatchTitle;
-          case 'INVALID_MOD_METADATA':
-          case 'MOD_METADATA_TOO_LARGE':
-            return err.message || t.mpModCompatMismatchTitle;
           default:
             return err.message || t.mpErrorUnableToConnect;
         }
@@ -486,25 +462,12 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
         setActiveRoom(joined);
         setSubView('lobby');
       } catch (err) {
-        if (err instanceof MultiplayerJoinError && err.code === 'MOD_INCOMPATIBLE') {
-          const fallbackReport: ProtocolModCompatibilityReport = err.modCompatibility ?? {
-            compatible: false,
-            summary: err.message,
-            hostModCount: (err.hostModMetadata?.mods ?? []).length,
-            issues: [],
-          };
-          setModCompatError({
-            report: fallbackReport,
-            hostModMetadata: err.hostModMetadata,
-            retryAction: () => performJoinWithTarget(rawTarget, password),
-          });
-        }
         setErrorNotice(formatJoinError(err));
       } finally {
         setJoiningRoom(false);
       }
     },
-    [clearNotices, formatJoinError, playerName, service, t.mpModCompatMismatchTitle, t.mpOfflineCannotConnectNotice, t.mpPlayerNamePlaceholder, t.mpRoomCodeRequired],
+    [clearNotices, formatJoinError, playerName, service, t.mpOfflineCannotConnectNotice, t.mpPlayerNamePlaceholder, t.mpRoomCodeRequired],
   );
 
   // Consume deep-linked `/join/ROOM_ID` or `worldofadventure://join/ROOM_ID` target
@@ -597,19 +560,6 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
       setActiveRoom(joined);
       setSubView('lobby');
     } catch (err) {
-      if (err instanceof MultiplayerJoinError && err.code === 'MOD_INCOMPATIBLE') {
-        const fallbackReport: ProtocolModCompatibilityReport = err.modCompatibility ?? {
-          compatible: false,
-          summary: err.message,
-          hostModCount: (err.hostModMetadata?.mods ?? []).length,
-          issues: [],
-        };
-        setModCompatError({
-          report: fallbackReport,
-          hostModMetadata: err.hostModMetadata,
-          retryAction: handleQuickJoin,
-        });
-      }
       setErrorNotice(formatJoinError(err));
     }
   }, [clearNotices, formatJoinError, playerName, service, t]);
@@ -690,10 +640,6 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
     }
     setCreatingRoom(true);
     try {
-      await getModManager().initialize();
-      const modMetadata =
-        sanitizeProtocolWorldModMetadata(getModManager().getActiveWorldModMetadata()) ??
-        undefined;
       const created = await service.createRoom({
         roomName: cleanedRoom.slice(0, 36),
         playerName: cleanedPlayer.slice(0, 24),
@@ -707,7 +653,6 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
         requireAllReady,
         friendlyFire,
         password: roomPassword.trim() || undefined,
-        modMetadata,
       });
       setActiveRoom(created);
       setSubView('lobby');
@@ -947,19 +892,6 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
       setActiveRoom(joined);
       setSubView('lobby');
     } catch (err) {
-      if (err instanceof MultiplayerJoinError && err.code === 'MOD_INCOMPATIBLE') {
-        const fallbackReport: ProtocolModCompatibilityReport = err.modCompatibility ?? {
-          compatible: false,
-          summary: err.message,
-          hostModCount: (err.hostModMetadata?.mods ?? []).length,
-          issues: [],
-        };
-        setModCompatError({
-          report: fallbackReport,
-          hostModMetadata: err.hostModMetadata,
-          retryAction: () => handleAcceptInvite(inviteId),
-        });
-      }
       setErrorNotice(formatJoinError(err));
     }
   };
@@ -1206,16 +1138,6 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
 
         {/* Main Scrollable Content */}
         <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4">
-          {modCompatError && subView !== 'offlineLan' && (
-            <ModCompatibilityPanel
-              lang={lang}
-              report={modCompatError.report}
-              hostModMetadata={modCompatError.hostModMetadata}
-              onAfterRefresh={() => setErrorNotice(null)}
-              onRetryAction={modCompatError.retryAction}
-              onDismiss={() => setModCompatError(null)}
-            />
-          )}
           {/* 0. MULTIPLAYER MODE SELECTOR (ONLINE vs OFFLINE LAN) */}
           {subView === 'modeSelect' && (
             <div className="space-y-4" data-testid="mp-mode-select-view">
@@ -1941,45 +1863,20 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                   </div>
                 ) : (
                   <div className="divide-y divide-white/10 rounded-xl border border-white/10 bg-[#0c1611]">
-                    {filteredRooms.map((room) => {
-                      const roomMods = sanitizeProtocolWorldModMetadata(room.modMetadata) ?? undefined;
-                      const reqHostMods = (roomMods?.mods ?? []).filter(
-                        (m) => (m.multiplayerCompatibility ?? 'required') !== 'client_only',
-                      );
-                      const roomCompat = getModManager().evaluateMultiplayerCompatibility(
-                        'online',
-                        roomMods,
-                      );
-                      return (
-                        <div
-                          key={room.roomId}
-                          className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              {room.hasPassword && (
-                                <Lock className="w-3.5 h-3.5 text-[#e5a93c] shrink-0" />
-                              )}
-                              <span className="font-display font-bold text-sm sm:text-base text-[#f7faf5] truncate">
-                                {room.roomName}
-                              </span>
-                              <span className="px-1.5 py-0.5 rounded bg-[#14221b] border border-[#345443] text-[10px] font-semibold text-[#dce5d8]">
-                                {reqHostMods.length === 0
-                                  ? t.mpModsVanillaBadge
-                                  : t.mpModsRequiredCountBadge(reqHostMods.length)}
-                              </span>
-                              <span
-                                className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${
-                                  roomCompat.compatible
-                                    ? 'bg-[#173222] border-[#7fe094]/45 text-[#9ef0b0]'
-                                    : 'bg-[#2a1618] border-[#e05a47]/50 text-[#f4b1a7]'
-                                }`}
-                              >
-                                {roomCompat.compatible
-                                  ? t.mpModCompatOkBadge
-                                  : t.mpModCompatMismatchTitle}
-                              </span>
-                            </div>
+                    {filteredRooms.map((room) => (
+                      <div
+                        key={room.roomId}
+                        className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {room.hasPassword && (
+                              <Lock className="w-3.5 h-3.5 text-[#e5a93c] shrink-0" />
+                            )}
+                            <span className="font-display font-bold text-sm sm:text-base text-[#f7faf5] truncate">
+                              {room.roomName}
+                            </span>
+                          </div>
                             <div className="text-xs text-[#9db1a1] mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                               <span>{room.hostName}</span>
                               <span aria-hidden="true">·</span>
@@ -2005,9 +1902,8 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                           >
                             {t.mpJoinRoom}
                           </button>
-                        </div>
-                      );
-                    })}
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
@@ -2507,49 +2403,24 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                 </div>
               ) : (
                 <div className="divide-y divide-white/10 rounded-xl border border-white/10 bg-[#0c1611]">
-                  {invites.map((inv) => {
-                    const invMods = sanitizeProtocolWorldModMetadata(inv.modMetadata) ?? undefined;
-                    const reqInvMods = (invMods?.mods ?? []).filter(
-                      (m) => (m.multiplayerCompatibility ?? 'required') !== 'client_only',
-                    );
-                    const invCompat = getModManager().evaluateMultiplayerCompatibility(
-                      'online',
-                      invMods,
-                    );
-                    return (
-                      <div
-                        key={inv.inviteId}
-                        className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0 flex items-center gap-3">
-                          <AvatarBadge
-                            avatar={inv.fromAvatar}
-                            seed={inv.fromPublicProfileId ?? inv.fromPlayerName}
-                            displayName={inv.fromPlayerName}
-                            size="sm"
-                          />
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-display font-bold text-sm text-[#f7faf5] truncate">
-                                {inv.roomName}
-                              </span>
-                              <span className="px-1.5 py-0.5 rounded bg-[#14221b] border border-[#345443] text-[10px] font-semibold text-[#dce5d8]">
-                                {reqInvMods.length === 0
-                                  ? t.mpModsVanillaBadge
-                                  : t.mpModsRequiredCountBadge(reqInvMods.length)}
-                              </span>
-                              <span
-                                className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${
-                                  invCompat.compatible
-                                    ? 'bg-[#173222] border-[#7fe094]/45 text-[#9ef0b0]'
-                                    : 'bg-[#2a1618] border-[#e05a47]/50 text-[#f4b1a7]'
-                                }`}
-                              >
-                                {invCompat.compatible
-                                  ? t.mpModCompatOkBadge
-                                  : t.mpModCompatMismatchTitle}
-                              </span>
-                            </div>
+                  {invites.map((inv) => (
+                    <div
+                      key={inv.inviteId}
+                      className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex items-center gap-3">
+                        <AvatarBadge
+                          avatar={inv.fromAvatar}
+                          seed={inv.fromPublicProfileId ?? inv.fromPlayerName}
+                          displayName={inv.fromPlayerName}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-display font-bold text-sm text-[#f7faf5] truncate">
+                              {inv.roomName}
+                            </span>
+                          </div>
                             <div className="text-xs text-[#9db1a1] mt-0.5 flex flex-wrap items-center gap-x-2">
                               <span>
                                 {inv.fromPlayerName}
@@ -2580,9 +2451,8 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                             {t.mpDeclineBtn}
                           </button>
                         </div>
-                      </div>
-                    );
-                  })}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -2635,19 +2505,6 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                             ? ` (${localLatencyMs} ${t.mpPingUnit})`
                             : ''}
                         </span>
-                      </span>
-                      <span
-                        data-testid="mp-lobby-mods-badge"
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border bg-[#14221b] border-[#345443] text-[11px] font-semibold text-[#dce5d8]"
-                      >
-                        {(() => {
-                          const reqMods = (activeRoom.modMetadata?.mods ?? []).filter(
-                            (m) => (m.multiplayerCompatibility ?? 'required') !== 'client_only',
-                          );
-                          return reqMods.length === 0
-                            ? t.mpModsVanillaBadge
-                            : t.mpModsRequiredCountBadge(reqMods.length);
-                        })()}
                       </span>
                     </div>
                     <div className="text-xs sm:text-sm text-[#c7d6c8] flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -3013,116 +2870,6 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                   )}
                 </div>
               </div>
-
-              {/* Online Mod Compatibility Status (Required Mods / Compatible / Incompatible Players) */}
-              {(() => {
-                const compatStatus = activeRoom.modCompatibilityStatus;
-                const requiredMods =
-                  compatStatus?.requiredMods ??
-                  (activeRoom.modMetadata?.mods ?? []).filter(
-                    (m) => (m.multiplayerCompatibility ?? 'required') !== 'client_only',
-                  );
-                const compatiblePlayers =
-                  compatStatus?.compatiblePlayers ??
-                  activeRoom.players.map((p) => ({
-                    playerId: p.id,
-                    displayName: p.displayName,
-                    isHost: p.isHost,
-                  }));
-                const incompatiblePlayers = compatStatus?.incompatiblePlayers ?? [];
-                if (requiredMods.length === 0 && incompatiblePlayers.length === 0) {
-                  return null;
-                }
-                return (
-                  <div
-                    data-testid="mp-lobby-mod-compat-status"
-                    className="p-3.5 rounded-xl bg-[#0c1611] border border-[#2b4436] space-y-2.5"
-                  >
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <span className="text-xs font-display font-bold uppercase tracking-wider text-[#c9d7cb]">
-                        {t.mpLanModStatusTitle}
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-[#14221b] border border-[#345443] text-[10px] font-bold text-[#dce5d8]">
-                        {requiredMods.length === 0
-                          ? t.mpModsVanillaBadge
-                          : t.mpModsRequiredCountBadge(requiredMods.length)}
-                      </span>
-                    </div>
-
-                    {requiredMods.length > 0 && (
-                      <div className="space-y-1">
-                        <div className="text-[11px] font-semibold text-[#9db1a1]">
-                          {t.mpLanRequiredModsTitle}
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {requiredMods.map((mod) => (
-                            <span
-                              key={mod.modId}
-                              dir="ltr"
-                              className="px-2 py-0.5 rounded bg-[#112018] border border-[#2f493b] text-[11px] font-mono-num text-[#dce5d8]"
-                            >
-                              {mod.name} ({mod.modId} v{mod.version}
-                              {mod.compatibilityVersion ? ` · ${mod.compatibilityVersion}` : ''})
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div className="p-2.5 rounded-lg bg-[#08100c] border border-[#243d30] space-y-1">
-                        <div className="text-[11px] font-semibold text-[#9ef0b0]">
-                          {t.mpLanCompatiblePlayersTitle} ({compatiblePlayers.length})
-                        </div>
-                        <div className="space-y-0.5">
-                          {compatiblePlayers.map((cp) => (
-                            <div
-                              key={cp.playerId}
-                              className="text-xs text-[#dce5d8] flex items-center justify-between gap-2"
-                            >
-                              <span className="truncate">{cp.displayName}</span>
-                              {cp.isHost && (
-                                <span className="px-1.5 py-0.5 rounded bg-[#2a2313] border border-[#e5a93c]/45 text-[10px] font-bold text-[#f7d488] shrink-0">
-                                  {t.mpHostLabel}
-                                </span>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-
-                      {(isLocalHost || incompatiblePlayers.length > 0) && (
-                        <div className="p-2.5 rounded-lg bg-[#160e10]/85 border border-[#e05a47]/35 space-y-1">
-                          <div className="text-[11px] font-semibold text-[#f4b1a7]">
-                            {t.mpLanIncompatiblePlayersTitle} ({incompatiblePlayers.length})
-                          </div>
-                          {incompatiblePlayers.length === 0 ? (
-                            <div className="text-[11px] text-[#cba39e]">
-                              {t.mpLanNoIncompatiblePlayers}
-                            </div>
-                          ) : (
-                            <div className="space-y-1.5 max-h-28 overflow-y-auto">
-                              {incompatiblePlayers.map((attempt, idx) => (
-                                <div
-                                  key={`${attempt.playerName}:${attempt.attemptedAt}:${idx}`}
-                                  className="p-1.5 rounded bg-[#1f1215] border border-[#e05a47]/25 text-[11px]"
-                                >
-                                  <div className="font-semibold text-white truncate">
-                                    {attempt.playerName}
-                                  </div>
-                                  <div className="text-[10px] text-[#e8bfba] whitespace-pre-line leading-snug mt-0.5">
-                                    {attempt.reason}
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })()}
 
               {/* Room Chat Panel */}
               <RoomChatPanel

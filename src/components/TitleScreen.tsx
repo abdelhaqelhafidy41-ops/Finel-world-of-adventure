@@ -45,7 +45,6 @@ export type TitleSubScreen =
   | 'loadWorld'
   | 'multiplayer'
   | 'settings'
-  | 'mods'
   | 'exit';
 
 interface TitleScreenProps {
@@ -195,7 +194,6 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         onSettings={() => onChangeSubScreen('settings')}
         onExitGame={() => onChangeSubScreen('exit')}
         onOpenProfile={onOpenProfile}
-        onOpenMods={() => onChangeSubScreen('mods')}
       />
 
       {subScreen === 'newWorld' && (
@@ -235,10 +233,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         />
       )}
 
-      {(subScreen === 'settings' || subScreen === 'mods') && (
+      {subScreen === 'settings' && (
         <SettingsScreen
           lang={lang}
-          initialTab={subScreen === 'mods' ? 'mods' : 'graphics'}
+          initialTab="graphics"
           graphicsSettings={graphicsSettings}
           extendedSettings={extendedSettings}
           gameSettings={gameSettings}

@@ -15,12 +15,10 @@ import {
   parseRelayedPlayerStatePayload,
   pickAvatarColor,
   sanitizeChatText,
-  sanitizeProtocolWorldModMetadata,
   validateEntitySyncBatchPayload,
   validateGameEventPayload,
   validatePlayerReportPayload,
   validatePlayerStatePayload,
-  verifyMultiplayerModCompatibility,
   type AuthoritativePlayerVitals,
   type AuthoritativeProgressionState,
   type AuthoritativeRoomSnapshot,
@@ -48,8 +46,6 @@ import {
   type PlayerNetworkState,
   type PlayerReportReason,
   type PositionCorrectionPayload,
-  type ProtocolModCompatibilityReport,
-  type ProtocolWorldModMetadata,
   type ReportAckPayload,
   type RoomChatMessage,
   type RoomClosedPayload,
@@ -57,7 +53,6 @@ import {
   type WorldSettingsPermission,
   type WorldSettingsUpdatePayload,
 } from '../../../shared/multiplayerProtocol';
-import { getModManager } from '../mods';
 import {
   MultiplayerJoinError,
   MultiplayerServiceUnavailableError,
@@ -157,12 +152,6 @@ function mapJoinErrorCode(rawError?: string): MultiplayerJoinErrorCode {
       return 'PASSWORD_REQUIRED';
     case 'INVALID_PASSWORD':
       return 'INVALID_PASSWORD';
-    case 'MOD_INCOMPATIBLE':
-      return 'MOD_INCOMPATIBLE';
-    case 'INVALID_MOD_METADATA':
-      return 'INVALID_MOD_METADATA';
-    case 'MOD_METADATA_TOO_LARGE':
-      return 'MOD_METADATA_TOO_LARGE';
     default:
       return 'UNKNOWN';
   }
@@ -268,8 +257,6 @@ interface RoomSessionResponse {
   sessionToken?: string;
   resumeToken?: string;
   wsPath?: string;
-  modCompatibility?: ProtocolModCompatibilityReport;
-  hostModMetadata?: ProtocolWorldModMetadata;
 }
 
 function defaultWorldSettings(
@@ -321,10 +308,6 @@ function toRoomState(
     ...(snap.worldTime ? { worldTime: snap.worldTime } : {}),
     ...(snap.worldWeather ? { worldWeather: snap.worldWeather } : {}),
     ...(snap.serverTimestamp !== undefined ? { serverTimestamp: snap.serverTimestamp } : {}),
-    ...(snap.gameState.modMetadata ? { modMetadata: snap.gameState.modMetadata } : {}),
-    ...(snap.gameState.modCompatibilityStatus
-      ? { modCompatibilityStatus: snap.gameState.modCompatibilityStatus }
-      : {}),
     players: snap.players.map((p) => ({
       id: p.playerId,
       ...(p.publicProfileId ? { publicProfileId: p.publicProfileId } : {}),
@@ -885,41 +868,6 @@ export class MultiplayerService implements IMultiplayerService {
     return toRoomState(data.room, this.localPlayerId);
   }
 
-  private async resolveSanitizedClientModMetadata(
-    overrideMeta?: ProtocolWorldModMetadata,
-  ): Promise<ProtocolWorldModMetadata | undefined> {
-    if (overrideMeta) {
-      return sanitizeProtocolWorldModMetadata(overrideMeta) ?? undefined;
-    }
-    const mm = getModManager();
-    await mm.initialize();
-    return (
-      sanitizeProtocolWorldModMetadata(mm.getActiveWorldModMetadata()) ?? undefined
-    );
-  }
-
-  private enrichLocalCompatibilityReport(
-    report: ProtocolModCompatibilityReport,
-  ): ProtocolModCompatibilityReport {
-    const localMods = getModManager().getSnapshot().mods;
-    const discoveredIds = new Set(localMods.map((m) => m.manifest.modId));
-    return {
-      ...report,
-      issues: report.issues.map((issue) =>
-        issue.code === 'missing_mod' && discoveredIds.has(issue.modId)
-          ? {
-              ...issue,
-              code: 'disabled_mod' as const,
-              actualVersion:
-                localMods.find((m) => m.manifest.modId === issue.modId)?.manifest.version ??
-                issue.actualVersion,
-              message: `Host requires mod "${issue.modName ?? issue.modId}" (${issue.modId} v${issue.expectedVersion ?? '?'}), which is installed locally but disabled.`,
-            }
-          : issue,
-      ),
-    };
-  }
-
   public async joinRoom(options: JoinRoomOptions): Promise<MultiplayerRoomState> {
     if (!this.workerBaseUrl) {
       throw new MultiplayerServiceUnavailableError(
@@ -927,21 +875,8 @@ export class MultiplayerService implements IMultiplayerService {
       );
     }
 
-    // 1. Explicitly verify room existence, capacity, and host mod requirements before joining
+    // 1. Explicitly verify room existence and capacity before joining
     const verified = await this.verifyRoom(options.roomCodeOrId);
-    const clientModMetadata = await this.resolveSanitizedClientModMetadata(
-      options.clientModMetadata,
-    );
-    const preCheck = this.enrichLocalCompatibilityReport(
-      verifyMultiplayerModCompatibility(verified.modMetadata, clientModMetadata),
-    );
-    if (!preCheck.compatible) {
-      throw new MultiplayerJoinError('MOD_INCOMPATIBLE', preCheck.summary, {
-        modCompatibility: preCheck,
-        hostModMetadata: verified.modMetadata,
-      });
-    }
-
     const resumeToken = options.resumeToken ?? loadRoomResumeToken(verified.roomId);
 
     // 2. Join the room & obtain authenticated WebSocket ticket
@@ -953,7 +888,6 @@ export class MultiplayerService implements IMultiplayerService {
       },
       body: JSON.stringify({
         ...options,
-        ...(clientModMetadata ? { clientModMetadata } : {}),
         ...(resumeToken ? { resumeToken } : {}),
       }),
     });
@@ -967,12 +901,6 @@ export class MultiplayerService implements IMultiplayerService {
       throw new MultiplayerJoinError(
         errCode,
         data?.message || data?.error || 'ROOM NOT FOUND',
-        {
-          modCompatibility: data?.modCompatibility
-            ? this.enrichLocalCompatibilityReport(data.modCompatibility)
-            : undefined,
-          hostModMetadata: data?.hostModMetadata ?? verified.modMetadata,
-        },
       );
     }
 
@@ -1008,7 +936,6 @@ export class MultiplayerService implements IMultiplayerService {
       );
     }
 
-    const clientModMetadata = await this.resolveSanitizedClientModMetadata();
     const res = await fetch(
       `${this.workerBaseUrl}/api/multiplayer/rooms/quick-join`,
       {
@@ -1019,30 +946,12 @@ export class MultiplayerService implements IMultiplayerService {
         },
         body: JSON.stringify({
           playerName,
-          ...(clientModMetadata ? { clientModMetadata } : {}),
         }),
       },
     );
     const data = (await res.json().catch(() => null)) as RoomSessionResponse | null;
 
     if (!res.ok || !data?.ok || !data.room || !data.playerId || !data.sessionToken) {
-      const mappedErr = mapJoinErrorCode(data?.error);
-      if (
-        mappedErr === 'MOD_INCOMPATIBLE' ||
-        mappedErr === 'INVALID_MOD_METADATA' ||
-        mappedErr === 'MOD_METADATA_TOO_LARGE'
-      ) {
-        throw new MultiplayerJoinError(
-          mappedErr,
-          data?.message || 'No mod-compatible public rooms are available.',
-          {
-            modCompatibility: data?.modCompatibility
-              ? this.enrichLocalCompatibilityReport(data.modCompatibility)
-              : undefined,
-            hostModMetadata: data?.hostModMetadata,
-          },
-        );
-      }
       throw new Error(data?.message || data?.error || 'No open rooms available.');
     }
 
@@ -1757,7 +1666,6 @@ export class MultiplayerService implements IMultiplayerService {
     }
 
     const cleanedName = (playerName ?? loadSavedMultiplayerName('Adventurer')).trim() || 'Adventurer';
-    const clientModMetadata = await this.resolveSanitizedClientModMetadata();
     const res = await fetch(`${this.workerBaseUrl}/api/multiplayer/invites/accept`, {
       method: 'POST',
       headers: {
@@ -1767,7 +1675,6 @@ export class MultiplayerService implements IMultiplayerService {
       body: JSON.stringify({
         inviteId,
         playerName: cleanedName,
-        ...(clientModMetadata ? { clientModMetadata } : {}),
       }),
     });
     const data = (await res.json().catch(() => null)) as RoomSessionResponse | null;
@@ -1776,12 +1683,6 @@ export class MultiplayerService implements IMultiplayerService {
       throw new MultiplayerJoinError(
         mapJoinErrorCode(data?.error),
         data?.message || data?.error || 'ROOM NOT FOUND',
-        {
-          modCompatibility: data?.modCompatibility
-            ? this.enrichLocalCompatibilityReport(data.modCompatibility)
-            : undefined,
-          hostModMetadata: data?.hostModMetadata,
-        },
       );
     }
 
@@ -2199,7 +2100,6 @@ export class MultiplayerService implements IMultiplayerService {
               ...(snap.serverTimestamp !== undefined
                 ? { serverTimestamp: snap.serverTimestamp }
                 : {}),
-              ...(snap.modMetadata ? { modMetadata: snap.modMetadata } : {}),
             };
           }
           if (snap.partyState) {
@@ -2244,7 +2144,6 @@ export class MultiplayerService implements IMultiplayerService {
               worldTime?: AuthoritativeWorldTimeState;
               worldWeather?: AuthoritativeWorldWeatherState;
               requireAllReady?: boolean;
-              modMetadata?: ProtocolWorldModMetadata;
             }
           | undefined;
         const room = this.currentRoom;
@@ -2272,7 +2171,6 @@ export class MultiplayerService implements IMultiplayerService {
           typeof payload?.requireAllReady === 'boolean'
             ? payload.requireAllReady
             : (room?.requireAllReady ?? true);
-        const resolvedModMetadata = payload?.modMetadata ?? room?.modMetadata;
 
         if (this.currentRoom) {
           this.currentRoom = {
@@ -2286,7 +2184,6 @@ export class MultiplayerService implements IMultiplayerService {
             worldSettings,
             ...(worldTime ? { worldTime } : {}),
             ...(worldWeather ? { worldWeather } : {}),
-            ...(resolvedModMetadata ? { modMetadata: resolvedModMetadata } : {}),
             requireAllReady,
           };
           this.emit({ type: 'room-updated', room: this.currentRoom });
@@ -2309,7 +2206,6 @@ export class MultiplayerService implements IMultiplayerService {
           isHost: Boolean(room && this.localPlayerId && room.hostId === this.localPlayerId),
           localPlayerId: this.localPlayerId ?? '',
           players: this.currentRoom?.players ?? room?.players ?? [],
-          ...(resolvedModMetadata ? { modMetadata: resolvedModMetadata } : {}),
         };
         this.authoritativeStartInfo = startInfo;
         this.emit({

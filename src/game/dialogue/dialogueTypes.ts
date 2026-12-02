@@ -82,7 +82,6 @@ export interface DialogueTree {
 
 export interface DialogueNpcProfile {
   npcId: string;
-  modId?: string;
   name: string;
   role: NpcRole;
   title: string;

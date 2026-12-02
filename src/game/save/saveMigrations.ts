@@ -9,8 +9,6 @@ import {
   type SavedCameraState,
   type SavedCraftingState,
   type SavedDoorState,
-  type SavedModSpawnInstanceState,
-  type SavedModSpawnState,
   type SavedNpcState,
   type SavedPlacedStation,
   type WorldType,
@@ -30,17 +28,6 @@ import {
   getBaseMaxStaminaForMode,
   isInfiniteStaminaMode,
 } from '../player/staminaConfig';
-import type {
-  ModMultiplayerCompatibility,
-  WorldModMetadataEntry,
-  WorldModMetadataSnapshot,
-} from '../mods/modTypes';
-import type { SavedWorldModEventState } from '../mods/ModEventConfig';
-import type {
-  PendingModRewardRecord,
-  PlayerModAchievementRecord,
-  SavedPlayerModEventState,
-} from '../mods/ModPlayerEventStore';
 
 const VALID_BIOMES = new Set<BiomeType>([
   'Plains',
@@ -93,236 +80,6 @@ function inferDefaultWorldName(slotId: string): string {
   if (slotId === 'slot-2') return 'Explorer Chronicle II';
   if (slotId === 'slot-3') return 'Explorer Chronicle III';
   return 'Oakhollow World';
-}
-
-function sanitizeWorldModMetadata(raw: unknown): WorldModMetadataSnapshot | undefined {
-  if (!isRecord(raw)) return undefined;
-  const modsRaw = Array.isArray(raw.mods) ? raw.mods : [];
-  const mods: WorldModMetadataEntry[] = [];
-  for (const item of modsRaw) {
-    if (!isRecord(item)) continue;
-    const modId = asString(item.modId).trim();
-    const version = asString(item.version).trim();
-    if (!modId || !version) continue;
-    const compatRaw = asString(item.multiplayerCompatibility).trim();
-    const multiplayerCompatibility: ModMultiplayerCompatibility | undefined =
-      compatRaw === 'required' || compatRaw === 'optional' || compatRaw === 'client_only'
-        ? compatRaw
-        : undefined;
-    mods.push({
-      modId,
-      name: asString(item.name, modId),
-      version,
-      ...(typeof item.loadOrder === 'number' && Number.isFinite(item.loadOrder)
-        ? { loadOrder: Math.trunc(item.loadOrder) }
-        : {}),
-      ...(typeof item.enabled === 'boolean' ? { enabled: item.enabled } : {}),
-      ...(typeof item.supportedGameVersion === 'string' && item.supportedGameVersion.trim()
-        ? { supportedGameVersion: item.supportedGameVersion.trim() }
-        : {}),
-      ...(typeof item.compatible === 'boolean' ? { compatible: item.compatible } : {}),
-      ...(typeof item.modApiVersion === 'number' && Number.isFinite(item.modApiVersion)
-        ? { modApiVersion: Math.trunc(item.modApiVersion) }
-        : {}),
-      ...(typeof item.schemaVersion === 'number' && Number.isFinite(item.schemaVersion)
-        ? { schemaVersion: Math.trunc(item.schemaVersion) }
-        : {}),
-      ...(multiplayerCompatibility ? { multiplayerCompatibility } : {}),
-    });
-  }
-
-  const selectionMode =
-    raw.selectionMode === 'vanilla' || raw.selectionMode === 'custom'
-      ? raw.selectionMode
-      : undefined;
-
-  return {
-    modApiVersion: Math.max(1, Math.trunc(asFiniteNumber(raw.modApiVersion, 1))),
-    schemaVersion: Math.max(1, Math.trunc(asFiniteNumber(raw.schemaVersion, 1))),
-    savedAtGameVersion: asString(raw.savedAtGameVersion, '1.0.0'),
-    ...(selectionMode ? { selectionMode } : {}),
-    mods,
-  };
-}
-
-function sanitizeNumberMap(raw: unknown): Record<string, number> {
-  const out: Record<string, number> = {};
-  if (!isRecord(raw)) return out;
-  for (const [k, v] of Object.entries(raw)) {
-    if (k && typeof v === 'number' && Number.isFinite(v) && v >= 0) {
-      out[k] = v;
-    }
-  }
-  return out;
-}
-
-function sanitizeBooleanMap(raw: unknown): Record<string, boolean> {
-  const out: Record<string, boolean> = {};
-  if (!isRecord(raw)) return out;
-  for (const [k, v] of Object.entries(raw)) {
-    if (k && typeof v === 'boolean') {
-      out[k] = v;
-    }
-  }
-  return out;
-}
-
-function sanitizePendingModRewards(raw: unknown): PendingModRewardRecord[] {
-  if (!Array.isArray(raw)) return [];
-  const out: PendingModRewardRecord[] = [];
-  for (const entry of raw.slice(0, 128)) {
-    if (!isRecord(entry) || typeof entry.id !== 'string' || !entry.id.trim()) continue;
-    if (!Array.isArray(entry.items)) continue;
-    const items: Array<{ itemId: string; count: number; equip?: boolean }> = [];
-    for (const item of entry.items) {
-      if (
-        isRecord(item) &&
-        typeof item.itemId === 'string' &&
-        item.itemId.trim().length > 0 &&
-        typeof item.count === 'number' &&
-        Number.isFinite(item.count) &&
-        item.count > 0
-      ) {
-        items.push({
-          itemId: item.itemId,
-          count: Math.max(1, Math.floor(item.count)),
-          ...(typeof item.equip === 'boolean' ? { equip: item.equip } : {}),
-        });
-      }
-    }
-    if (items.length === 0) continue;
-    out.push({
-      id: entry.id,
-      modId: asString(entry.modId),
-      eventId: asString(entry.eventId),
-      fullEventId: asString(entry.fullEventId),
-      playerScopeId: asString(entry.playerScopeId),
-      worldId: asString(entry.worldId),
-      items,
-      createdAt: asFiniteNumber(entry.createdAt, 0),
-      attempts: Math.max(0, Math.floor(asFiniteNumber(entry.attempts, 0))),
-    });
-  }
-  return out;
-}
-
-function sanitizeSavedModSpawnState(raw: unknown): SavedModSpawnState | undefined {
-  if (!isRecord(raw)) return undefined;
-  const instances: SavedModSpawnInstanceState[] = [];
-  if (Array.isArray(raw.instances)) {
-    for (const inst of raw.instances) {
-      if (!isRecord(inst)) continue;
-      const instanceId = asString(inst.instanceId).trim();
-      const modId = asString(inst.modId).trim();
-      const spawnId = asString(inst.spawnId).trim();
-      const contentId = asString(inst.contentId).trim();
-      if (!instanceId || !modId || !spawnId || !contentId) continue;
-      if (
-        typeof inst.x !== 'number' ||
-        !Number.isFinite(inst.x) ||
-        typeof inst.y !== 'number' ||
-        !Number.isFinite(inst.y) ||
-        typeof inst.z !== 'number' ||
-        !Number.isFinite(inst.z)
-      ) {
-        continue;
-      }
-      instances.push({
-        instanceId,
-        modId,
-        spawnId,
-        contentId,
-        contentType: asString(inst.contentType, 'object'),
-        ...(typeof inst.worldId === 'string' ? { worldId: inst.worldId } : {}),
-        ...(typeof inst.quantity === 'number' && Number.isFinite(inst.quantity)
-          ? { quantity: inst.quantity }
-          : {}),
-        ...(typeof inst.count === 'number' && Number.isFinite(inst.count)
-          ? { count: inst.count }
-          : {}),
-        x: inst.x,
-        y: inst.y,
-        z: inst.z,
-        rotationX: asFiniteNumber(inst.rotationX, 0),
-        rotationY: asFiniteNumber(inst.rotationY, 0),
-        rotationZ: asFiniteNumber(inst.rotationZ, 0),
-        scaleX: asFiniteNumber(inst.scaleX, 1) || 1,
-        scaleY: asFiniteNumber(inst.scaleY, 1) || 1,
-        scaleZ: asFiniteNumber(inst.scaleZ, 1) || 1,
-        ...(typeof inst.collected === 'boolean' ? { collected: inst.collected } : {}),
-        ...(typeof inst.defeated === 'boolean' ? { defeated: inst.defeated } : {}),
-        ...(typeof inst.respawnAtElapsed === 'number' && Number.isFinite(inst.respawnAtElapsed)
-          ? { respawnAtElapsed: inst.respawnAtElapsed }
-          : {}),
-        ...(typeof inst.yaw === 'number' && Number.isFinite(inst.yaw) ? { yaw: inst.yaw } : {}),
-        ...(typeof inst.hp === 'number' && Number.isFinite(inst.hp) ? { hp: inst.hp } : {}),
-        ...(typeof inst.maxHealth === 'number' && Number.isFinite(inst.maxHealth)
-          ? { maxHealth: inst.maxHealth }
-          : {}),
-        ...(typeof inst.isDead === 'boolean' ? { isDead: inst.isDead } : {}),
-        ...(inst.dialogueState === 'idle' || inst.dialogueState === 'talking'
-          ? { dialogueState: inst.dialogueState }
-          : {}),
-        ...(typeof inst.questState === 'string' ? { questState: inst.questState } : {}),
-        ...(typeof inst.health === 'number' && Number.isFinite(inst.health)
-          ? { health: inst.health }
-          : {}),
-        ...(typeof inst.doorOpen === 'boolean' ? { doorOpen: inst.doorOpen } : {}),
-      });
-    }
-  }
-  return {
-    collectedKeys: asStringArray(raw.collectedKeys),
-    perPlayerCollectedKeys: asStringArray(raw.perPlayerCollectedKeys),
-    oneTimeTriggeredKeys: asStringArray(raw.oneTimeTriggeredKeys),
-    defeatedKeys: asStringArray(raw.defeatedKeys),
-    respawnTimers: sanitizeNumberMap(raw.respawnTimers),
-    instances,
-  };
-}
-
-function sanitizeSavedWorldModEventState(raw: unknown): SavedWorldModEventState | undefined {
-  if (!isRecord(raw)) return undefined;
-  return {
-    version: Math.max(1, Math.trunc(asFiniteNumber(raw.version, 1))),
-    worldFlags: sanitizeBooleanMap(raw.worldFlags),
-    executedWorldEvents: sanitizeNumberMap(raw.executedWorldEvents),
-    executedPlayerWorldEvents: sanitizeNumberMap(raw.executedPlayerWorldEvents),
-    executionCounts: sanitizeNumberMap(raw.executionCounts),
-    cooldowns: sanitizeNumberMap(raw.cooldowns),
-    processedInstanceIds: asStringArray(raw.processedInstanceIds),
-    firstSpawnPlayers: asStringArray(raw.firstSpawnPlayers),
-    pendingRewards: sanitizePendingModRewards(raw.pendingRewards),
-  };
-}
-
-function sanitizeSavedPlayerModEventState(raw: unknown): SavedPlayerModEventState | undefined {
-  if (!isRecord(raw)) return undefined;
-  const unlockedAchievements: Record<string, PlayerModAchievementRecord> = {};
-  if (isRecord(raw.unlockedAchievements)) {
-    for (const [k, v] of Object.entries(raw.unlockedAchievements)) {
-      if (!k || !isRecord(v)) continue;
-      const achievementId = asString(v.achievementId, k).trim();
-      const modId = asString(v.modId).trim();
-      if (!achievementId || !modId) continue;
-      unlockedAchievements[k] = {
-        achievementId,
-        modId,
-        ...(typeof v.title === 'string' ? { title: v.title } : {}),
-        ...(typeof v.description === 'string' ? { description: v.description } : {}),
-        ...(typeof v.worldId === 'string' ? { worldId: v.worldId } : {}),
-        unlockedAt: asFiniteNumber(v.unlockedAt, 0),
-      };
-    }
-  }
-  return {
-    version: Math.max(1, Math.trunc(asFiniteNumber(raw.version, 1))),
-    executedPlayerEvents: sanitizeNumberMap(raw.executedPlayerEvents),
-    executedPlayerWorldEvents: sanitizeNumberMap(raw.executedPlayerWorldEvents),
-    playerCooldowns: sanitizeNumberMap(raw.playerCooldowns),
-    unlockedAchievements,
-    pendingRewards: sanitizePendingModRewards(raw.pendingRewards),
-  };
 }
 
 /**
@@ -759,37 +516,6 @@ export function migrateSaveData(
       ? metaRaw.thumbnailDataUrl
       : undefined;
 
-  const migratedModMetadata = sanitizeWorldModMetadata(working.modMetadata);
-  const derivedModSummary = migratedModMetadata
-    ? (() => {
-        const enabledMods = migratedModMetadata.mods.filter((m) => m.enabled !== false);
-        const selectionMode: 'vanilla' | 'custom' =
-          migratedModMetadata.selectionMode === 'vanilla' && enabledMods.length === 0
-            ? 'vanilla'
-            : migratedModMetadata.selectionMode === 'custom' ||
-                migratedModMetadata.mods.length > 0
-              ? 'custom'
-              : 'vanilla';
-        return {
-          selectionMode,
-          enabledCount: enabledMods.length,
-          modIds: enabledMods.map((m) => m.modId),
-        };
-      })()
-    : isRecord(metaRaw?.modSummary)
-      ? {
-          selectionMode:
-            metaRaw.modSummary.selectionMode === 'custom'
-              ? ('custom' as const)
-              : ('vanilla' as const),
-          enabledCount: Math.max(
-            0,
-            Math.floor(asFiniteNumber(metaRaw.modSummary.enabledCount, 0)),
-          ),
-          modIds: asStringArray(metaRaw.modSummary.modIds),
-        }
-      : { selectionMode: 'vanilla' as const, enabledCount: 0, modIds: [] };
-
   const normalized: SaveGameData = {
     version: CURRENT_SAVE_VERSION,
     meta: {
@@ -817,7 +543,6 @@ export function migrateSaveData(
       ),
       worldSeed,
       thumbnailDataUrl,
-      modSummary: derivedModSummary,
     },
     player: {
       position: {
@@ -1086,14 +811,6 @@ export function migrateSaveData(
                 : {}),
             }
           : null,
-      ...(() => {
-        const modSpawnState = sanitizeSavedModSpawnState(worldRaw.modSpawnState);
-        return modSpawnState ? { modSpawnState } : {};
-      })(),
-      ...(() => {
-        const modEventState = sanitizeSavedWorldModEventState(worldRaw.modEventState);
-        return modEventState ? { modEventState } : {};
-      })(),
     },
     ...(isRecord(working.camera)
       ? {
@@ -1157,14 +874,6 @@ export function migrateSaveData(
           },
         }
       : {}),
-    ...(() => {
-      const modMetadata = sanitizeWorldModMetadata(working.modMetadata);
-      return modMetadata ? { modMetadata } : {};
-    })(),
-    ...(() => {
-      const playerModEventState = sanitizeSavedPlayerModEventState(working.playerModEventState);
-      return playerModEventState ? { playerModEventState } : {};
-    })(),
   };
 
   return { data: normalized, migratedFromVersion: detectedVersion };

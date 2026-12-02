@@ -112,7 +112,6 @@ import {
 } from '../world/WorldEntityRegistry';
 import { worldToChunkCoords } from '../world/ChunkManager';
 import { ENEMY_ARCHETYPES } from '../combat/EnemyController';
-import { rollModEntityLoot } from '../mods/modLootRoller';
 import { STAMINA_CONFIG_VERSION } from '../player/staminaConfig';
 import { SaveManager, generateWorldId, type SaveSourceState } from '../save/SaveManager';
 import { LoadManager } from '../save/LoadManager';
@@ -144,7 +143,6 @@ import {
   type GraphicsSettings,
   type HardwareCapabilityProfile,
   type ResolvedGraphicsProfile,
-  type RuntimeModDebugSnapshot,
 } from './GraphicsQualityManager';
 import {
   applyAuthoritativeRendererViewport,
@@ -183,7 +181,6 @@ import {
   type RoomContainerState,
   type RoomQuestObjectState,
   type SyncedEntityDelta,
-  type SyncedModSpawnEntry,
   type VillageDevelopmentSyncRecord,
   type WorldSettingsPermission,
 } from '../../../shared/multiplayerProtocol';
@@ -229,27 +226,10 @@ import type {
   VillageDevelopmentSnapshot,
 } from '../village/villageDevTypes';
 import {
-  ModEventManager,
-  ModWorldSpawner,
-  evaluateMultiplayerHostClientCompatibility,
-  formatMultiplayerModRejectionMessage,
-  getModManager,
-  getModPlayerEventStore,
-  type ModEventBridge,
-  type ModEventContext,
-  type ModEventStatusEffectKind,
-  type ModEventTriggerType,
-  type WorldModMetadataSnapshot,
-  type WorldModSelectionEntry,
-} from '../mods';
-import { resolveExternalWoa3dModel } from '../mods/Woa3dModelBuilder';
-import {
   createInitialStartupDiagnostics,
   type CheckpointPhase,
   type DirectRenderDiagnosticMode,
   type StartupDiagnosticsSnapshot,
-  type StartupModMode,
-  type SubsystemStatus,
   type WorldLoadSourceAction,
 } from './StartupDiagnostics';
 
@@ -426,7 +406,7 @@ export class GameEngine {
   private cachedActiveObjects = 0;
   private objectCountTimer = 0;
   private tickErrorLastLogMs = 0;
-  private modLoopErrorLastLogMs = 0;
+  private combatLoopErrorLastLogMs = 0;
 
   private readonly clock = new THREE.Clock();
   private elapsed = 0;
@@ -440,8 +420,6 @@ export class GameEngine {
   private activeWorldCreatedAtMs = Date.now();
   private hasUnsavedProgress = false;
   private unsavedTimer = 0;
-  private safeRecoveryModeActive = false;
-  private worldPreservedModMetadata: WorldModMetadataSnapshot | null = null;
   private preservedUnloadedInventorySlots: SavedInventorySlot[] = [];
   private preservedUnloadedActiveQuests: SavedQuestActiveEntry[] = [];
   private preservedUnloadedCompletedQuests: string[] = [];
@@ -561,30 +539,16 @@ export class GameEngine {
   private readonly storyLocalInteractables = new Map<string, WorldInteractable>();
   private readonly sideQuestLocalInteractables = new Map<string, WorldInteractable>();
   private readonly spawnedSideQuestNpcIds = new Set<string>();
-  private modSpawner: ModWorldSpawner | null = null;
-  private modEventManager: ModEventManager | null = null;
-  private activeModStatusEffects: Array<{
-    effectType: ModEventStatusEffectKind;
-    amount: number;
-    multiplier: number;
-    remainingSeconds: number;
-  }> = [];
-  private pendingRespawnEvent = false;
-  private isRetryingPendingModRewards = false;
-  private pendingModSpawnBatch: SyncedModSpawnEntry[] = [];
-  private lastSyncedModSpawnsDigest = '';
-  private modSpawnSyncCheckTimer = 0;
 
   private startupDiagnostics: StartupDiagnosticsSnapshot =
-    createInitialStartupDiagnostics('vanilla', false);
+    createInitialStartupDiagnostics(false);
   private diagnosticsLastEmitMs = 0;
   private postProcessingDisabled = false;
-  private modBootSessionToken = 0;
+  private postWorldSessionToken = 0;
   private worldStartupEpoch = 0;
   private startupWatchdogTimer = 0;
   private startupTimedOut = false;
   private readonly stepStartTimes = new Map<string, number>();
-  private lastPendingConditionCount = -1;
 
   private cameraSettings: CameraSettings = loadExtendedSettings().camera;
   private footstepVolume = loadExtendedSettings().audio.footstepVolume;
@@ -765,68 +729,6 @@ export class GameEngine {
         abandonSideQuest: (sideQuestId) => this.abandonSideQuest(sideQuestId),
       },
     });
-    this.dialogueEngine.setModEventHooks({
-      onNpcTalkStart: (ctx) => {
-        this.emitModEvent('npc_talk_start', {
-          npcId: ctx.npcId,
-          npcModId: ctx.npcModId,
-          dialogueId: ctx.dialogueId,
-        });
-      },
-      onDialogueStarted: (ctx) => {
-        this.emitModEvent('dialogue_started', {
-          npcId: ctx.npcId,
-          npcModId: ctx.npcModId,
-          dialogueId: ctx.dialogueId,
-        });
-      },
-      onDialogueChoiceSelected: (ctx) => {
-        this.emitModEvent('dialogue_choice_selected', {
-          npcId: ctx.npcId,
-          npcModId: ctx.npcModId,
-          dialogueId: ctx.dialogueId,
-          choiceId: ctx.choiceId,
-          triggerInstanceId: `choice:${ctx.npcId}:${ctx.dialogueId}:${ctx.choiceId}:${Math.round(this.elapsed * 100)}`,
-        });
-      },
-      onDialogueCompleted: (ctx) => {
-        this.emitModEvent('dialogue_completed', {
-          npcId: ctx.npcId,
-          npcModId: ctx.npcModId,
-          dialogueId: ctx.dialogueId,
-          triggerInstanceId: `dlg_done:${ctx.npcId}:${ctx.dialogueId}:${Math.round(this.elapsed * 100)}`,
-        });
-      },
-    });
-    this.storyManager.setModEventHooks({
-      onQuestStarted: (questId) => {
-        this.emitModEvent('quest_started', { questId, questStatus: 'active' });
-      },
-      onQuestCompleted: (questId) => {
-        this.emitModEvent('quest_completed', { questId, questStatus: 'completed' });
-      },
-      onQuestFailed: (questId) => {
-        this.emitModEvent('quest_failed', { questId, questStatus: 'available' });
-      },
-    });
-    this.sideQuestManager.setModEventHooks({
-      onQuestStarted: (questId, npcId) => {
-        this.emitModEvent('quest_started', { questId, npcId, questStatus: 'active' });
-      },
-      onQuestCompleted: (questId, npcId) => {
-        this.emitModEvent('quest_completed', { questId, npcId, questStatus: 'completed' });
-        if (npcId) {
-          this.emitModEvent('npc_quest_completed', {
-            questId,
-            npcId,
-            questStatus: 'completed',
-          });
-        }
-      },
-      onQuestFailed: (questId, npcId) => {
-        this.emitModEvent('quest_failed', { questId, npcId, questStatus: 'available' });
-      },
-    });
     void this.initialize();
   }
 
@@ -849,24 +751,10 @@ export class GameEngine {
     return this.playerLevel * 100;
   }
 
-  private getActiveModWorldRuleMultiplier(key: 'xpMultiplier' | 'coinMultiplier'): number {
-    let mult = 1;
-    const rules = getModManager().getContentStore().getAllModWorldRules();
-    for (const rule of rules) {
-      const rawVal = rule.raw?.[key];
-      if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal > 0) {
-        mult *= Math.min(20, Math.max(0.05, rawVal));
-      }
-    }
-    return mult;
-  }
-
   private awardXpAndCoins(xpGain: number, coinsGain: number, questTitle?: string): boolean {
     const t = UI_TEXT[this.language];
-    const scaledXp =
-      xpGain > 0 ? Math.max(0, Math.round(xpGain * this.getActiveModWorldRuleMultiplier('xpMultiplier'))) : 0;
-    const scaledCoins =
-      coinsGain > 0 ? Math.max(0, Math.round(coinsGain * this.getActiveModWorldRuleMultiplier('coinMultiplier'))) : 0;
+    const scaledXp = xpGain > 0 ? Math.max(0, Math.round(xpGain)) : 0;
+    const scaledCoins = coinsGain > 0 ? Math.max(0, Math.round(coinsGain)) : 0;
     const parts: string[] = [];
     if (scaledXp > 0) parts.push(`+${scaledXp} ${t.xpShort}`);
     if (scaledCoins > 0) parts.push(`+${scaledCoins} ${t.coinsLabel}`);
@@ -898,12 +786,6 @@ export class GameEngine {
       );
     }
     this.emitHud();
-    if (leveledUp) {
-      this.emitModEvent('player_level_reached', {
-        playerLevel: this.playerLevel,
-        playerId: this.getLocalModPlayerId(),
-      });
-    }
     return leveledUp;
   }
 
@@ -915,9 +797,8 @@ export class GameEngine {
     if (!this.controller) return;
     this.controller.applyEquipmentBonuses(this.inventoryManager.getEquippedBonuses());
     const baseReduction = this.inventoryManager.getDamageReductionBonus();
-    const modDefenseBonus = this.getActiveModDefenseBonus();
     this.combat?.playerHealth.setDamageReduction(
-      Math.min(0.85, baseReduction + modDefenseBonus),
+      Math.min(0.85, baseReduction),
     );
   }
 
@@ -1066,19 +947,6 @@ export class GameEngine {
     );
     this.emitInventorySnapshot();
     this.emitHud();
-    this.emitModEvent('item_crafted', {
-      recipeId,
-      itemId: res.itemId,
-      count: res.count,
-      success: true,
-    });
-    this.emitModEvent('recipe_completed', {
-      recipeId,
-      itemId: res.itemId,
-      count: res.count,
-      success: true,
-    });
-    this.emitModInventoryChanged(res.itemId, res.count);
     return true;
   }
 
@@ -1816,7 +1684,7 @@ export class GameEngine {
     this.startupTimedOut = false;
     this.stepStartTimes.clear();
     this.startupDiagnostics = {
-      ...createInitialStartupDiagnostics('vanilla', false),
+      ...createInitialStartupDiagnostics(false),
       contextsCreated: this.webglContextsCreatedCount,
       platformLabel: detectRuntimePlatformLabel(),
       renderDiagMode: this.getRenderDiagnosticMode(),
@@ -1970,7 +1838,7 @@ export class GameEngine {
   ): void {
     this.clearCoreStartupWatchdog();
     this.worldStartupEpoch += 1;
-    this.modBootSessionToken += 1;
+    this.postWorldSessionToken += 1;
     const msg = err instanceof Error ? err.message : String(err || 'UNKNOWN_STARTUP_ERROR');
     const isTimedOut =
       timedOut ||
@@ -1994,7 +1862,6 @@ export class GameEngine {
           timedOut: isTimedOut,
           error: msg,
           sourceAction,
-          canSafeModeRetry: sourceAction !== 'multiplayer',
         },
       },
       true,
@@ -2463,7 +2330,7 @@ export class GameEngine {
 
   /**
    * Initializes the 3D WebGL renderer, scene, camera, player, world, nearby terrain chunks,
-   * and renders the first frame strictly BEFORE any mod initialization or mod spawning.
+   * and renders the first frame before optional post-world tasks.
    */
   private async ensureWorldRuntimeLoaded(
     seed: number,
@@ -2851,15 +2718,7 @@ export class GameEngine {
             if (this.isSleeping) return;
             const equippedWeaponStats = this.combat?.getEquippedWeapon()?.stats;
             const weaponId = equippedWeaponStats?.id ?? null;
-            const customSwingSound = equippedWeaponStats?.sounds?.swingSound;
-            if (customSwingSound) {
-              const played = getAudioManager().playModSoundRefOrId(customSwingSound, {
-                position: pos,
-              });
-              if (!played) {
-                this.sound.playWeaponSwing(weaponId);
-              }
-            } else if (
+            if (
               (weaponId === 'steel-sword' ||
                 weaponId === 'iron-sword' ||
                 weaponId === 'ranger-sword') &&
@@ -3226,99 +3085,22 @@ export class GameEngine {
     }
   }
 
-  private reconcileLoadedSaveModContent(saved: SaveGameData): void {
-    const stillUnloadedSlots: SavedInventorySlot[] = [];
-    let restoredAnySlot = false;
-    for (const s of this.preservedUnloadedInventorySlots) {
-      if (this.itemManager.getItem(s.itemId)) {
-        this.inventoryManager.addItem(s.itemId, s.count);
-        if (s.equipped) {
-          this.inventoryManager.equipItemById(s.itemId);
-        }
-        restoredAnySlot = true;
-      } else {
-        stillUnloadedSlots.push(s);
-      }
-    }
-    this.preservedUnloadedInventorySlots = stillUnloadedSlots;
-    if (restoredAnySlot) {
-      this.syncEquipmentBonuses();
-      this.syncEquippedWeaponFromInventory();
-      this.emitInventorySnapshot();
-    }
-
-    const stillUnloadedCompleted: string[] = [];
-    for (const qId of this.preservedUnloadedCompletedQuests) {
-      if (!getQuestDefinition(qId)) {
-        stillUnloadedCompleted.push(qId);
-      }
-    }
-    this.preservedUnloadedCompletedQuests = stillUnloadedCompleted;
-
-    const stillUnloadedActive: SavedQuestActiveEntry[] = [];
-    for (const q of this.preservedUnloadedActiveQuests) {
-      if (!getQuestDefinition(q.questId)) {
-        stillUnloadedActive.push(q);
-      }
-    }
-    this.preservedUnloadedActiveQuests = stillUnloadedActive;
-    if (stillUnloadedCompleted.length === 0 || stillUnloadedActive.length === 0) {
-      this.dialogueEngine.quests.restoreState(saved.quests);
-    }
-
-    const stillUnloadedBuildings: SavedPlayerBuilding[] = [];
-    for (const b of this.preservedUnloadedBuildings) {
-      if (!getBlueprintById(b.blueprintId)) {
-        stillUnloadedBuildings.push(b);
-      }
-    }
-    this.preservedUnloadedBuildings = stillUnloadedBuildings;
-    if (saved.world.playerBuildings && this.world) {
-      this.world.restoreImportantState({
-        discoveredLandmarkIds: saved.world.discoveredLandmarkIds,
-        collectedInteractableIds: saved.world.collectedInteractableIds,
-        droppedPickups: saved.world.droppedPickups,
-        placedBeds: saved.world.placedBeds ?? [],
-        placedStations: saved.world.placedStations ?? [],
-        depletedNodes: saved.world.depletedNodes ?? [],
-        openedChestIds: saved.world.openedChestIds ?? [],
-        doorStates: saved.world.doorStates ?? [],
-        destroyedIds: saved.world.destroyedIds ?? [],
-        customChanges: saved.world.customChanges ?? [],
-        playerBuildings: saved.world.playerBuildings ?? [],
-      });
-    }
-  }
-
-  private scheduleAsyncModInitialization(params: {
+  private schedulePostWorldTasks(params: {
     sessionToken: number;
     worldId: string;
-    lifecycle: 'new_world' | 'world_load';
-    modsMode: StartupModMode;
-    selectionToApply: {
-      selectionMode: 'vanilla' | 'custom';
-      selectedMods: WorldModSelectionEntry[];
-    };
-    safeRecoveryMode: boolean;
-    isMultiplayer: boolean;
-    isHost: boolean;
-    isRemoteClient: boolean;
-    savedData?: SaveGameData | null;
     persistInitialSaveAfterInit?: boolean;
-    saveCompatEvalRequired?: boolean;
-    successNotice?: string;
   }): void {
     const isStale = () =>
       this.disposed ||
       !this.worldRuntimeLoaded ||
       !this.world ||
-      params.sessionToken !== this.modBootSessionToken;
+      params.sessionToken !== this.postWorldSessionToken;
 
     window.setTimeout(() => {
       void (async () => {
         if (isStale()) return;
 
-        // Step 8b: Persist initial lightweight save cleanly post-First-Frame if requested
+        // Deferred initial lightweight save post-First-Frame if requested
         if (params.persistInitialSaveAfterInit && this.canPersistLocalWorld()) {
           try {
             this.saveManager.saveToSlot(params.worldId, this.captureSaveSource(false));
@@ -3327,7 +3109,7 @@ export class GameEngine {
           }
         }
 
-        // Step 8c: Run procedural quests & check isolated NPC initialization cleanly after First Frame
+        // Run procedural quests & check isolated NPC initialization cleanly after First Frame
         this.recordCheckpoint('Optional: Procedural quests & NPCs', 'START');
         this.patchStartupDiagnostics({
           optionalNpcs: 'INITIALIZING',
@@ -3357,6 +3139,7 @@ export class GameEngine {
           this.patchStartupDiagnostics({
             optionalNpcs: npcPartial ? 'PARTIAL' : 'READY',
             optionalLoadingLabel: null,
+            lastStep: 'World ready',
           });
         } catch (npcErr) {
           const msg = npcErr instanceof Error ? npcErr.message : String(npcErr);
@@ -3365,281 +3148,9 @@ export class GameEngine {
           this.patchStartupDiagnostics({
             optionalNpcs: 'PARTIAL',
             optionalLoadingLabel: null,
+            lastStep: 'World ready',
             lastError: `Optional NPC/quest warning: ${msg}`,
           });
-        }
-
-        if (isStale()) return;
-
-        const modMgr = getModManager();
-        let modErrorMsg: string | null = null;
-        let hasIsolatedModIssue = false;
-
-        // Step 9: Initialize mods asynchronously with bounded timeouts
-        const skipMods =
-          params.safeRecoveryMode ||
-          params.modsMode === 'vanilla' ||
-          params.modsMode === 'safe_no_mods';
-
-        this.recordCheckpoint('Step 9: Initializing mods asynchronously', 'START');
-        this.patchStartupDiagnostics({
-          mods: skipMods ? 'PENDING' : 'INITIALIZING',
-          optionalMods: skipMods ? 'READY' : 'INITIALIZING',
-          optionalLoadingLabel: skipMods ? null : 'Mods',
-          lastStep: skipMods
-            ? 'Step 9: Vanilla scope active (no mods)'
-            : 'Step 9: Initializing mods asynchronously',
-        });
-
-        try {
-          if (skipMods) {
-            await this.withAsyncTimeout(
-              modMgr.clearWorldModScope(),
-              'Clearing world mod scope',
-              5_000,
-            );
-            if (isStale()) return;
-            this.recordCheckpoint('Step 9: Initializing mods asynchronously', 'SUCCESS', 'vanilla');
-            this.patchStartupDiagnostics({
-              mods: 'READY',
-              optionalMods: 'READY',
-              optionalLoadingLabel: null,
-              lastStep: 'Step 12: World ready (vanilla)',
-            });
-            return;
-          }
-
-          await this.withAsyncTimeout(
-            modMgr.initialize(),
-            'Mod storage discovery & initialization',
-            7_000,
-          );
-          if (isStale()) return;
-          await this.withAsyncTimeout(
-            modMgr.applyWorldModSelection(params.selectionToApply),
-            'Applying world mod selection',
-            10_000,
-          );
-          if (isStale()) return;
-          if (params.lifecycle === 'new_world' && !params.isMultiplayer) {
-            this.worldPreservedModMetadata = modMgr.getActiveWorldModMetadata();
-          }
-          if (params.saveCompatEvalRequired && params.savedData) {
-            const compat = modMgr.evaluateSaveCompatibility(params.savedData.modMetadata);
-            if (compat.hasWarnings && !params.safeRecoveryMode) {
-              const warnCount = compat.issues.filter((i) => i.severity !== 'info').length;
-              if (warnCount > 0) {
-                this.callbacks.onWorldNotice(
-                  UI_TEXT[this.language].modsCompatWarningNotice(warnCount),
-                );
-              }
-            }
-          }
-          this.recordCheckpoint('Step 9: Initializing mods asynchronously', 'SUCCESS');
-        } catch (err) {
-          modErrorMsg = err instanceof Error ? err.message : String(err);
-          const timedOut = Boolean(
-            err && typeof err === 'object' && (err as { isTimeout?: boolean }).isTimeout,
-          );
-          this.recordCheckpoint(
-            'Step 9: Initializing mods asynchronously',
-            timedOut ? 'TIMEOUT' : 'FAILURE',
-            modErrorMsg,
-          );
-          console.error('[GameEngine] Async mod initialization failed cleanly:', err);
-          modMgr.recordRuntimeError(
-            'mod_runtime',
-            'init',
-            modErrorMsg,
-            timedOut ? 'ASYNC_MOD_INIT_TIMEOUT' : 'ASYNC_MOD_INIT_EXCEPTION',
-          );
-          this.patchStartupDiagnostics({
-            mods: 'FAILED',
-            optionalMods: 'FAILED',
-            optionalLoadingLabel: null,
-            lastStep: 'Step 9: Mod initialization failed (world continues)',
-            lastError: modErrorMsg,
-          });
-          this.callbacks.onWorldNotice(`Mod initialization failed cleanly (world continues): ${modErrorMsg}`);
-          return;
-        }
-
-        if (isStale()) return;
-
-        // Step 10: Load & validate mod 3D/material/animation assets asynchronously in small batches
-        this.recordCheckpoint('Step 10: Loading mod assets asynchronously', 'START');
-        this.patchStartupDiagnostics({
-          optionalLoadingLabel: 'Mods',
-          lastStep: 'Step 10: Loading mod assets asynchronously',
-        });
-        try {
-          const modModels = modMgr.getContentStore().getAllModModels();
-          for (let i = 0; i < modModels.length; i++) {
-            if (isStale()) return;
-            const model = modModels[i];
-            try {
-              if (model?.canonicalRef) {
-                resolveExternalWoa3dModel(model.canonicalRef);
-              }
-            } catch (assetErr) {
-              const assetMsg = assetErr instanceof Error ? assetErr.message : String(assetErr);
-              modMgr.recordRuntimeError(
-                model.modId,
-                'assets',
-                assetMsg,
-                'ASYNC_MOD_ASSET_EXCEPTION',
-              );
-              hasIsolatedModIssue = true;
-              modErrorMsg = modErrorMsg ?? assetMsg;
-            }
-            if ((i + 1) % 4 === 0) {
-              await this.yieldFrame();
-            }
-          }
-          this.recordCheckpoint(
-            'Step 10: Loading mod assets asynchronously',
-            'SUCCESS',
-            hasIsolatedModIssue ? 'with isolated asset warnings' : undefined,
-          );
-        } catch (err) {
-          const assetBatchMsg = err instanceof Error ? err.message : String(err);
-          modMgr.recordRuntimeError(
-            'mod_runtime',
-            'assets',
-            assetBatchMsg,
-            'ASYNC_MOD_ASSET_BATCH_ERR',
-          );
-          hasIsolatedModIssue = true;
-          modErrorMsg = modErrorMsg ?? assetBatchMsg;
-          this.recordCheckpoint('Step 10: Loading mod assets asynchronously', 'FAILURE', assetBatchMsg);
-        }
-
-        if (isStale()) return;
-
-        // Step 11: Process mod entities & events
-        this.recordCheckpoint('Step 11: Processing mod entities & events', 'START');
-        this.patchStartupDiagnostics({
-          lastStep: 'Step 11: Processing mod entities & events',
-        });
-        const eventsOk = this.isolateModOperation('events', () => {
-          if (params.savedData) {
-            this.reconcileLoadedSaveModContent(params.savedData);
-            if (params.savedData.playerModEventState) {
-              getModPlayerEventStore().mergeSnapshot(params.savedData.playerModEventState);
-            }
-          }
-          this.getOrCreateModEventManager().initializeForWorld({
-            worldId: params.worldId,
-            lifecycle: params.lifecycle,
-            localPlayerId: this.getLocalModPlayerId(),
-            isMultiplayer: params.isMultiplayer,
-            isHost: params.isHost,
-            savedWorldState: params.savedData?.world.modEventState,
-          });
-        });
-        if (!eventsOk) {
-          hasIsolatedModIssue = true;
-          modErrorMsg = modErrorMsg ?? 'Mod event runtime initialization error';
-          this.recordCheckpoint('Step 11: Processing mod entities & events', 'FAILURE', modErrorMsg);
-        } else {
-          this.recordCheckpoint('Step 11: Processing mod entities & events', 'SUCCESS');
-        }
-
-        await this.yieldFrame();
-        if (isStale()) return;
-
-        // Step 12: Process mod spawns (pending_condition spawns remain deferred safely!)
-        this.recordCheckpoint('Step 12: Processing mod spawns', 'START');
-        this.patchStartupDiagnostics({
-          lastStep: 'Step 12: Processing mod spawns',
-        });
-        const spawnsOk = this.isolateModOperation('spawns', () => {
-          const spawner = this.getOrCreateModSpawner();
-          if (params.isRemoteClient) {
-            spawner.reset({
-              worldSeed: this.world.seed,
-              worldId: params.worldId,
-              lifecycle: 'world_load',
-              isRemoteClient: true,
-            });
-          } else {
-            if (params.savedData?.world.modSpawnState) {
-              spawner.restoreSaveState(
-                params.savedData.world.modSpawnState,
-                this.world.seed,
-                params.worldId,
-              );
-            }
-            spawner.initializeForWorld({
-              worldSeed: this.world.seed,
-              worldId: params.worldId,
-              lifecycle: params.lifecycle,
-              isRemoteClient: false,
-            });
-          }
-        });
-        if (!spawnsOk) {
-          hasIsolatedModIssue = true;
-          modErrorMsg = modErrorMsg ?? 'Mod spawner initialization error';
-          this.recordCheckpoint('Step 12: Processing mod spawns', 'FAILURE', modErrorMsg);
-        } else {
-          this.recordCheckpoint('Step 12: Processing mod spawns', 'SUCCESS');
-        }
-
-        if (isStale()) return;
-
-        // Validate player & camera were never altered or corrupted by mod hooks
-        this.ensureFinitePlayerAndCamera();
-        this.syncAuthoritativeEntities(true);
-        this.emitInventorySnapshot();
-        this.emitHud();
-
-        if (params.isHost && this.multiplayerSessionActive) {
-          this.sendHostModSpawnsSync(true);
-        }
-
-        if (params.persistInitialSaveAfterInit && this.canPersistLocalWorld()) {
-          try {
-            this.saveManager.saveToSlot(params.worldId, this.captureSaveSource(false));
-          } catch (saveErr) {
-            console.warn('[GameEngine] Post-mod save failed cleanly:', saveErr);
-          }
-        }
-
-        const spawnerSummary = this.modSpawner?.getRuntimeDebugSummary();
-        const pendingConditionCount = spawnerSummary?.pendingConditionCount ?? 0;
-        const failedSpawnCount = spawnerSummary?.failedCount ?? 0;
-        this.lastPendingConditionCount = pendingConditionCount;
-
-        const hasPartialRecords = modMgr
-          .getSnapshot()
-          .mods.some(
-            (m) =>
-              m.enabled &&
-              (m.lifecycleState === 'partiallyReady' || m.lifecycleState === 'failed'),
-          );
-        const hasModRuntimeErrors = modMgr.getRuntimeErrors().length > 0;
-        const partial =
-          hasIsolatedModIssue ||
-          failedSpawnCount > 0 ||
-          hasPartialRecords ||
-          hasModRuntimeErrors;
-        const resolvedModStatus: SubsystemStatus = partial ? 'PARTIAL' : 'READY';
-
-        this.patchStartupDiagnostics({
-          mods: resolvedModStatus,
-          optionalMods: resolvedModStatus,
-          optionalLoadingLabel: null,
-          pendingConditionalSpawns: pendingConditionCount,
-          lastStep: partial
-            ? 'Step 12: Mod runtime partially ready (isolated non-fatal warnings)'
-            : pendingConditionCount > 0
-              ? `Step 12: Mod runtime ready (${pendingConditionCount} pending conditional spawn(s))`
-              : 'Step 12: Mod runtime ready',
-          ...(modErrorMsg ? { lastError: modErrorMsg } : {}),
-        });
-        if (!partial && params.successNotice) {
-          this.callbacks.onWorldNotice(params.successNotice);
         }
       })();
     }, 0);
@@ -3655,8 +3166,7 @@ export class GameEngine {
     this.startupTimedOut = false;
     this.stepStartTimes.clear();
     this.worldStartupEpoch += 1;
-    this.modBootSessionToken += 1;
-    this.lastPendingConditionCount = -1;
+    this.postWorldSessionToken += 1;
     if (!this.worldRuntimeLoaded && !this.world && !this.renderer) {
       this.worldLifecycleState = 'MENU';
       return;
@@ -3678,15 +3188,6 @@ export class GameEngine {
     this.disposeDiagnosticTestScene();
 
     this.input?.dispose();
-    this.modSpawner?.clearAllSpawnedEntities();
-    this.modSpawner = null;
-    this.modEventManager?.reset();
-    this.modEventManager = null;
-    this.activeModStatusEffects = [];
-    this.pendingRespawnEvent = false;
-    this.isRetryingPendingModRewards = false;
-    this.pendingModSpawnBatch = [];
-    this.lastSyncedModSpawnsDigest = '';
     this.combat?.dispose();
     this.player?.dispose();
     this.worldGenDebugRenderer?.dispose();
@@ -3976,67 +3477,8 @@ export class GameEngine {
           : fallbackMoveHz + (isMpHost ? 2 : 0)
         : 0;
 
-    const modMgr = getModManager();
-    const modSnap = modMgr.getSnapshot();
-    const spawnerDebug = this.modSpawner?.getRuntimeDebugSummary() ?? null;
-    const runtimeErrors = modMgr.getRuntimeErrors();
-    const camPos = this.camera?.position
-      ? {
-          x: Math.round(this.camera.position.x * 100) / 100,
-          y: Math.round(this.camera.position.y * 100) / 100,
-          z: Math.round(this.camera.position.z * 100) / 100,
-        }
-      : null;
-    const playerPos = this.controller?.position
-      ? {
-          x: Math.round(this.controller.position.x * 100) / 100,
-          y: Math.round(this.controller.position.y * 100) / 100,
-          z: Math.round(this.controller.position.z * 100) / 100,
-        }
-      : null;
     const loadedChunks = this.world ? this.world.chunkManager.getLoadedChunkCount() : 0;
     const activeChunks = this.world ? this.world.chunkManager.getActiveChunkCount() : 0;
-
-    const runtimeDebug: RuntimeModDebugSnapshot = {
-      worldLifecycleState: this.worldLifecycleState,
-      phase: this.phase,
-      rendererReady: Boolean(this.renderer && this.worldRuntimeLoaded),
-      canvasWidth: this.renderer?.domElement?.clientWidth || this.container.clientWidth || 0,
-      canvasHeight: this.renderer?.domElement?.clientHeight || this.container.clientHeight || 0,
-      cameraPosition: camPos,
-      cameraValid: Boolean(
-        camPos &&
-          Number.isFinite(camPos.x) &&
-          Number.isFinite(camPos.y) &&
-          Number.isFinite(camPos.z),
-      ),
-      playerPosition: playerPos,
-      playerValid: Boolean(
-        playerPos &&
-          Number.isFinite(playerPos.x) &&
-          Number.isFinite(playerPos.y) &&
-          Number.isFinite(playerPos.z),
-      ),
-      loadedChunks,
-      activeChunks,
-      mods: modSnap.activeModIds.map((modId) => {
-        const rec = modSnap.mods.find((m) => m.manifest.modId === modId);
-        return {
-          modId,
-          name: rec?.manifest.name ?? modId,
-          lifecycleState: rec?.lifecycleState ?? modMgr.getModLifecycleState(modId),
-          status: rec?.status ?? 'unknown',
-          runtimeErrorCount: modMgr.getRuntimeErrors(modId).length,
-        };
-      }),
-      spawns: spawnerDebug ? spawnerDebug.rules : [],
-      runtimeErrors: runtimeErrors.map((e) => ({
-        modId: e.modId ?? 'mod_runtime',
-        component: e.contentType ?? 'runtime',
-        message: e.message,
-        errorCode: e.errorCode,
-      })),
-    };
 
     return {
       fps: this.performanceMonitor.getSmoothedFps(),
@@ -4065,7 +3507,6 @@ export class GameEngine {
       effectiveFpsLimit: profile.effectiveFpsLimit,
       dynamicLevelOffset: this.graphicsManager.getDynamicLevelOffset(),
       dynamicTargetFps: profile.dynamicTargetFps,
-      runtimeDebug,
     };
   }
 
@@ -4537,13 +3978,6 @@ export class GameEngine {
         });
       }
       this.callbacks.onWorldNotice(t.bedPlacedNotice);
-      this.emitModEvent('building_placed', {
-        buildingId: 'bed',
-        structureId: placed.id,
-        position: { x: placed.x, y: placed.y, z: placed.z },
-        success: true,
-      });
-      this.emitModInventoryChanged('bed', -1);
     } else if (res.action === 'place_station') {
       if (!this.world) return;
       const pos = this.controller.position;
@@ -4569,13 +4003,6 @@ export class GameEngine {
         });
       }
       this.callbacks.onWorldNotice(t.stationPlacedNotice(localizedName));
-      this.emitModEvent('building_placed', {
-        buildingId: res.stationType,
-        structureId: placed.id,
-        position: { x: placed.x, y: placed.y, z: placed.z },
-        success: true,
-      });
-      this.emitModInventoryChanged(res.definition.id, -1);
     } else if (res.action === 'consumed') {
       if (res.healthRestored > 0) this.controller.heal(res.healthRestored);
       if (res.staminaRestored > 0) this.controller.restoreStamina(res.staminaRestored);
@@ -4590,7 +4017,6 @@ export class GameEngine {
       if (res.healthRestored > 0) parts.push(`+${res.healthRestored} ${t.health}`);
       if (res.staminaRestored > 0) parts.push(`+${res.staminaRestored} ${t.stamina}`);
       this.callbacks.onWorldNotice(t.usedItemNotice(localizedName, parts));
-      this.emitModInventoryChanged(res.definition.id, -1);
     } else if (res.action === 'equipped') {
       this.sound.playItemPickup(
         res.definition.category === 'weapon' ? 'weapon' : 'resource',
@@ -4598,20 +4024,11 @@ export class GameEngine {
       this.syncEquipmentBonuses();
       this.syncEquippedWeaponFromInventory();
       this.callbacks.onWorldNotice(t.equippedNotice(localizedName));
-      this.emitModEvent('item_equipped', {
-        itemId: res.definition.id,
-        ...(res.definition.category === 'weapon'
-          ? { weaponId: res.definition.id }
-          : {}),
-        equipSlot: res.definition.equipSlot,
-      });
-      this.emitModInventoryChanged(res.definition.id, 0);
     } else if (res.action === 'unequipped') {
       this.sound.playUiClick();
       this.syncEquipmentBonuses();
       this.syncEquippedWeaponFromInventory();
       this.callbacks.onWorldNotice(t.unequippedNotice(localizedName));
-      this.emitModInventoryChanged(res.definition.id, 0);
     }
 
     this.emitInventorySnapshot();
@@ -4691,7 +4108,6 @@ export class GameEngine {
     this.callbacks.onWorldNotice(t.unequippedNotice(localizedName));
     this.emitInventorySnapshot();
     this.emitHud();
-    this.emitModInventoryChanged(unequippedDef.id, 0);
   }
 
   public dropInventorySlot(slotIndex: number, count = 1): void {
@@ -4739,7 +4155,6 @@ export class GameEngine {
     this.callbacks.onWorldNotice(t.droppedNotice(localizedName, res.count));
     this.emitInventorySnapshot();
     this.emitHud();
-    this.emitModInventoryChanged(res.itemId, -res.count);
   }
 
   // ---------------------------------------------------------------------------
@@ -5076,24 +4491,6 @@ export class GameEngine {
     this.callbacks.onWorldNotice(t.buildPlacedNotice(localizedName));
     this.updateBuildPreview();
     this.emitHud();
-    const placedPos = { x: placed.x, y: placed.y, z: placed.z };
-    this.emitModEvent('building_placed', {
-      buildingId: bp.id,
-      structureId: placed.id,
-      position: placedPos,
-      success: true,
-      triggerInstanceId: `build_place:${placed.id}`,
-    });
-    this.emitModEvent('structure_completed', {
-      buildingId: bp.id,
-      structureId: placed.id,
-      position: placedPos,
-      success: true,
-      triggerInstanceId: `build_done:${placed.id}`,
-    });
-    if (this.activeWorldType !== 'creative') {
-      this.emitModInventoryChanged();
-    }
     return true;
   }
 
@@ -5328,7 +4725,6 @@ export class GameEngine {
     this.emitInventorySnapshot();
     this.syncEquippedWeaponFromInventory();
     this.emitHud();
-    this.emitModInventoryChanged(itemId, direction === 'withdraw' ? transferredCount : -transferredCount);
     return true;
   }
 
@@ -5407,16 +4803,6 @@ export class GameEngine {
     const nextName = this.language === 'ar' ? nextBp.nameAr : nextBp.nameEn;
     this.callbacks.onWorldNotice(UI_TEXT[this.language].buildManageUpgradedNotice(nextName));
     this.emitHud();
-    this.emitModEvent('structure_completed', {
-      buildingId: nextBp.id,
-      structureId: st.id,
-      position: { x: st.x, y: st.y, z: st.z },
-      success: true,
-      triggerInstanceId: `upgrade:${st.id}:${nextBp.id}`,
-    });
-    if (this.activeWorldType !== 'creative') {
-      this.emitModInventoryChanged();
-    }
     return true;
   }
 
@@ -5487,22 +4873,6 @@ export class GameEngine {
     }
     this.callbacks.onWorldNotice(t.buildDemolishedNotice);
     this.emitHud();
-    const isContainer = Boolean(bp?.storageCapacity && bp.storageCapacity > 0);
-    const destroyCtx: ModEventContext = {
-      structureId: st.id,
-      buildingId: st.blueprintId,
-      position: { x: st.x, y: st.y, z: st.z },
-      success: true,
-      triggerInstanceId: `destroy:${st.id}`,
-    };
-    this.emitModEvent('structure_destroyed', destroyCtx);
-    this.emitModEvent('object_destroyed', destroyCtx);
-    if (isContainer) {
-      this.emitModEvent('container_destroyed', destroyCtx);
-    }
-    if (bp && this.activeWorldType !== 'creative') {
-      this.emitModInventoryChanged();
-    }
     return true;
   }
 
@@ -5847,27 +5217,6 @@ export class GameEngine {
 
     this.hasUnsavedProgress = true;
     this.emitInventorySnapshot();
-    const harvestPos = { x: st.x, y: st.y, z: st.z };
-    this.emitModEvent('resource_gathered', {
-      itemId: harvested.itemId,
-      resourceKind: harvested.cropId,
-      count: harvested.count,
-      position: harvestPos,
-      success: true,
-    });
-    this.emitModEvent('item_collected', {
-      itemId: harvested.itemId,
-      count: harvested.count,
-      position: harvestPos,
-    });
-    if (grantedSeeds > 0) {
-      this.emitModEvent('item_collected', {
-        itemId: harvested.seedItemId,
-        count: grantedSeeds,
-        position: harvestPos,
-      });
-    }
-    this.emitModInventoryChanged(harvested.itemId, harvested.count);
     this.dialogueEngine.quests.update(this.dialogueBridge, (msg) =>
       this.callbacks.onWorldNotice(msg),
     );
@@ -6192,11 +5541,6 @@ export class GameEngine {
     );
     this.callbacks.onFarmOrVillageStateChange?.();
     this.emitHud();
-    this.emitModEvent('item_collected', {
-      itemId: offer.itemId,
-      count: offer.count,
-    });
-    this.emitModInventoryChanged(offer.itemId, offer.count);
     return true;
   }
 
@@ -6238,7 +5582,6 @@ export class GameEngine {
     this.callbacks.onWorldNotice(t.merchantSoldNotice(itemName, qty, earned));
     this.callbacks.onFarmOrVillageStateChange?.();
     this.emitHud();
-    this.emitModInventoryChanged(itemId, -qty);
     return true;
   }
 
@@ -6293,11 +5636,6 @@ export class GameEngine {
           this.emitHud();
         }
       },
-      onWeaponModSound: (soundRefOrId, x, y, z) => {
-        getAudioManager().playModSoundRefOrId(soundRefOrId, {
-          position: { x, y, z },
-        });
-      },
       onPlayerDamaged: (result, packet) => {
         const dx = this.controller.position.x - packet.sourcePosition.x;
         const dz = this.controller.position.z - packet.sourcePosition.z;
@@ -6324,21 +5662,9 @@ export class GameEngine {
           });
         }
         this.emitHud();
-        if (result.finalAmount > 0) {
-          this.emitModEvent('player_damaged', {
-            damageAmount: result.finalAmount,
-            damageType: packet.damageType,
-            position: {
-              x: this.controller.position.x,
-              y: this.controller.position.y,
-              z: this.controller.position.z,
-            },
-          });
-        }
       },
       onPlayerDefeated: () => {
         this.sound.playPlayerDefeat();
-        this.pendingRespawnEvent = true;
         this.resetPlayerPosition();
         this.combat.resetPlayerAndAggro();
         this.combat.clearVillageDefenseRaiders();
@@ -6369,80 +5695,10 @@ export class GameEngine {
             position: enemy.position,
           });
         }
-        if (enemy.customSounds?.hurtSound) {
-          getAudioManager().playModSoundRefOrId(enemy.customSounds.hurtSound, {
-            position: enemy.position,
-          });
-        }
         this.emitHud();
       },
-      onEnemyDefeated: (enemy, killMeta) => {
+      onEnemyDefeated: (enemy) => {
         this.sound.playEnemyDefeat(enemy.position);
-        if (enemy.customSounds?.deathSound) {
-          getAudioManager().playModSoundRefOrId(enemy.customSounds.deathSound, {
-            position: enemy.position,
-          });
-        }
-        const causedByPlayer = killMeta?.causedByPlayer ?? true;
-        const isEnv = Boolean(killMeta?.isEnvironmentalDeath);
-        const weaponId =
-          killMeta?.weaponId ??
-          (causedByPlayer ? this.combat?.getEquippedWeapon()?.stats.id : undefined);
-        const killCtx: ModEventContext = {
-          victimEntityId: enemy.id,
-          victimType: enemy.modContentId ?? enemy.archetype.id,
-          victimModId: enemy.modId,
-          entityCategory: enemy.archetype.isBoss ? 'boss' : 'monster',
-          weaponId,
-          killerId: killMeta?.killerSourceId ?? (causedByPlayer ? this.getLocalModPlayerId() : undefined),
-          causedByPlayer,
-          isEnvironmentalDeath: isEnv,
-          position: { x: enemy.position.x, y: enemy.position.y, z: enemy.position.z },
-          triggerInstanceId: `kill:${enemy.id}:${Math.round(this.elapsed * 100)}`,
-        };
-        this.emitModEvent('entity_killed', killCtx);
-        this.emitModEvent('enemy_killed', killCtx);
-        this.emitModEvent('monster_killed', killCtx);
-        if (enemy.archetype.isBoss) {
-          this.emitModEvent('boss_killed', killCtx);
-        }
-        if (weaponId && causedByPlayer && !isEnv) {
-          this.emitModEvent('entity_killed_with_weapon', killCtx);
-        }
-        if (enemy.modContentId && (!this.multiplayerSessionActive || this.isLocalMultiplayerHost())) {
-          const modLoot = rollModEntityLoot(enemy.modContentId, enemy.modId);
-          if (modLoot.hasCustomLoot && modLoot.drops.length > 0 && this.world) {
-            for (let i = 0; i < modLoot.drops.length; i++) {
-              const d = modLoot.drops[i];
-              const angle = (i * Math.PI * 2) / Math.max(1, modLoot.drops.length) + 0.35;
-              const offset = modLoot.drops.length > 1 ? 0.65 : 0;
-              const px = enemy.position.x + Math.cos(angle) * offset;
-              const pz = enemy.position.z + Math.sin(angle) * offset;
-              const label = this.itemManager.getName(d.itemId, this.language);
-              const dropId = `drop_monster_${enemy.id}_${i}_${Date.now().toString(36)}`;
-              const spawned = this.world.spawnWorldPickup(
-                px,
-                pz,
-                d.itemId,
-                d.quantity,
-                label,
-                dropId,
-                true,
-              );
-              if (this.multiplayerSessionActive && this.isLocalMultiplayerHost()) {
-                this.multiplayerService?.sendGameEvent('ITEM_DROPPED', {
-                  dropId: spawned.id,
-                  itemId: d.itemId,
-                  count: d.quantity,
-                  label,
-                  x: Math.round(spawned.x * 100) / 100,
-                  y: Math.round(spawned.y * 100) / 100,
-                  z: Math.round(spawned.z * 100) / 100,
-                });
-              }
-            }
-          }
-        }
         if (!this.multiplayerSessionActive) {
           const leveledUp = this.awardXpAndCoins(
             enemy.archetype.xpReward,
@@ -6470,11 +5726,6 @@ export class GameEngine {
         }
       },
       onEnemySwing: (enemy) => {
-        if (enemy?.customSounds?.attackSound) {
-          getAudioManager().playModSoundRefOrId(enemy.customSounds.attackSound, {
-            position: enemy.position,
-          });
-        }
         const enemyWeapon =
           enemy?.archetype?.id === 'stone_sentinel' ? 'battle-axe' : 'ranger-sword';
         this.sound.playWeaponSwing(enemyWeapon, enemy?.position);
@@ -6497,426 +5748,12 @@ export class GameEngine {
               this.spawnDustBurst(nearStruct.x, nearStruct.y + 0.8, nearStruct.z, dmgRes.destroyed ? 8 : 3);
               if (dmgRes.destroyed) {
                 this.sound.playObjectRemove({ x: nearStruct.x, y: nearStruct.y, z: nearStruct.z });
-                const bp = getBlueprintById(nearStruct.blueprintId);
-                const isContainer = Boolean(bp?.storageCapacity && bp.storageCapacity > 0);
-                const destroyCtx: ModEventContext = {
-                  structureId: nearStruct.id,
-                  buildingId: nearStruct.blueprintId,
-                  position: { x: nearStruct.x, y: nearStruct.y, z: nearStruct.z },
-                  success: true,
-                  triggerInstanceId: `destroy:${nearStruct.id}`,
-                };
-                this.emitModEvent('structure_destroyed', destroyCtx);
-                this.emitModEvent('object_destroyed', destroyCtx);
-                if (isContainer) {
-                  this.emitModEvent('container_destroyed', destroyCtx);
-                }
               }
             }
           }
         }
       },
     });
-  }
-
-  private createModSpawner(): ModWorldSpawner {
-    return new ModWorldSpawner({
-      modManager: getModManager(),
-      itemManager: this.itemManager,
-      buildings: this.world.buildings,
-      combat: this.combat,
-      npcs: this.world.npcs,
-      wildlife: this.world.wildlife,
-      spawnPickup: (opts) => this.world.spawnConfiguredPickup(opts),
-      removePickup: (id) => this.world.removeConfiguredPickup(id),
-      restorePickup: (id) => this.world.restoreConfiguredPickup(id),
-      getActiveChunkKeys: () => this.world.getActiveChunkKeys(),
-      getLandmarks: () => this.landmarks,
-      getVillageAnchors: () =>
-        this.world.village.villages.map((v) => ({
-          id: v.id,
-          name: v.name,
-          x: v.centerX,
-          y: groundHeightAt(v.centerX, v.centerZ),
-          z: v.centerZ,
-        })),
-      getWorldSpawnPoint: () => ({
-        x: 0,
-        y: groundHeightAt(0, 4),
-        z: 4,
-      }),
-      getPlayerPosition: () =>
-        this.controller?.position ?? this.defaultPlayerPosScratch,
-      getWorldHours: () => this.timeManager.getWorldHours(),
-      getRoutinePeriod: () => this.timeManager.getRoutinePeriod(),
-      getWeatherState: () => this.weatherManager.getSnapshot().currentState,
-      getQuestStatus: (questId) =>
-        this.dialogueEngine.getQuestStatus(questId),
-      hasDialogueFlag: (flag) => this.dialogueEngine.hasFlag(flag),
-      getLocalPlayerId: () => this.localMultiplayerPlayerId ?? 'local',
-      getWorldContext: () => ({
-        worldId: this.activeSaveSlot ?? undefined,
-        worldName: this.activeWorldName,
-        worldType: this.activeWorldType,
-      }),
-    });
-  }
-
-  private getOrCreateModSpawner(): ModWorldSpawner {
-    if (!this.modSpawner) {
-      this.modSpawner = this.createModSpawner();
-    }
-    return this.modSpawner;
-  }
-
-  private getLocalModPlayerId(): string {
-    return this.localMultiplayerPlayerId || 'local-player';
-  }
-
-  private mapModQuestStatus(questId: string): QuestStatus {
-    if (getQuestDefinition(questId)) {
-      return this.dialogueEngine.getQuestStatus(questId);
-    }
-    const storyState = this.storyManager.getQuestState(questId);
-    if (storyState === 'COMPLETED') return 'completed';
-    if (storyState === 'OBJECTIVE_COMPLETED') return 'ready';
-    if (storyState === 'ACTIVE') return 'active';
-    const sideState = this.sideQuestManager.getQuestState(questId);
-    if (sideState === 'COMPLETED') return 'completed';
-    if (sideState === 'ACTIVE') return 'active';
-    return 'available';
-  }
-
-  private getActiveModDefenseBonus(): number {
-    let bonus = 0;
-    for (const ef of this.activeModStatusEffects) {
-      if (ef.effectType === 'defense_boost' && ef.remainingSeconds > 0) {
-        const extra = ef.amount > 0 && ef.amount < 1 ? ef.amount : Math.max(0, (ef.multiplier || 1.25) - 1);
-        bonus = Math.max(bonus, Math.min(0.65, extra));
-      }
-    }
-    return bonus;
-  }
-
-  private applyModStatusEffect(opts: {
-    effectType: ModEventStatusEffectKind;
-    amount?: number;
-    multiplier?: number;
-    durationSeconds?: number;
-  }): boolean {
-    if (!this.controller) return false;
-    if (opts.effectType === 'heal') {
-      this.controller.heal(Math.max(1, opts.amount ?? 25));
-      this.emitHud();
-      return true;
-    }
-    if (opts.effectType === 'stamina') {
-      this.controller.restoreStamina(Math.max(1, opts.amount ?? 30));
-      this.emitHud();
-      return true;
-    }
-    const duration = Math.max(1, Math.min(600, opts.durationSeconds ?? 15));
-    const multiplier = Math.max(0.25, Math.min(4, opts.multiplier ?? 1.25));
-    const amount = opts.amount ?? 0;
-    this.activeModStatusEffects = this.activeModStatusEffects.filter(
-      (e) => e.effectType !== opts.effectType,
-    );
-    this.activeModStatusEffects.push({
-      effectType: opts.effectType,
-      amount,
-      multiplier,
-      remainingSeconds: duration,
-    });
-    this.syncModStatusMultipliers();
-    return true;
-  }
-
-  private syncModStatusMultipliers(): void {
-    let speedMultiplier = 1;
-    let staminaRegenMultiplier = 1;
-    let damageMultiplier = 1;
-    for (const ef of this.activeModStatusEffects) {
-      if (ef.remainingSeconds <= 0) continue;
-      if (ef.effectType === 'speed_boost') {
-        speedMultiplier = Math.max(speedMultiplier, ef.multiplier);
-      } else if (ef.effectType === 'stamina_regen') {
-        staminaRegenMultiplier = Math.max(staminaRegenMultiplier, ef.multiplier);
-      } else if (ef.effectType === 'damage_boost') {
-        damageMultiplier = Math.max(damageMultiplier, ef.multiplier);
-      }
-    }
-    this.controller?.setExternalStatusMultipliers({
-      speedMultiplier,
-      staminaRegenMultiplier,
-    });
-    this.combat?.setExternalDamageMultiplier(damageMultiplier);
-    this.syncEquipmentBonuses();
-  }
-
-  private updateModStatusEffects(dt: number): void {
-    if (this.activeModStatusEffects.length === 0 || !this.controller) return;
-    let expiredAny = false;
-    for (let i = this.activeModStatusEffects.length - 1; i >= 0; i--) {
-      const ef = this.activeModStatusEffects[i];
-      if (ef.effectType === 'heal_over_time' && ef.remainingSeconds > 0) {
-        const perSec = ef.amount > 0 ? ef.amount : 4;
-        this.controller.heal(perSec * dt);
-      }
-      ef.remainingSeconds -= dt;
-      if (ef.remainingSeconds <= 0) {
-        this.activeModStatusEffects.splice(i, 1);
-        expiredAny = true;
-      }
-    }
-    if (expiredAny) {
-      this.syncModStatusMultipliers();
-    }
-  }
-
-  private createModEventBridge(): ModEventBridge {
-    return {
-      getWorldId: () => this.activeSaveSlot || (this.multiplayerSessionActive ? `mp-${this.world?.seed ?? 0}` : 'world'),
-      getPlayerPosition: () => {
-        const p = this.controller?.position;
-        return p ? { x: p.x, y: p.y, z: p.z } : { x: 0, y: 0, z: 0 };
-      },
-      getPlayerLevel: () => this.playerLevel,
-      getPlayerHealth: () => ({
-        current: this.controller?.getHealth() ?? 100,
-        max: this.controller?.getMaxHealth() ?? 100,
-      }),
-      getBiomeAt: (x, z) => getBiomeAt(x, z),
-      getTimeOfDay: () => ({
-        hour: this.timeManager.getWorldHours(),
-        period: this.timeManager.getRoutinePeriod(),
-      }),
-      getWeather: () => this.weatherManager.getSnapshot().currentState,
-      getItemCount: (itemId) => this.inventoryManager.getItemCount(itemId),
-      getQuestStatus: (questId) => this.mapModQuestStatus(questId),
-      getLanguage: () => this.language,
-      resolveLocalization: (key) =>
-        getModManager().resolveLocalizationOverride(this.language, key),
-      giveItem: (itemId, count, equip) => {
-        const def = this.itemManager.getItem(itemId);
-        if (!def || count <= 0) {
-          return { added: 0 };
-        }
-        const qty = Math.max(1, Math.floor(count));
-        let added = 0;
-        for (let q = qty; q >= 1; q--) {
-          if (this.inventoryManager.canAccept(itemId, q)) {
-            this.inventoryManager.addItem(itemId, q);
-            added = q;
-            break;
-          }
-        }
-        if (added === 0) {
-          return { added: 0, itemName: this.itemManager.getName(itemId, this.language) };
-        }
-        let equipped = false;
-        if (equip) {
-          const equipRes = this.inventoryManager.equipItemById(itemId);
-          equipped = equipRes.ok && equipRes.action === 'equipped';
-        }
-        this.hasUnsavedProgress = true;
-        this.syncEquipmentBonuses();
-        this.syncEquippedWeaponFromInventory();
-        this.emitInventorySnapshot();
-        this.emitHud();
-        return {
-          added,
-          equipped,
-          itemName: this.itemManager.getName(itemId, this.language),
-        };
-      },
-      spawnWorldPickup: (opts) => {
-        if (!this.world) return false;
-        const def = this.itemManager.getItem(opts.itemId);
-        const label = def
-          ? this.itemManager.getName(def.id, this.language)
-          : opts.itemId;
-        const spawned = this.world.spawnConfiguredPickup({
-          id: `mod_pickup_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
-          itemId: opts.itemId,
-          count: Math.max(1, Math.floor(opts.count)),
-          label,
-          x: opts.x,
-          y: opts.y,
-          z: opts.z,
-          modId: opts.modId,
-          perPlayer: opts.perPlayer,
-        });
-        return Boolean(spawned);
-      },
-      giveXp: (amount) => {
-        const prev = this.playerLevel;
-        const leveledUp = this.awardXpAndCoins(Math.max(0, Math.round(amount)), 0);
-        this.hasUnsavedProgress = true;
-        return {
-          leveledUp: leveledUp || this.playerLevel > prev,
-          newLevel: this.playerLevel,
-        };
-      },
-      giveCurrency: (amount) => {
-        const gain = Math.round(amount);
-        if (!Number.isFinite(gain)) return false;
-        this.playerCoins = Math.max(0, Math.min(1_000_000, this.playerCoins + gain));
-        this.hasUnsavedProgress = true;
-        this.emitHud();
-        return true;
-      },
-      giveReputation: (amount, villageId) => {
-        if (!this.world) return false;
-        const pos = this.controller?.position ?? { x: 0, z: 0 };
-        const targetVillage =
-          (villageId
-            ? this.world.village.villages.find((v) => v.id === villageId)
-            : undefined) ??
-          this.findNearestVillageSite(pos.x, pos.z, 500) ??
-          this.world.village.villages[0];
-        if (!targetVillage) return false;
-        this.world.villageDev.addVillageProgress(targetVillage.id, 0, Math.round(amount));
-        this.hasUnsavedProgress = true;
-        this.callbacks.onFarmOrVillageStateChange?.();
-        return true;
-      },
-      unlockRecipe: (recipeId) => {
-        if (!this.craftingManager.getRecipe(recipeId)) return false;
-        this.craftingManager.unlockRecipe(recipeId);
-        this.hasUnsavedProgress = true;
-        this.emitHud();
-        return true;
-      },
-      startQuest: (questId) => {
-        if (getQuestDefinition(questId)) {
-          return this.dialogueEngine.quests.acceptQuest(questId, this.dialogueBridge);
-        }
-        if (this.storyManager.startQuest(questId, (m) => this.callbacks.onWorldNotice(m))) {
-          return true;
-        }
-        return this.sideQuestManager.acceptQuest(
-          questId,
-          this.sideQuestBridge,
-          (m) => this.callbacks.onWorldNotice(m),
-        );
-      },
-      completeQuest: (questId) => {
-        if (getQuestDefinition(questId)) {
-          return this.dialogueEngine.quests.completeQuest(questId, this.dialogueBridge, {
-            consumeItem: this.dialogueBridge.consumeItem,
-            giveItem: this.dialogueBridge.giveItem,
-            grantRewards: this.dialogueBridge.grantRewards,
-            notify: this.dialogueBridge.notify,
-          });
-        }
-        if (
-          this.storyManager.completeQuest(
-            questId,
-            this.storyBridge,
-            (m) => this.callbacks.onWorldNotice(m),
-          )
-        ) {
-          return true;
-        }
-        return this.sideQuestManager.completeQuest(
-          questId,
-          this.sideQuestBridge,
-          (m) => this.callbacks.onWorldNotice(m),
-        );
-      },
-      showNotification: (message) => {
-        this.callbacks.onWorldNotice(message);
-      },
-      playSound: (soundId) => {
-        const pos = this.controller?.position;
-        if (this.sound.playCue(soundId, pos ? { position: pos } : undefined)) {
-          return true;
-        }
-        const modSound =
-          getAudioManager().getModSoundDescriptor(soundId) ??
-          getModManager().getContentStore().getModSound(soundId);
-        if (!modSound) return false;
-        if (typeof Audio !== 'undefined' && modSound.audioPath) {
-          const levels = getAudioManager().getEffectiveCategoryLevels();
-          const busKey =
-            modSound.bus === 'ambient'
-              ? 'ambient'
-              : modSound.bus === 'ui'
-                ? 'ui'
-                : modSound.bus === 'music'
-                  ? 'music'
-                  : 'sfx';
-          const effectiveVol = Math.max(
-            0,
-            Math.min(1, (modSound.volume ?? 0.8) * (levels[busKey] ?? 1)),
-          );
-          if (effectiveVol > 0.005) {
-            void getModManager()
-              .resolveAssetDataUrl(modSound.audioPath)
-              .then((url) => {
-                if (!url) return;
-                const audio = new Audio(url);
-                audio.volume = effectiveVol;
-                void audio.play().catch(() => {});
-              })
-              .catch(() => {});
-          }
-        }
-        return true;
-      },
-      spawnEntity: (opts) => {
-        return this.getOrCreateModSpawner().spawnDynamicEntity(opts);
-      },
-      startDialogue: (npcId, treeId) => {
-        if (!this.world || !this.controller) return false;
-        const profile = this.world.npcs.engageForDialogue(npcId, this.controller.position);
-        if (!profile) return false;
-        const modNpc = this.world.npcs.getModNpc(npcId);
-        if (modNpc?.customSounds?.interactSound) {
-          getAudioManager().playModSoundRefOrId(modNpc.customSounds.interactSound, {
-            position: modNpc.position,
-          });
-        }
-        this.activeDialogueNpcId = npcId;
-        const customTree = this.world.npcs.getCustomDialogueTree(npcId);
-        const resolvedTree = customTree && treeId ? { ...customTree, id: treeId } : customTree;
-        const snapshot = this.dialogueEngine.startDialogue(profile, resolvedTree);
-        this.callbacks.onDialogueChange(snapshot);
-        return true;
-      },
-      applyStatusEffect: (opts) => this.applyModStatusEffect(opts),
-    };
-  }
-
-  private getOrCreateModEventManager(): ModEventManager {
-    if (!this.modEventManager) {
-      this.modEventManager = new ModEventManager(
-        getModManager(),
-        getModPlayerEventStore(),
-        this.createModEventBridge(),
-      );
-    }
-    return this.modEventManager;
-  }
-
-  private isolateModOperation(component: string, fn: () => void, notifyOnFail = true): boolean {
-    try {
-      fn();
-      return true;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error(`[GameEngine] Isolated mod ${component} failure:`, err);
-      getModManager().recordRuntimeError(
-        'mod_runtime',
-        component,
-        msg,
-        `MOD_${component.toUpperCase()}_EXCEPTION`,
-      );
-      if (notifyOnFail) {
-        this.callbacks.onWorldNotice(`Mod ${component} error isolated: ${msg}`);
-      }
-      return false;
-    }
   }
 
   private ensureFinitePlayerAndCamera(): void {
@@ -6958,118 +5795,8 @@ export class GameEngine {
     }
   }
 
-  private emitModEvent(triggerType: ModEventTriggerType, context: ModEventContext = {}): void {
-    if (!this.modEventManager?.isInitialized()) return;
-    this.isolateModOperation(
-      'events',
-      () => {
-        this.modEventManager?.emit(triggerType, {
-          playerId: this.getLocalModPlayerId(),
-          ...context,
-        });
-      },
-      false,
-    );
-  }
-
-  private emitModInventoryChanged(itemId?: string, delta?: number): void {
-    if (!this.modEventManager?.isInitialized()) return;
-    this.isolateModOperation(
-      'events',
-      () => {
-        this.modEventManager?.emit('inventory_changed', {
-          playerId: this.getLocalModPlayerId(),
-          ...(itemId ? { itemId } : {}),
-          ...(typeof delta === 'number' ? { inventoryDelta: delta } : {}),
-        });
-        if (!this.isRetryingPendingModRewards && (this.modEventManager?.getPendingRewardCount() ?? 0) > 0) {
-          this.isRetryingPendingModRewards = true;
-          try {
-            this.modEventManager?.retryPendingRewards('inventory_changed');
-          } finally {
-            this.isRetryingPendingModRewards = false;
-          }
-        }
-      },
-      false,
-    );
-  }
-
-  private sendHostModSpawnsSync(force = false): void {
-    if (
-      !this.multiplayerSessionActive ||
-      !this.multiplayerService ||
-      !this.isLocalMultiplayerHost() ||
-      !this.modSpawner
-    ) {
-      return;
-    }
-    const entries = this.modSpawner.exportSyncedSpawns();
-    const digest = JSON.stringify(
-      entries.map((e) => [
-        e.instanceId,
-        e.count ?? 1,
-        e.x,
-        e.y,
-        e.z,
-        e.collected ? 1 : 0,
-        e.defeated ? 1 : 0,
-      ]),
-    );
-    if (!force && digest === this.lastSyncedModSpawnsDigest) {
-      return;
-    }
-    this.lastSyncedModSpawnsDigest = digest;
-
-    if (entries.length === 0) {
-      this.multiplayerService.sendGameEvent('MOD_SPAWNS_SYNC', {
-        modSpawns: [],
-        replace: true,
-        done: true,
-      });
-      return;
-    }
-
-    // Batch under MAX_WS_MESSAGE_BYTES (4096 bytes)
-    const MAX_BATCH_JSON_BYTES = 2400;
-    const batches: SyncedModSpawnEntry[][] = [];
-    let currentBatch: SyncedModSpawnEntry[] = [];
-    let currentBytes = 0;
-    for (const entry of entries) {
-      const approxBytes = JSON.stringify(entry).length + 2;
-      if (currentBatch.length > 0 && currentBytes + approxBytes > MAX_BATCH_JSON_BYTES) {
-        batches.push(currentBatch);
-        currentBatch = [];
-        currentBytes = 0;
-      }
-      currentBatch.push(entry);
-      currentBytes += approxBytes;
-    }
-    if (currentBatch.length > 0) {
-      batches.push(currentBatch);
-    }
-
-    for (let i = 0; i < batches.length; i++) {
-      this.multiplayerService.sendGameEvent('MOD_SPAWNS_SYNC', {
-        modSpawns: batches[i],
-        replace: i === 0,
-        done: i === batches.length - 1,
-      });
-    }
-  }
-
   private wireWorldAndCombatLinks(): void {
     if (!this.world || !this.combat) return;
-    this.modSpawner?.clearAllSpawnedEntities();
-    this.modSpawner = this.createModSpawner();
-    this.world.setModChunkHooks({
-      onActivate: (chunkKey) => {
-        this.modSpawner?.onChunkActivated(chunkKey);
-      },
-      onDeactivate: (chunkKey) => {
-        this.modSpawner?.onChunkDeactivated(chunkKey);
-      },
-    });
     this.combat.setWildlifeManager(this.world.wildlife);
     this.combat.setWorldQueryCallbacks({
       isChunkLoaded: (cx, cz) => this.world?.chunkManager.isChunkLoaded(cx, cz) ?? true,
@@ -7105,7 +5832,6 @@ export class GameEngine {
       this.entityRegistry.markQuestCancelled(questId);
       this.combat?.releaseQuestTargets(questId);
       this.syncAuthoritativeEntities(true);
-      this.emitModEvent('quest_failed', { questId, questStatus: 'available' });
     });
     this.dialogueEngine.quests.setOnQuestUpdated((questId, status, stepIndex) => {
       if (status === 'completed') {
@@ -7117,26 +5843,6 @@ export class GameEngine {
       this.syncAuthoritativeEntities(true);
 
       const questDef = getQuestDefinition(questId);
-      if (status === 'active') {
-        this.emitModEvent('quest_started', {
-          questId,
-          ...(questDef?.giverNpcId ? { npcId: questDef.giverNpcId } : {}),
-          questStatus: status,
-        });
-      } else if (status === 'completed') {
-        this.emitModEvent('quest_completed', {
-          questId,
-          ...(questDef?.giverNpcId ? { npcId: questDef.giverNpcId } : {}),
-          questStatus: status,
-        });
-        if (questDef?.giverNpcId) {
-          this.emitModEvent('npc_quest_completed', {
-            questId,
-            npcId: questDef.turnInNpcId ?? questDef.giverNpcId,
-            questStatus: status,
-          });
-        }
-      }
       if (!this.multiplayerSessionActive) {
         if (status === 'completed') {
           ProfileManager.recordGameplayDelta({
@@ -7197,31 +5903,7 @@ export class GameEngine {
       },
     });
     this.world.wildlife.setCallbacks({
-      onAnimalKilled: (animalId, species, position, drops, killMeta) => {
-        const causedByPlayer = killMeta?.causedByPlayer ?? false;
-        const isEnv = Boolean(killMeta?.isEnvironmentalDeath);
-        const weaponId =
-          killMeta?.weaponId ??
-          (causedByPlayer ? this.combat?.getEquippedWeapon()?.stats.id : undefined);
-        const killCtx: ModEventContext = {
-          victimEntityId: animalId,
-          victimType: species,
-          victimModId: killMeta?.modId,
-          entityCategory: 'animal',
-          weaponId,
-          killerId:
-            killMeta?.killerSourceId ??
-            (causedByPlayer ? this.getLocalModPlayerId() : undefined),
-          causedByPlayer,
-          isEnvironmentalDeath: isEnv,
-          position: { x: position.x, y: position.y, z: position.z },
-          triggerInstanceId: `kill:${animalId}:${Math.round(this.elapsed * 100)}`,
-        };
-        this.emitModEvent('entity_killed', killCtx);
-        this.emitModEvent('animal_killed', killCtx);
-        if (weaponId && causedByPlayer && !isEnv) {
-          this.emitModEvent('entity_killed_with_weapon', killCtx);
-        }
+      onAnimalKilled: (animalId, species, position, drops) => {
         if (this.multiplayerSessionActive) {
           if (this.isLocalMultiplayerHost()) {
             for (let i = 0; i < drops.length; i++) {
@@ -7272,7 +5954,7 @@ export class GameEngine {
           xpGained: 12,
         });
       },
-      onPredatorHitPlayer: (animalId, _species, damage) => {
+      onPredatorHitPlayer: (_animalId, _species, damage) => {
         if (!this.controller || !this.combat) return;
         if (this.activeWorldType === 'creative' || this.isSleeping) return;
         const res = this.combat.playerHealth.applyDamage(damage, false, false);
@@ -7291,22 +5973,9 @@ export class GameEngine {
             sourceKind: 'animal',
           });
         }
-        if (res.finalAmount > 0) {
-          this.emitModEvent('player_damaged', {
-            damageAmount: res.finalAmount,
-            damageType: 'physical',
-            entityId: animalId,
-            position: {
-              x: this.controller.position.x,
-              y: this.controller.position.y,
-              z: this.controller.position.z,
-            },
-          });
-        }
         this.emitHud();
         if (res.killed || this.controller.getHealth() <= 0) {
           this.sound.playPlayerDefeat();
-          this.pendingRespawnEvent = true;
           this.resetPlayerPosition();
           this.combat.resetPlayerAndAggro();
           if (this.multiplayerSessionActive && this.multiplayerService) {
@@ -7483,25 +6152,6 @@ export class GameEngine {
         .map((b) => ({ ...b })),
     ];
 
-    const currentModMeta = getModManager().getActiveWorldModMetadata();
-    const mergedModMetadata: WorldModMetadataSnapshot = (() => {
-      if (
-        !this.worldPreservedModMetadata ||
-        currentModMeta.selectionMode === 'vanilla'
-      ) {
-        return currentModMeta;
-      }
-      const presentIds = new Set(currentModMeta.mods.map((m) => m.modId));
-      const extras = this.worldPreservedModMetadata.mods.filter(
-        (m) => !presentIds.has(m.modId),
-      );
-      if (extras.length === 0) return currentModMeta;
-      return {
-        ...currentModMeta,
-        mods: [...currentModMeta.mods, ...extras],
-      };
-    })();
-
     return {
       worldId: this.activeSaveSlot,
       worldName: this.activeWorldName,
@@ -7567,8 +6217,6 @@ export class GameEngine {
         waypoint: this.waypoint ? { ...this.waypoint } : null,
         npcStates: this.world.npcs.exportSaveNpcStates(),
         playerBuildings: mergedBuildings,
-        ...(this.modSpawner ? { modSpawnState: this.modSpawner.exportSaveState() } : {}),
-        ...(this.modEventManager ? { modEventState: this.modEventManager.exportWorldState() } : {}),
       },
       camera: {
         ...this.cameraSettings,
@@ -7580,8 +6228,6 @@ export class GameEngine {
       audio: {
         footstepVolume: this.footstepVolume,
       },
-      modMetadata: mergedModMetadata,
-      playerModEventState: getModPlayerEventStore().exportSnapshot(),
     };
   }
 
@@ -7589,16 +6235,11 @@ export class GameEngine {
     return this.multiplayerSessionActive;
   }
 
-  public isSafeRecoveryMode(): boolean {
-    return this.safeRecoveryModeActive;
-  }
-
   public isLanTransportActive(): boolean {
     return this.multiplayerService?.getActiveMode?.() === 'lan';
   }
 
   public canPersistLocalWorld(): boolean {
-    if (this.safeRecoveryModeActive) return false;
     if (!this.multiplayerSessionActive) return true;
     return this.isLanTransportActive() && this.isLocalMultiplayerHost();
   }
@@ -7631,16 +6272,7 @@ export class GameEngine {
 
   public saveToSlot(slotId: SaveSlotId, silent = false): boolean {
     if (!this.controller || !this.world) return false;
-    if (this.safeRecoveryModeActive && !this.multiplayerSessionActive) {
-      if (slotId === this.activeSaveSlot || slotId === 'autosave') {
-        if (!silent) {
-          this.callbacks.onWorldNotice(
-            UI_TEXT[this.language].modsSafeRecoveryReadOnlyNotice,
-          );
-        }
-        return false;
-      }
-    } else if (!this.canPersistLocalWorld()) {
+    if (!this.canPersistLocalWorld()) {
       return false;
     }
 
@@ -7654,7 +6286,7 @@ export class GameEngine {
       }
       return false;
     }
-    if (slotId !== 'autosave' && !this.safeRecoveryModeActive) {
+    if (slotId !== 'autosave') {
       this.activeSaveSlot = slotId;
       if (this.multiplayerSessionActive && this.canPersistLocalWorld()) {
         this.hostLanWorldSlotId = slotId;
@@ -7672,12 +6304,6 @@ export class GameEngine {
   }
 
   public quickSave(): boolean {
-    if (this.safeRecoveryModeActive) {
-      this.callbacks.onWorldNotice(
-        UI_TEXT[this.language].modsSafeRecoveryReadOnlyNotice,
-      );
-      return false;
-    }
     return this.saveCurrentWorld(false);
   }
 
@@ -8131,9 +6757,6 @@ export class GameEngine {
       } else if (ev.type === 'connection-changed') {
         if (ev.state === 'connected') {
           this.syncLocalMultiplayerState(0.05, true);
-          if (this.isLocalMultiplayerHost()) {
-            this.sendHostModSpawnsSync(true);
-          }
         }
       } else if (ev.type === 'host-transferred') {
         this.updateMultiplayerAuthorityMode();
@@ -8239,10 +6862,6 @@ export class GameEngine {
             this.callbacks.onWorldNotice(
               `${UI_TEXT[this.language].profileStatLevel} ${this.playerLevel}!`,
             );
-            this.emitModEvent('player_level_reached', {
-              playerLevel: this.playerLevel,
-              playerId: this.getLocalModPlayerId(),
-            });
           }
           this.emitHud();
         }
@@ -8327,7 +6946,6 @@ export class GameEngine {
             }
             if (ev.vitals.isDead) {
               this.sound.playPlayerDefeat();
-              this.pendingRespawnEvent = true;
               this.resetPlayerPosition();
               this.combat.resetPlayerAndAggro();
               this.multiplayerService?.sendGameEvent('player:respawn', {});
@@ -8594,12 +7212,6 @@ export class GameEngine {
         this.world.buildings.restoreSavedBuildings(
           hydrated,
           this.world.chunkManager.getActiveChunkKeys(),
-        );
-      }
-      if (Array.isArray(snap.modSpawns) && !this.isLocalMultiplayerHost()) {
-        this.getOrCreateModSpawner().applyHostSyncedSpawns(
-          snap.modSpawns,
-          this.localMultiplayerPlayerId ?? undefined,
         );
       }
       if (Array.isArray(snap.villagesDev)) {
@@ -9269,47 +7881,12 @@ export class GameEngine {
         if (pickedUpBy === this.localMultiplayerPlayerId) return;
         const pickupId = typeof data.pickupId === 'string' ? data.pickupId : '';
         if (!pickupId) return;
-        if (data.perPlayer) {
-          this.modSpawner?.handleRemotePickupCollected(
-            pickupId,
-            pickedUpBy,
-            this.localMultiplayerPlayerId ?? 'local',
-          );
-        } else {
+        if (!data.perPlayer) {
           if (data.isPlayerDrop) {
             this.world.removePickupById(pickupId);
           } else {
             this.world.markPickupCollectedRemote(pickupId);
           }
-          this.modSpawner?.handleRemotePickupCollected(
-            pickupId,
-            pickedUpBy,
-            this.localMultiplayerPlayerId ?? 'local',
-          );
-        }
-        break;
-      }
-
-      case 'MOD_SPAWNS_SYNC': {
-        if (this.isLocalMultiplayerHost()) return;
-        const incoming = Array.isArray(data.modSpawns)
-          ? (data.modSpawns as SyncedModSpawnEntry[])
-          : null;
-        if (!incoming) return;
-        if (data.replace !== false) {
-          this.pendingModSpawnBatch = [];
-        }
-        for (const item of incoming) {
-          if (item && typeof item.instanceId === 'string') {
-            this.pendingModSpawnBatch.push(item);
-          }
-        }
-        if (data.done !== false) {
-          this.getOrCreateModSpawner().applyHostSyncedSpawns(
-            this.pendingModSpawnBatch,
-            this.localMultiplayerPlayerId ?? undefined,
-          );
-          this.pendingModSpawnBatch = [];
         }
         break;
       }
@@ -9739,8 +8316,7 @@ export class GameEngine {
     this.isSleeping = false;
     this.sleepTimer = 0;
 
-    // 1. Capture any unloaded modded slots/quests/buildings before restoring active registries
-    this.worldPreservedModMetadata = data.modMetadata ?? null;
+    // Preserve any unknown legacy slots/quests/buildings safely without crashing
     this.preservedUnloadedInventorySlots = (data.inventory?.slots ?? []).filter(
       (s) => !this.itemManager.getItem(s.itemId),
     );
@@ -9891,32 +8467,17 @@ export class GameEngine {
     this.emitHud();
   }
 
-  public async loadFromSlot(
-    slotId: SaveSlotId,
-    loadOptions?: {
-      safeRecoveryMode?: boolean;
-      overrideModSelection?: {
-        selectionMode: 'vanilla' | 'custom';
-        selectedMods: WorldModSelectionEntry[];
-      };
-    },
-  ): Promise<boolean> {
+  public async loadFromSlot(slotId: SaveSlotId): Promise<boolean> {
     if (this.multiplayerSessionActive) return false;
-    this.modBootSessionToken += 1;
-    const sessionToken = this.modBootSessionToken;
-    this.safeRecoveryModeActive = Boolean(loadOptions?.safeRecoveryMode);
+    this.postWorldSessionToken += 1;
+    const sessionToken = this.postWorldSessionToken;
 
-    const modMode: StartupModMode = this.safeRecoveryModeActive
-      ? 'safe_no_mods'
-      : loadOptions?.overrideModSelection?.selectionMode === 'vanilla'
-        ? 'vanilla'
-        : 'modded';
     this.clearCoreStartupWatchdog();
     this.startupTimedOut = false;
     this.stepStartTimes.clear();
     this.worldStartupEpoch += 1;
     this.startupDiagnostics = {
-      ...createInitialStartupDiagnostics(modMode, true),
+      ...createInitialStartupDiagnostics(true),
       contextsCreated: this.webglContextsCreatedCount,
       platformLabel: detectRuntimePlatformLabel(),
       renderDiagMode: this.getRenderDiagnosticMode(),
@@ -9959,34 +8520,6 @@ export class GameEngine {
     }
     this.recordCheckpoint('Reading save slot data', 'SUCCESS');
 
-    const selectionToApply = this.safeRecoveryModeActive
-      ? { selectionMode: 'vanilla' as const, selectedMods: [] }
-      : loadOptions?.overrideModSelection
-        ? loadOptions.overrideModSelection
-        : res.data.modMetadata
-          ? {
-              selectionMode:
-                res.data.modMetadata.selectionMode === 'vanilla' &&
-                !res.data.modMetadata.mods.some((m) => m.enabled !== false)
-                  ? ('vanilla' as const)
-                  : res.data.modMetadata.mods.length > 0
-                    ? ('custom' as const)
-                    : ('vanilla' as const),
-              selectedMods: res.data.modMetadata.mods.map((m, idx) => ({
-                modId: m.modId,
-                enabled: m.enabled !== false,
-                loadOrder: m.loadOrder ?? idx,
-              })),
-            }
-          : { selectionMode: 'vanilla' as const, selectedMods: [] };
-
-    const resolvedModsMode: StartupModMode = this.safeRecoveryModeActive
-      ? 'safe_no_mods'
-      : selectionToApply.selectionMode === 'vanilla'
-        ? 'vanilla'
-        : 'modded';
-    this.patchStartupDiagnostics({ modsMode: resolvedModsMode });
-
     this.sound.unlock();
     this.sound.playUiClick();
 
@@ -10018,7 +8551,7 @@ export class GameEngine {
       return false;
     }
 
-    // Step 8: Display playable world BEFORE initializing optional NPC quests / mods / assets / spawns
+    // Step 8: Display playable world BEFORE initializing optional NPC quests
     this.input?.setTouchMode(this.touchModeEnabled);
     this.worldLifecycleState = 'GAMEPLAY';
     this.setPhase('playing');
@@ -10033,26 +8566,14 @@ export class GameEngine {
 
     const loadedWorldId = this.activeSaveSlot || res.data.meta.slotId || 'world';
     this.callbacks.onWorldNotice(
-      this.safeRecoveryModeActive
-        ? UI_TEXT[this.language].modsSafeRecoveryEnteredNotice
-        : UI_TEXT[this.language].loadedNotice(
-            res.data.meta.worldName || this.getSlotDisplayName(slotId),
-          ),
+      UI_TEXT[this.language].loadedNotice(
+        res.data.meta.worldName || this.getSlotDisplayName(slotId),
+      ),
     );
 
-    // Steps 9-12: Async non-blocking optional NPCs/quests -> mod init -> assets -> events -> spawns
-    this.scheduleAsyncModInitialization({
+    this.schedulePostWorldTasks({
       sessionToken,
       worldId: loadedWorldId,
-      lifecycle: 'world_load',
-      modsMode: resolvedModsMode,
-      selectionToApply,
-      safeRecoveryMode: this.safeRecoveryModeActive,
-      isMultiplayer: false,
-      isHost: true,
-      isRemoteClient: false,
-      savedData: res.data,
-      saveCompatEvalRequired: true,
     });
     return true;
   }
@@ -10065,14 +8586,12 @@ export class GameEngine {
 
   public async createNewWorld(options: NewWorldOptions): Promise<boolean> {
     this.multiplayerSessionActive = false;
-    this.safeRecoveryModeActive = false;
     this.clearCoreStartupWatchdog();
     this.startupTimedOut = false;
     this.stepStartTimes.clear();
     this.worldStartupEpoch += 1;
-    this.modBootSessionToken += 1;
-    const sessionToken = this.modBootSessionToken;
-    this.worldPreservedModMetadata = null;
+    this.postWorldSessionToken += 1;
+    const sessionToken = this.postWorldSessionToken;
     this.preservedUnloadedInventorySlots = [];
     this.preservedUnloadedActiveQuests = [];
     this.preservedUnloadedCompletedQuests = [];
@@ -10080,9 +8599,8 @@ export class GameEngine {
     this.authoritativeMultiplayerConfig = null;
     this.teardownMultiplayerSync();
 
-    const modsMode: StartupModMode = options.modMode === 'vanilla' ? 'vanilla' : 'modded';
     this.startupDiagnostics = {
-      ...createInitialStartupDiagnostics(modsMode, true),
+      ...createInitialStartupDiagnostics(true),
       contextsCreated: this.webglContextsCreatedCount,
       platformLabel: detectRuntimePlatformLabel(),
       renderDiagMode: this.getRenderDiagnosticMode(),
@@ -10222,7 +8740,7 @@ export class GameEngine {
       return false;
     }
 
-    // Step 8: Display playable world IMMEDIATELY before saving / procedural quests / mods / assets / spawns
+    // Step 8: Display playable world IMMEDIATELY before saving / procedural quests
     this.input?.setTouchMode(this.touchModeEnabled);
     this.worldLifecycleState = 'GAMEPLAY';
     this.setPhase('playing');
@@ -10242,20 +8760,9 @@ export class GameEngine {
       console.warn('[GameEngine] Initial lightweight world save failed cleanly:', saveErr);
     }
 
-    // Steps 9-12: Async non-blocking optional NPCs/quests -> mod init -> assets -> entities/events -> spawns
-    this.scheduleAsyncModInitialization({
+    this.schedulePostWorldTasks({
       sessionToken,
       worldId,
-      lifecycle: 'new_world',
-      modsMode,
-      selectionToApply:
-        options.modMode === 'vanilla'
-          ? { selectionMode: 'vanilla', selectedMods: [] }
-          : { selectionMode: 'custom', selectedMods: options.selectedMods ?? [] },
-      safeRecoveryMode: false,
-      isMultiplayer: false,
-      isHost: true,
-      isRemoteClient: false,
       persistInitialSaveAfterInit: true,
     });
     return true;
@@ -10271,59 +8778,26 @@ export class GameEngine {
     worldWeather?: AuthoritativeWorldWeatherState;
     localPlayerId?: string;
     players?: MultiplayerPlayer[];
-    modMetadata?: WorldModMetadataSnapshot;
     hostWorldSlotId?: SaveSlotId | null;
     savedWorldData?: SaveGameData | null;
   }): Promise<boolean> {
     this.multiplayerSessionActive = true;
-    this.safeRecoveryModeActive = false;
     this.clearCoreStartupWatchdog();
     this.startupTimedOut = false;
     this.stepStartTimes.clear();
     this.worldStartupEpoch += 1;
-    this.modBootSessionToken += 1;
-    const sessionToken = this.modBootSessionToken;
-    this.worldPreservedModMetadata = null;
+    this.postWorldSessionToken += 1;
+    const sessionToken = this.postWorldSessionToken;
     this.preservedUnloadedInventorySlots = [];
     this.preservedUnloadedActiveQuests = [];
     this.preservedUnloadedCompletedQuests = [];
     this.preservedUnloadedBuildings = [];
     this.startupDiagnostics = {
-      ...createInitialStartupDiagnostics('multiplayer', true),
+      ...createInitialStartupDiagnostics(true),
       contextsCreated: this.webglContextsCreatedCount,
       platformLabel: detectRuntimePlatformLabel(),
       renderDiagMode: this.getRenderDiagnosticMode(),
     };
-    this.recordCheckpoint('Validating multiplayer mod compatibility', 'START');
-    this.patchStartupDiagnostics({ lastStep: 'Validating multiplayer mod compatibility...' });
-
-    try {
-      await this.withAsyncTimeout(
-        getModManager().initialize(),
-        'Initializing mods for multiplayer',
-        7_000,
-      );
-      await this.withAsyncTimeout(
-        getModManager().clearWorldModScope(),
-        'Clearing previous world mod scope',
-        5_000,
-      );
-      this.recordCheckpoint('Validating multiplayer mod compatibility', 'SUCCESS');
-    } catch (err) {
-      const isTimedOut = Boolean(
-        err && typeof err === 'object' && (err as { isTimeout?: boolean }).isTimeout,
-      );
-      this.multiplayerSessionActive = false;
-      this.failWorldStartup(
-        'world',
-        'Validating multiplayer mod compatibility',
-        err,
-        'multiplayer',
-        'Validating multiplayer mod compatibility',
-        isTimedOut,
-      );
-      return false;
-    }
     const room = this.multiplayerService?.getRoomState();
     const localId =
       options.localPlayerId ?? this.multiplayerService?.getLocalPlayerId() ?? null;
@@ -10334,35 +8808,6 @@ export class GameEngine {
         room.hostId === localId,
     );
     const saved = isLanHost ? (options.savedWorldData ?? null) : null;
-    const remoteModMeta = options.modMetadata ?? saved?.modMetadata;
-    const mpMode: 'lan' | 'online' = this.isLanTransportActive() ? 'lan' : 'online';
-    const mpCompat = getModManager().evaluateMultiplayerCompatibility(
-      mpMode,
-      remoteModMeta,
-    );
-    if (!mpCompat.compatible) {
-      const protocolReport = evaluateMultiplayerHostClientCompatibility(
-        remoteModMeta,
-        getModManager().getActiveWorldModMetadata(),
-      );
-      const firstErr = mpCompat.issues.find((i) => i.severity === 'error');
-      const detailedSummary = !protocolReport.compatible
-        ? formatMultiplayerModRejectionMessage(protocolReport)
-        : (firstErr?.message ?? UI_TEXT[this.language].mpModCompatMismatchTitle);
-      this.multiplayerSessionActive = false;
-      this.multiplayerService?.disconnect();
-      this.clearStartupWorldFailure();
-      this.callbacks.onWorldNotice(detailedSummary);
-      return false;
-    }
-    if (mpCompat.hasWarnings) {
-      const warnCount = mpCompat.issues.filter((i) => i.severity !== 'info').length;
-      if (warnCount > 0) {
-        this.callbacks.onWorldNotice(
-          UI_TEXT[this.language].modsCompatWarningNotice(warnCount),
-        );
-      }
-    }
 
     const cleanName =
       saved?.meta.worldName || options.worldName.trim() || 'Oakhollow Co-op';
@@ -10653,9 +9098,6 @@ export class GameEngine {
         this.playerLevel = Math.max(1, cachedProg.level);
       }
     }
-    const isHostRole = Boolean(room && localId && room.hostId === localId);
-    this.lastSyncedModSpawnsDigest = '';
-    this.pendingModSpawnBatch = [];
     const mpWorldId = this.hostLanWorldSlotId || `mp-${this.world.seed}`;
 
     const cachedSnap = this.multiplayerService?.getLatestWorldSnapshot?.();
@@ -10693,29 +9135,9 @@ export class GameEngine {
       }
     }
 
-    const mpSelection =
-      remoteModMeta && remoteModMeta.mods.length > 0
-        ? {
-            selectionMode: 'custom' as const,
-            selectedMods: remoteModMeta.mods.map((m, idx) => ({
-              modId: m.modId,
-              enabled: m.enabled !== false,
-              loadOrder: m.loadOrder ?? idx,
-            })),
-          }
-        : { selectionMode: 'vanilla' as const, selectedMods: [] };
-
-    this.scheduleAsyncModInitialization({
+    this.schedulePostWorldTasks({
       sessionToken,
       worldId: mpWorldId,
-      lifecycle: saved ? 'world_load' : 'new_world',
-      modsMode: mpSelection.selectionMode === 'custom' ? 'modded' : 'vanilla',
-      selectionToApply: mpSelection,
-      safeRecoveryMode: false,
-      isMultiplayer: true,
-      isHost: isHostRole,
-      isRemoteClient: !isHostRole,
-      savedData: saved,
     });
     return true;
   }
@@ -10731,13 +9153,10 @@ export class GameEngine {
 
   public returnToMainMenu(): void {
     this.multiplayerSessionActive = false;
-    this.safeRecoveryModeActive = false;
-    this.worldPreservedModMetadata = null;
     this.preservedUnloadedInventorySlots = [];
     this.preservedUnloadedActiveQuests = [];
     this.preservedUnloadedCompletedQuests = [];
     this.preservedUnloadedBuildings = [];
-    void getModManager().clearWorldModScope();
     this.hostLanWorldSlotId = null;
     this.authoritativeMultiplayerConfig = null;
     this.teardownMultiplayerSync();
@@ -10783,17 +9202,6 @@ export class GameEngine {
       this.timeManager.getWorldHours(),
     );
     this.emitHud();
-    if (this.pendingRespawnEvent) {
-      this.pendingRespawnEvent = false;
-      this.emitModEvent('player_respawn', {
-        position: {
-          x: this.controller.position.x,
-          y: this.controller.position.y,
-          z: this.controller.position.z,
-        },
-        triggerInstanceId: `respawn:${this.getLocalModPlayerId()}:${Math.round(this.elapsed * 100)}`,
-      });
-    }
   }
 
   private syncWorldTimeImmediate(): void {
@@ -11737,7 +10145,6 @@ export class GameEngine {
         this.tickErrorLastLogMs = now;
         const msg = err instanceof Error ? err.message : String(err);
         console.error('[GameEngine] Frame tick error recovered:', err);
-        getModManager().recordRuntimeError('mod_runtime', 'tick', msg, 'TICK_FRAME_EXCEPTION');
         this.patchStartupDiagnostics({
           lastError: `Frame tick error: ${msg}`,
         });
@@ -11896,59 +10303,9 @@ export class GameEngine {
       );
     } catch (err) {
       const nowMs = performance.now();
-      if (nowMs - this.modLoopErrorLastLogMs > 2500) {
-        this.modLoopErrorLastLogMs = nowMs;
+      if (nowMs - this.combatLoopErrorLastLogMs > 2500) {
+        this.combatLoopErrorLastLogMs = nowMs;
         console.error('[GameEngine] Isolated combat.update failure:', err);
-      }
-    }
-
-    try {
-      this.modSpawner?.update(dt, this.elapsed);
-      if (this.modSpawner) {
-        const pendingNow = this.modSpawner.getRuntimeDebugSummary().pendingConditionCount;
-        if (pendingNow !== this.lastPendingConditionCount) {
-          this.lastPendingConditionCount = pendingNow;
-          this.startupDiagnostics.pendingConditionalSpawns = pendingNow;
-        }
-      }
-    } catch (err) {
-      const nowMs = performance.now();
-      if (nowMs - this.modLoopErrorLastLogMs > 2500) {
-        this.modLoopErrorLastLogMs = nowMs;
-        const msg = err instanceof Error ? err.message : String(err);
-        console.error('[GameEngine] Isolated modSpawner.update failure:', err);
-        getModManager().recordRuntimeError('mod_runtime', 'spawns', msg, 'MOD_SPAWNER_UPDATE_EXCEPTION');
-      }
-    }
-
-    try {
-      this.updateModStatusEffects(dt);
-    } catch (err) {
-      const nowMs = performance.now();
-      if (nowMs - this.modLoopErrorLastLogMs > 2500) {
-        this.modLoopErrorLastLogMs = nowMs;
-        console.error('[GameEngine] Isolated mod status effect failure:', err);
-      }
-    }
-
-    try {
-      this.modEventManager?.update(dt);
-      this.modEventManager?.updatePlayerPosition(px, this.controller.position.y, pz);
-    } catch (err) {
-      const nowMs = performance.now();
-      if (nowMs - this.modLoopErrorLastLogMs > 2500) {
-        this.modLoopErrorLastLogMs = nowMs;
-        const msg = err instanceof Error ? err.message : String(err);
-        console.error('[GameEngine] Isolated modEventManager.update failure:', err);
-        getModManager().recordRuntimeError('mod_runtime', 'events', msg, 'MOD_EVENT_UPDATE_EXCEPTION');
-      }
-    }
-
-    if (this.multiplayerSessionActive && this.isLocalMultiplayerHost()) {
-      this.modSpawnSyncCheckTimer += dt;
-      if (this.modSpawnSyncCheckTimer >= 0.75) {
-        this.modSpawnSyncCheckTimer = 0;
-        this.sendHostModSpawnsSync(false);
       }
     }
     this.timeManager.update(dt);
@@ -12705,23 +11062,11 @@ export class GameEngine {
         this.controller.position,
       );
       if (profile) {
-        const modNpc = this.world.npcs.getModNpc(target.id);
-        if (modNpc?.customSounds?.interactSound) {
-          getAudioManager().playModSoundRefOrId(modNpc.customSounds.interactSound, {
-            position: modNpc.position,
-          });
-        }
         this.activeDialogueNpcId = target.id;
-        this.emitModEvent('npc_interaction', {
-          npcId: target.id,
-          npcModId: profile.modId,
-          position: { x: target.x, y: target.y, z: target.z },
-        });
         if (this.multiplayerSessionActive) {
           this.multiplayerService?.sendNpcDialogueState?.(target.id, 'talking');
         }
-        const customTree = this.world.npcs.getCustomDialogueTree(target.id);
-        const snapshot = this.dialogueEngine.startDialogue(profile, customTree);
+        const snapshot = this.dialogueEngine.startDialogue(profile);
         this.callbacks.onDialogueChange(snapshot);
       }
       return;
@@ -12791,27 +11136,6 @@ export class GameEngine {
         });
       }
       this.emitInventorySnapshot();
-      const herbPos = { x: target.x, y: target.y, z: target.z };
-      this.emitModEvent('item_collected', {
-        itemId: 'meadow-herb',
-        count: 1,
-        position: herbPos,
-      });
-      this.emitModEvent('resource_gathered', {
-        itemId: 'meadow-herb',
-        resourceKind: 'meadow-herb',
-        count: 1,
-        position: herbPos,
-        success: true,
-      });
-      if (herbSeedRoll) {
-        this.emitModEvent('item_collected', {
-          itemId: herbSeedRoll,
-          count: 1,
-          position: herbPos,
-        });
-      }
-      this.emitModInventoryChanged('meadow-herb', 1);
       this.nearbyInteractable = null;
       this.lastNearbyId = null;
       this.dialogueEngine.quests.update(this.dialogueBridge, (msg) =>
@@ -12847,19 +11171,11 @@ export class GameEngine {
       this.sound.playItemPickup(pickupCategory, target);
       this.spawnDustBurst(target.x, target.y, target.z, 6);
       this.inventoryManager.addItem(target.itemId, qty);
-      if (target.isModSpawn) {
-        this.modSpawner?.handlePickupCollected(
-          target.id,
-          this.localMultiplayerPlayerId ?? 'local',
-        );
-      }
       if (this.multiplayerSessionActive && this.multiplayerService) {
         this.multiplayerService.sendGameEvent('ITEM_PICKED_UP', {
           pickupId: target.id,
           itemId: target.itemId,
           count: qty,
-          ...(target.isModSpawn ? { isModSpawn: true } : {}),
-          ...(target.perPlayerPickup ? { perPlayer: true } : {}),
           x: Math.round(target.x * 100) / 100,
           y: Math.round(target.y * 100) / 100,
           z: Math.round(target.z * 100) / 100,
@@ -12867,12 +11183,6 @@ export class GameEngine {
       }
       this.syncEquippedWeaponFromInventory();
       this.emitInventorySnapshot();
-      this.emitModEvent('item_collected', {
-        itemId: target.itemId,
-        count: qty,
-        position: { x: target.x, y: target.y, z: target.z },
-      });
-      this.emitModInventoryChanged(target.itemId, qty);
       this.nearbyInteractable = null;
       this.lastNearbyId = null;
       if (target.id.startsWith('story-clue-')) {
@@ -13023,65 +11333,10 @@ export class GameEngine {
       }
       this.spawnDustBurst(target.x, target.y + 0.5, target.z, 6);
       this.emitInventorySnapshot();
-      const resPos = { x: target.x, y: target.y, z: target.z };
-      const toolUsedId = bestTool?.definition.id ?? matchingToolKind ?? undefined;
-      this.emitModEvent('resource_gathered', {
-        itemId: res.itemId,
-        resourceKind: res.itemId,
-        blockType: res.itemId,
-        toolId: toolUsedId,
-        count: finalCount,
-        position: resPos,
-        success: true,
-        triggerInstanceId: `gather:${target.id}:${Math.round(this.elapsed * 100)}`,
-      });
-      this.emitModEvent('item_collected', {
-        itemId: res.itemId,
-        count: finalCount,
-        position: resPos,
-      });
-      if (grantedBonusSeedId) {
-        this.emitModEvent('item_collected', {
-          itemId: grantedBonusSeedId,
-          count: 1,
-          position: resPos,
-        });
-      }
       if (res.depleted) {
-        const destroyCtx: ModEventContext = {
-          entityId: target.id,
-          blockType: res.itemId,
-          resourceKind: res.itemId,
-          toolId: toolUsedId,
-          position: resPos,
-          success: true,
-          triggerInstanceId: `destroy:${target.id}:${Math.round(this.elapsed * 100)}`,
-        };
-        this.emitModEvent('object_destroyed', destroyCtx);
-        if (res.itemId === 'wood' || res.itemId === 'driftwood') {
-          this.emitModEvent('tree_chopped', destroyCtx);
-        } else if (
-          res.itemId === 'copper-ore' ||
-          res.itemId === 'iron-ore' ||
-          res.itemId === 'silver-ore' ||
-          res.itemId === 'gold-ore' ||
-          res.itemId === 'coal' ||
-          res.itemId === 'rare-mineral'
-        ) {
-          this.emitModEvent('ore_mined', destroyCtx);
-          this.emitModEvent('block_broken', destroyCtx);
-        } else if (
-          res.itemId === 'stone' ||
-          res.itemId === 'sand' ||
-          res.itemId === 'clay' ||
-          res.itemId === 'gravel'
-        ) {
-          this.emitModEvent('block_broken', destroyCtx);
-        }
         this.nearbyInteractable = null;
         this.lastNearbyId = null;
       }
-      this.emitModInventoryChanged(res.itemId, finalCount);
       this.dialogueEngine.quests.update(this.dialogueBridge, (msg) =>
         this.callbacks.onWorldNotice(msg),
       );
@@ -13159,14 +11414,6 @@ export class GameEngine {
       this.spawnDustBurst(target.x, target.y + 0.6, target.z, 7);
       this.emitInventorySnapshot();
       this.syncEquippedWeaponFromInventory();
-      for (const entry of res.loot) {
-        this.emitModEvent('item_collected', {
-          itemId: entry.itemId,
-          count: entry.count,
-          position: { x: target.x, y: target.y, z: target.z },
-        });
-      }
-      this.emitModInventoryChanged();
       this.nearbyInteractable = null;
       this.lastNearbyId = null;
       this.dialogueEngine.quests.update(this.dialogueBridge, (msg) =>
@@ -13260,12 +11507,6 @@ export class GameEngine {
         this.inventoryManager.addItem(prod.itemId, prod.count);
         this.hasUnsavedProgress = true;
         this.emitInventorySnapshot();
-        this.emitModEvent('item_collected', {
-          itemId: prod.itemId,
-          count: prod.count,
-          position: { x: target.x, y: target.y, z: target.z },
-        });
-        this.emitModInventoryChanged(prod.itemId, prod.count);
         this.dialogueEngine.quests.update(this.dialogueBridge, (msg) =>
           this.callbacks.onWorldNotice(msg),
         );
@@ -13680,7 +11921,6 @@ export class GameEngine {
       nearbyPlayerStructureId: !this.buildModeActive
         ? (this.world.buildings.getNearestManageableStructure(pos.x, pos.y, pos.z, 5.2)?.id ?? null)
         : null,
-      safeRecoveryMode: this.safeRecoveryModeActive || undefined,
     });
   }
 

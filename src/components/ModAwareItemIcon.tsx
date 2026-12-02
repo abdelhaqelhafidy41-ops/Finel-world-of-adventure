@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import {
   Apple,
   Backpack,
@@ -16,10 +16,8 @@ import {
 } from 'lucide-react';
 import { ItemManager } from '../game/inventory/ItemManager';
 import type { ItemIconKey } from '../game/inventory/inventoryTypes';
-import { ModManager } from '../game/mods/ModManager';
 
 const sharedItemManager = new ItemManager();
-const resolvedItemTextureCache = new Map<string, string>();
 
 export function renderItemIcon(
   icon: ItemIconKey,
@@ -752,7 +750,6 @@ export function renderItemIcon(
 export interface ModAwareItemIconProps {
   icon?: ItemIconKey;
   itemId?: string;
-  iconTexture?: string;
   className?: string;
   fallback?: React.ReactNode;
 }
@@ -760,57 +757,12 @@ export interface ModAwareItemIconProps {
 export const ModAwareItemIcon: React.FC<ModAwareItemIconProps> = ({
   icon,
   itemId,
-  iconTexture,
   className = 'w-5 h-5',
   fallback,
 }) => {
-  const itemDef =
-    (!icon || !iconTexture) && itemId
-      ? sharedItemManager.getItem(itemId)
-      : undefined;
-  const resolvedTexture = iconTexture ?? itemDef?.iconTexture;
+  const itemDef = !icon && itemId ? sharedItemManager.getItem(itemId) : undefined;
   const resolvedIcon: ItemIconKey = icon ?? itemDef?.icon ?? 'journal';
 
-  const [dataUrl, setDataUrl] = useState<string | null>(() =>
-    resolvedTexture ? (resolvedItemTextureCache.get(resolvedTexture) ?? null) : null,
-  );
-
-  useEffect(() => {
-    let cancelled = false;
-    if (!resolvedTexture) {
-      setDataUrl(null);
-      return;
-    }
-    const cached = resolvedItemTextureCache.get(resolvedTexture);
-    if (cached) {
-      setDataUrl(cached);
-      return;
-    }
-    void ModManager.getInstance()
-      .resolveAssetDataUrl(resolvedTexture)
-      .then((url) => {
-        if (cancelled) return;
-        if (url) {
-          resolvedItemTextureCache.set(resolvedTexture, url);
-          setDataUrl(url);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [resolvedTexture]);
-
-  if (dataUrl) {
-    return (
-      <img
-        src={dataUrl}
-        alt=""
-        aria-hidden="true"
-        className={`${className} object-contain rounded-sm`}
-      />
-    );
-  }
   if (fallback !== undefined) {
     return <>{fallback}</>;
   }

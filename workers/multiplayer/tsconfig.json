@@ -14,7 +14,6 @@
     "src/**/*.ts",
     "../../shared/generatedBuildVersion.ts",
     "../../shared/gameVersion.ts",
-    "../../shared/modCompatibility.ts",
     "../../shared/multiplayerProtocol.ts",
     "../../package.json"
   ]

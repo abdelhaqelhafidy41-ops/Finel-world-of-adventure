@@ -719,7 +719,6 @@ export interface UiStrings {
   deletedNotice: (slotLabel: string) => string;
   saveFailedNotice: string;
   loadFailedNotice: string;
-  modsCompatWarningNotice: (count: number) => string;
   questsCountLabel: (completed: number, active: number) => string;
   seedLabel: string;
   playTimeLabel: string;
@@ -1543,229 +1542,6 @@ export interface UiStrings {
   androidStorageGrantBtn: string;
   androidStorageChooseFolderBtn: string;
   androidStoragePermHint: string;
-  // Local Mods System
-  menuMods: string;
-  tabMods: string;
-  modsTitle: string;
-  modsSubtitle: string;
-  modsFolderLabel: string;
-  modsOpenFolderBtn: string;
-  modsRefreshBtn: string;
-  modsImportBtn: string;
-  modsDiscoveredLabel: string;
-  modsActiveLabel: string;
-  modsIssuesLabel: string;
-  modsEmptyTitle: string;
-  modsEmptyHint: string;
-  modsEmptyStructureHint: string;
-  modsStatusReady: string;
-  modsStatusDisabled: string;
-  modsStatusIncompatible: string;
-  modsStatusMissingDep: string;
-  modsStatusDepDisabled: string;
-  modsStatusCircularDep: string;
-  modsStatusDuplicate: string;
-  modsStatusCorrupted: string;
-  modsStatusIncomplete: string;
-  modsStatusUnsafe: string;
-  modsEnableBtn: string;
-  modsDisableBtn: string;
-  modsRemoveBtn: string;
-  modsRemoveConfirmTitle: string;
-  modsRemoveConfirmDesc: (name: string) => string;
-  modsRemoveConfirmYes: string;
-  modsByAuthor: (author: string) => string;
-  modsPriorityLabel: string;
-  modsDependenciesLabel: string;
-  modsFoldersCoverageLabel: (present: number, total: number) => string;
-  modsContentAssetsLabel: (contentCount: number, assetCount: number) => string;
-  modsLogsTitle: string;
-  modsLogsShowBtn: string;
-  modsLogsHideBtn: string;
-  modsLogsClearBtn: string;
-  modsLogsEmpty: string;
-  modsInstantSaveNote: string;
-  modsImportSuccessNotice: (name: string) => string;
-  modsImportErrorNotice: (err: string) => string;
-  modsReloadBtn: string;
-  modsReloadSuccessNotice: (activeCount: number, issueCount: number) => string;
-  modsViewDetailsBtn: string;
-  modsFilterInstalled: string;
-  modsFilterEnabled: string;
-  modsFilterDisabled: string;
-  modsFilterEmptyTitle: string;
-  modsFilterEmptyHint: string;
-  modsCompatibilityLabel: string;
-  modsCompatibleBadge: string;
-  modsOlderCompatibleBadge: string;
-  modsOlderCompatibleHint: string;
-  modsUnsupportedVersionBadge: string;
-  modsModIdLabel: string;
-  modsVersionLabel: string;
-  modsAuthorLabel: string;
-  modsDescriptionLabel: string;
-  modsNoDescription: string;
-  modsSupportedGameVersionLabel: string;
-  modsLoadOrderLabel: string;
-  modsNoDependencies: string;
-  modsErrorWarningTitle: string;
-  modsNoErrorsOrWarnings: string;
-  modsSourcePathLabel: string;
-  modsContentFilesLabel: string;
-  modsAssetsFilesLabel: string;
-  modsIncompatibleAssetsLabel: string;
-  modsFoldersLabel: string;
-  modsResolutionPipelineTitle: string;
-  modsNoResolutionTraces: string;
-  modsResolutionEntriesCount: (count: number) => string;
-  modsStructuredDiagnosticsTitle: string;
-  modsDiagnosticReportTitle: string;
-  modsDiagnosticGameVerLabel: string;
-  modsDiagnosticMinGameVerLabel: string;
-  modsDiagnosticTargetVerLabel: string;
-  modsDiagnosticMinReqVerLabel: string;
-  modsDiagnosticMaxGameVerLabel: string;
-  modsDiagnosticApiSchemaLabel: string;
-  modsDiagnosticModApiLabel: string;
-  modsDiagnosticSchemaVerLabel: string;
-  modsDiagnosticCapabilitiesLabel: string;
-  modsDiagnosticMissingCapsLabel: string;
-  modsDiagnosticSkippedAssetsLabel: string;
-  modsDiagnosticFailedHandlersLabel: string;
-  modsDiagnosticFailedSpawnsLabel: string;
-  modsDiagnosticFailedEventsLabel: string;
-  modsDiagnosticContentLabel: string;
-  modsDiagnosticTypeLabel: string;
-  modsDiagnosticFileLabel: string;
-  modsDiagnosticAssetLabel: string;
-  modsCloseDetailsBtn: string;
-  modsClearSummaryInvalidMod: string;
-  modsClearSummaryUnsupportedVersion: (required: string, current: string) => string;
-  modsClearSummaryMissingDep: string;
-  modsClearSummaryDuplicateId: string;
-  modsClearSummaryCorruptedPackage: string;
-  modsClearSummaryIncompatibleAsset: (count: number) => string;
-  modsErrorInvalidPackageName: string;
-  modsErrorInvalidPackageSize: string;
-  modsErrorCorruptPackage: string;
-  modsErrorPermissionRequired: string;
-  modsKindDevelopment: string;
-  modsKindWoamod: string;
-  modsOriginLabel: string;
-  modsPackageFileLabel: string;
-  modsInstalledAtLabel: string;
-  modsDevBadgeHint: string;
-  modsInstallProgressTitle: string;
-  modsStageReading: string;
-  modsStageValidating: string;
-  modsStageExtracting: string;
-  modsStageFinalizing: string;
-  modsStageCleaningUp: string;
-  modsStageCompleted: string;
-  modsStageFailed: string;
-  modsInstallEntriesLabel: (done: number, total: number) => string;
-  modsErrorPathTraversal: string;
-  modsErrorUnsafeExecutable: string;
-  modsErrorRequiredFilesMissing: string;
-  modsErrorUnsupportedVersion: string;
-  modsErrorDuplicateModId: string;
-  modsErrorMissingDependency: string;
-  modsErrorDepMismatch: string;
-  modsErrorTargetExists: string;
-  worldModsSectionTitle: string;
-  worldModsModeVanilla: string;
-  worldModsModeVanillaDesc: string;
-  worldModsModeModded: string;
-  worldModsModeModdedDesc: string;
-  worldModsEmptyInstalledHint: string;
-  worldModsEnableAllBtn: string;
-  worldModsClearAllBtn: string;
-  worldModsMoveUp: string;
-  worldModsMoveDown: string;
-  worldBadgeVanilla: string;
-  worldBadgeModded: (count: number) => string;
-  worldRecoveryTitle: string;
-  worldRecoverySubtitle: (worldName: string) => string;
-  worldRecoveryWarningBanner: string;
-  worldRecoveryResolvedBanner: string;
-  worldRecoveryStatusMissing: string;
-  worldRecoveryStatusVersionChanged: (saved: string, installed: string) => string;
-  worldRecoveryStatusIncompatible: string;
-  worldRecoveryStatusReady: string;
-  worldRecoveryStatusDisabledWorld: string;
-  worldRecoveryStatusDisabledGlobally: string;
-  worldRecoverySavedVersion: (v: string) => string;
-  worldRecoveryInstalledVersion: (v: string) => string;
-  worldRecoveryOrphanedTitle: string;
-  worldRecoveryOrphanedDesc: (
-    items: number,
-    quests: number,
-    buildings: number,
-    recipes: number,
-  ) => string;
-  worldRecoveryManageModsBtn: string;
-  worldRecoveryRefreshBtn: string;
-  worldRecoverySaveConfigBtn: string;
-  worldRecoveryConfigSavedNotice: string;
-  worldRecoveryEnterSafeBtn: string;
-  worldRecoverySafeModeDesc: string;
-  worldRecoveryLoadAnywayBtn: string;
-  worldRecoveryRemoveMissingBtn: string;
-  modsSafeRecoveryEnteredNotice: string;
-  modsSafeRecoveryReadOnlyNotice: string;
-  hudSafeRecoveryBadge: string;
-  // Multiplayer Mod Compatibility Verification
-  mpModCompatMismatchTitle: string;
-  mpModsVanillaBadge: string;
-  mpModsRequiredCountBadge: (count: number) => string;
-  mpModCompatOkBadge: string;
-  mpModCompatBlockedHint: string;
-  mpModPresetAppliedNotice: string;
-  mpRefreshModsBtn: string;
-  mpMatchRoomModsBtn: string;
-  mpHostRequiredModsLabel: string;
-  mpModIssueMissing: string;
-  mpModIssueDisabled: string;
-  mpModIssueVersionMismatch: string;
-  mpModIssueApiMismatch: string;
-  mpModIssueExtraActive: string;
-  mpModIssueMissingDependency: string;
-  mpModIssueUnsupported: string;
-  mpModHostSavedMismatchHint: string;
-  mpModExpectedLabel: (version: string) => string;
-  mpModLocalLabel: (version: string) => string;
-  mpDismissBtn: string;
-  mpLanModStatusTitle: string;
-  mpLanRequiredModsTitle: string;
-  mpLanCompatiblePlayersTitle: string;
-  mpLanIncompatiblePlayersTitle: string;
-  mpLanNoIncompatiblePlayers: string;
-  mpLanVanillaNoMods: string;
-  // Mod World Spawn Diagnostics
-  modsSpawnDiagnosticsTitle: string;
-  modsNoSpawnRules: string;
-  modsSpawnConfiguredLabel: string;
-  modsSpawnResolvedLabel: string;
-  modsSpawnModeLabel: string;
-  modsSpawnChunkLabel: string;
-  modsSpawnInstancesLabel: string;
-  modsSpawnMenuPreviewHint: string;
-  modsSpawnStatusLabel: (status: string) => string;
-  modsSpawnAutoY: string;
-  modsSpawnRotationLabel: string;
-  modsSpawnScaleLabel: string;
-  modsSpawnAlreadySpawnedLabel: string;
-  modsSpawnSavedLabel: string;
-  modsSpawnYesLabel: string;
-  modsSpawnNoLabel: string;
-  // Mod Event Runtime Diagnostics
-  modsEventDiagnosticsTitle: string;
-  modsNoEventRules: string;
-  modsEventTriggerLabel: string;
-  modsEventExecutionModeLabel: string;
-  modsEventExecutionsLabel: string;
-  modsEventMenuPreviewHint: string;
-  modsEventStatusLabel: (status: string) => string;
   // Physical Game Controller Support
   controllerConnectedNotice: (name: string) => string;
   controllerDisconnectedNotice: (name: string) => string;
@@ -1815,7 +1591,6 @@ export interface UiStrings {
   // Authoritative Game Version UI
   gameVersionLabel: string;
   buildDevBadge: string;
-  minModGameVersionLabel: string;
   // Startup Diagnostics & World Load Failure Recovery
   startupDiagTitle: string;
   startupDiagRenderer: string;
@@ -1824,7 +1599,6 @@ export interface UiStrings {
   startupDiagWorld: string;
   startupDiagPlayer: string;
   startupDiagChunks: string;
-  startupDiagMods: string;
   startupDiagGameLoop: string;
   startupDiagFrame: string;
   startupDiagLastStep: string;
@@ -1837,7 +1611,6 @@ export interface UiStrings {
   startupDiagStatusFailed: string;
   startupDiagCoreWorld: string;
   startupDiagOptionalNpcs: string;
-  startupDiagOptionalMods: string;
   optionalContentLoadingBanner: (label: string) => string;
   startupDiagLoopRunning: string;
   startupDiagLoopStopped: string;
@@ -1847,9 +1620,7 @@ export interface UiStrings {
   worldLoadFailedOpLabel: string;
   worldLoadFailedErrorLabel: string;
   worldLoadFailedRetryBtn: string;
-  worldLoadFailedNoModsBtn: string;
   worldLoadFailedMenuBtn: string;
-  worldModsStartWithoutModsBtn: string;
 }
 
 export const UI_TEXT: Record<Language, UiStrings> = {
@@ -2131,8 +1902,6 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     deletedNotice: (slotLabel) => `Deleted ${slotLabel}.`,
     saveFailedNotice: 'Could not save game (storage unavailable).',
     loadFailedNotice: 'Save data could not be loaded.',
-    modsCompatWarningNotice: (count) =>
-      `Loaded world with ${count} mod compatibility notice(s).`,
     questsCountLabel: (completed, active) =>
       `${completed} Done · ${active} Active`,
     seedLabel: 'Seed',
@@ -3031,272 +2800,6 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     androidStorageGrantBtn: 'Grant Access',
     androidStorageChooseFolderBtn: 'Choose Folder (SAF)',
     androidStoragePermHint: 'Grant storage permission to save worlds and settings directly inside /storage/emulated/0/World of Adventure/.',
-    menuMods: 'Mods',
-    tabMods: 'Mods',
-    modsTitle: 'Local Mods Manager',
-    modsSubtitle: 'Discover, validate, enable, disable, and manage offline data & asset mods.',
-    modsFolderLabel: 'Mods Directory',
-    modsOpenFolderBtn: 'Open Mods Folder',
-    modsRefreshBtn: 'Refresh Mods',
-    modsImportBtn: 'Import .woamod',
-    modsDiscoveredLabel: 'Installed',
-    modsActiveLabel: 'Enabled',
-    modsIssuesLabel: 'Issues',
-    modsEmptyTitle: 'No installed mods found',
-    modsEmptyHint: 'Place unpacked development mod folders into the Mods directory above, or click Import .woamod to install a local .woamod package offline.',
-    modsEmptyStructureHint: 'Standard structure: mod.json + items/, weapons/, recipes/, quests/, characters/, creatures/, npcs/, buildings/, models/, textures/, sounds/, music/, localization/, assets/.',
-    modsStatusReady: 'Enabled',
-    modsStatusDisabled: 'Disabled',
-    modsStatusIncompatible: 'Unsupported Version',
-    modsStatusMissingDep: 'Missing Dependency',
-    modsStatusDepDisabled: 'Dependency Disabled',
-    modsStatusCircularDep: 'Circular Dependency',
-    modsStatusDuplicate: 'Duplicate Mod ID',
-    modsStatusCorrupted: 'Corrupted Package',
-    modsStatusIncomplete: 'Invalid Mod',
-    modsStatusUnsafe: 'Invalid Mod (Blocked)',
-    modsEnableBtn: 'Enable',
-    modsDisableBtn: 'Disable',
-    modsRemoveBtn: 'Remove',
-    modsRemoveConfirmTitle: 'Remove Mod?',
-    modsRemoveConfirmDesc: (name) =>
-      `Delete "${name}" permanently from your local Mods folder?`,
-    modsRemoveConfirmYes: 'Delete Mod',
-    modsByAuthor: (author) => `by ${author}`,
-    modsPriorityLabel: 'Load Priority',
-    modsDependenciesLabel: 'Dependencies',
-    modsFoldersCoverageLabel: (present, total) => `${present}/${total} folders`,
-    modsContentAssetsLabel: (contentCount, assetCount) =>
-      `${contentCount} data · ${assetCount} assets`,
-    modsLogsTitle: 'Validation & Load Log',
-    modsLogsShowBtn: 'View Logs',
-    modsLogsHideBtn: 'Hide Logs',
-    modsLogsClearBtn: 'Clear',
-    modsLogsEmpty: 'No mod loader events recorded yet.',
-    modsInstantSaveNote: 'Mod enable, disable, and priority changes apply offline and save immediately.',
-    modsImportSuccessNotice: (name) => `Successful installation: "${name}" was added to your local Mods folder.`,
-    modsImportErrorNotice: (err) => `Import failed: ${err}`,
-    modsReloadBtn: 'Reload Mods',
-    modsReloadSuccessNotice: (activeCount, issueCount) =>
-      issueCount > 0
-        ? `Reloaded ${activeCount} enabled mod(s) (${issueCount} mod(s) with issues skipped safely).`
-        : `Reloaded ${activeCount} enabled mod(s) cleanly.`,
-    modsViewDetailsBtn: 'View Details',
-    modsFilterInstalled: 'Installed Mods',
-    modsFilterEnabled: 'Enabled Mods',
-    modsFilterDisabled: 'Disabled Mods',
-    modsFilterEmptyTitle: 'No mods in this filter',
-    modsFilterEmptyHint: 'Switch filters or install/enable a local mod to view entries here.',
-    modsCompatibilityLabel: 'Compatibility',
-    modsCompatibleBadge: 'Compatible',
-    modsOlderCompatibleBadge: 'Compatible (Older Version)',
-    modsOlderCompatibleHint: 'Compatible mod. This mod was created for an older compatible game version.',
-    modsUnsupportedVersionBadge: 'Unsupported Version',
-    modsModIdLabel: 'Mod ID',
-    modsVersionLabel: 'Version',
-    modsAuthorLabel: 'Author',
-    modsDescriptionLabel: 'Description',
-    modsNoDescription: 'No description provided in mod.json.',
-    modsSupportedGameVersionLabel: 'Supported Game Version',
-    modsLoadOrderLabel: 'Load Order',
-    modsNoDependencies: 'None',
-    modsErrorWarningTitle: 'Error & Warning Status',
-    modsNoErrorsOrWarnings: 'No errors or warnings. Ready for safe loading.',
-    modsSourcePathLabel: 'Source Location',
-    modsContentFilesLabel: 'Data Files',
-    modsAssetsFilesLabel: 'Compatible Assets',
-    modsIncompatibleAssetsLabel: 'Incompatible Assets (Skipped)',
-    modsFoldersLabel: 'Standard Mod Folders',
-    modsResolutionPipelineTitle: 'Content Resolution Pipeline',
-    modsNoResolutionTraces: 'No data files parsed in this mod package.',
-    modsResolutionEntriesCount: (count) => `${count} ${count === 1 ? 'entry' : 'entries'}`,
-    modsStructuredDiagnosticsTitle: 'Structured Content & Asset Diagnostics',
-    modsDiagnosticReportTitle: 'Compatibility & Capability Report',
-    modsDiagnosticGameVerLabel: 'Game Version',
-    modsDiagnosticMinGameVerLabel: 'Minimum Supported Version',
-    modsDiagnosticTargetVerLabel: 'Target Game Version',
-    modsDiagnosticMinReqVerLabel: 'Minimum Game Version',
-    modsDiagnosticMaxGameVerLabel: 'Maximum Game Version',
-    modsDiagnosticApiSchemaLabel: 'API / Schema Version',
-    modsDiagnosticModApiLabel: 'Mod API',
-    modsDiagnosticSchemaVerLabel: 'Content Schema',
-    modsDiagnosticCapabilitiesLabel: 'Required Capabilities',
-    modsDiagnosticMissingCapsLabel: 'Missing Capabilities',
-    modsDiagnosticSkippedAssetsLabel: 'Skipped Assets',
-    modsDiagnosticFailedHandlersLabel: 'Failed Handlers',
-    modsDiagnosticFailedSpawnsLabel: 'Failed Spawns',
-    modsDiagnosticFailedEventsLabel: 'Failed Events',
-    modsDiagnosticContentLabel: 'Content',
-    modsDiagnosticTypeLabel: 'Type',
-    modsDiagnosticFileLabel: 'Data File',
-    modsDiagnosticAssetLabel: 'Asset',
-    modsCloseDetailsBtn: 'Close',
-    modsClearSummaryInvalidMod: 'Invalid mod: missing or malformed mod.json or required metadata.',
-    modsClearSummaryUnsupportedVersion: (required, current) =>
-      `Unsupported version: requires game ${required || 'unknown'}, current version is ${current}.`,
-    modsClearSummaryMissingDep: 'Missing dependency: one or more required dependency mods are unavailable, disabled, or out of range.',
-    modsClearSummaryDuplicateId: 'Duplicate Mod ID: another installed mod already uses this Mod ID.',
-    modsClearSummaryCorruptedPackage: 'Corrupted package: archive structure or mod data JSON could not be read safely.',
-    modsClearSummaryIncompatibleAsset: (count) =>
-      `Incompatible asset: ${count} unsupported or oversized asset file(s) skipped safely.`,
-    modsErrorInvalidPackageName: 'Invalid mod package file. Only official .woamod packages are accepted.',
-    modsErrorInvalidPackageSize: 'Package size is empty or exceeds the safe 150 MB limit.',
-    modsErrorCorruptPackage: 'Corrupted package: the selected .woamod archive or its JSON data is damaged or invalid.',
-    modsErrorPermissionRequired: 'Storage permission required to write inside World of Adventure/Mods/.',
-    modsKindDevelopment: 'Development / Unpacked',
-    modsKindWoamod: 'Installed .woamod',
-    modsOriginLabel: 'Mod Format',
-    modsPackageFileLabel: 'Package Archive',
-    modsInstalledAtLabel: 'Installed Date',
-    modsDevBadgeHint: 'Loaded directly from an unpacked folder inside Mods/',
-    modsInstallProgressTitle: 'Installing .woamod Package',
-    modsStageReading: 'Reading package',
-    modsStageValidating: 'Validating structure & safety',
-    modsStageExtracting: 'Extracting files safely',
-    modsStageFinalizing: 'Finalizing installation',
-    modsStageCleaningUp: 'Cleaning up incomplete files',
-    modsStageCompleted: 'Installation complete',
-    modsStageFailed: 'Installation failed',
-    modsInstallEntriesLabel: (done, total) => `${done}/${total} files`,
-    modsErrorPathTraversal: 'Security violation blocked: unsafe path traversal or symbolic link detected inside the archive.',
-    modsErrorUnsafeExecutable: 'Security violation blocked: executable files or native libraries are forbidden in mods.',
-    modsErrorRequiredFilesMissing: 'Invalid mod: required mod.json metadata or standard mod folders are missing.',
-    modsErrorUnsupportedVersion: 'Unsupported version: this .woamod package does not support the current game version.',
-    modsErrorDuplicateModId: 'Duplicate Mod ID: a mod with the same Mod ID is already installed.',
-    modsErrorMissingDependency: 'Missing dependency: install and enable required dependency mods first.',
-    modsErrorDepMismatch: 'Dependency conflict: an installed dependency does not match the required version.',
-    modsErrorTargetExists: 'Target folder already exists inside Mods/. Remove the existing mod before reinstalling.',
-    worldModsSectionTitle: 'World Mods & Isolation',
-    worldModsModeVanilla: 'Vanilla World',
-    worldModsModeVanillaDesc: 'No mods enabled. Completely isolated from your modded worlds.',
-    worldModsModeModded: 'Select Mods',
-    worldModsModeModdedDesc: 'Choose active mods and load order saved specifically with this world.',
-    worldModsEmptyInstalledHint: 'No local mods installed yet. This world will start in isolated Vanilla mode.',
-    worldModsEnableAllBtn: 'Enable Ready',
-    worldModsClearAllBtn: 'Disable All',
-    worldModsMoveUp: 'Move mod earlier in load order',
-    worldModsMoveDown: 'Move mod later in load order',
-    worldBadgeVanilla: 'Vanilla',
-    worldBadgeModded: (count) => `${count} ${count === 1 ? 'Mod' : 'Mods'}`,
-    worldRecoveryTitle: 'World Mod Check & Safe Recovery',
-    worldRecoverySubtitle: (worldName) => `${worldName}`,
-    worldRecoveryWarningBanner:
-      'Mod configuration issues were detected before loading. Your modded items, quests, and buildings are preserved intact.',
-    worldRecoveryResolvedBanner:
-      'All required mods for this world are ready. You can save the updated config or launch normally.',
-    worldRecoveryStatusMissing: 'Missing Mod',
-    worldRecoveryStatusVersionChanged: (saved, installed) =>
-      `Version Changed (Saved v${saved} -> Installed v${installed})`,
-    worldRecoveryStatusIncompatible: 'Incompatible Mod',
-    worldRecoveryStatusReady: 'Ready',
-    worldRecoveryStatusDisabledWorld: 'Disabled for World',
-    worldRecoveryStatusDisabledGlobally: 'World-Scoped (Enable on Load)',
-    worldRecoverySavedVersion: (v) => `Saved v${v}`,
-    worldRecoveryInstalledVersion: (v) => `Installed v${v}`,
-    worldRecoveryOrphanedTitle: 'Preserved Modded Content in Save',
-    worldRecoveryOrphanedDesc: (items, quests, buildings, recipes) =>
-      `${items} item(s), ${quests} quest(s), ${buildings} building(s), ${recipes} recipe(s) preserved safely without deletion.`,
-    worldRecoveryManageModsBtn: 'Manage / Import Mods',
-    worldRecoveryRefreshBtn: 'Refresh Mods',
-    worldRecoverySaveConfigBtn: 'Save World Mod Config',
-    worldRecoveryConfigSavedNotice: 'Updated world mod configuration saved without altering world data.',
-    worldRecoveryEnterSafeBtn: 'Safe Recovery Mode',
-    worldRecoverySafeModeDesc:
-      'Opens the world for inspection with autosave and destructive overwrites disabled.',
-    worldRecoveryLoadAnywayBtn: 'Load World',
-    worldRecoveryRemoveMissingBtn: 'Disable Entry',
-    modsSafeRecoveryEnteredNotice:
-      'Safe Recovery Mode active: autosave and overwrite saves are disabled to protect modded content.',
-    modsSafeRecoveryReadOnlyNotice:
-      'Safe Recovery Mode prevents overwriting this save slot. Use another slot to save a copy.',
-    hudSafeRecoveryBadge: 'Safe Recovery (Autosave Off)',
-    mpModCompatMismatchTitle: 'Mod Compatibility Required',
-    mpModsVanillaBadge: 'Vanilla',
-    mpModsRequiredCountBadge: (count) => `${count} ${count === 1 ? 'Mod' : 'Mods'}`,
-    mpModCompatOkBadge: 'Mods Ready',
-    mpModCompatBlockedHint: 'Resolve the mod differences below before entering this multiplayer world.',
-    mpModPresetAppliedNotice: 'Active local mods aligned with the host configuration.',
-    mpRefreshModsBtn: 'Refresh Mods',
-    mpMatchRoomModsBtn: 'Match Room Mods',
-    mpHostRequiredModsLabel: 'Host Mod Configuration',
-    mpModIssueMissing: 'Missing Mod',
-    mpModIssueDisabled: 'Installed (Disabled)',
-    mpModIssueVersionMismatch: 'Version Mismatch',
-    mpModIssueApiMismatch: 'API / Schema Mismatch',
-    mpModIssueExtraActive: 'Extra Gameplay Mod Active',
-    mpModIssueMissingDependency: 'Missing Dependency',
-    mpModIssueUnsupported: 'Unsupported Version',
-    mpModHostSavedMismatchHint: 'This saved world uses a different mod configuration than your currently active local mods.',
-    mpModExpectedLabel: (version) => `Host: ${version}`,
-    mpModLocalLabel: (version) => `Yours: ${version}`,
-    mpDismissBtn: 'Dismiss',
-    mpLanModStatusTitle: 'LAN Mod Compatibility',
-    mpLanRequiredModsTitle: 'Required Mods',
-    mpLanCompatiblePlayersTitle: 'Compatible Players',
-    mpLanIncompatiblePlayersTitle: 'Incompatible Players',
-    mpLanNoIncompatiblePlayers: 'No rejected join attempts.',
-    mpLanVanillaNoMods: 'None (Vanilla World)',
-    modsSpawnDiagnosticsTitle: 'World Spawn Rules & Diagnostics',
-    modsNoSpawnRules: 'No world spawn rules declared by this mod.',
-    modsSpawnConfiguredLabel: 'Configured',
-    modsSpawnResolvedLabel: 'Resolved',
-    modsSpawnModeLabel: 'Mode',
-    modsSpawnChunkLabel: 'Chunk',
-    modsSpawnInstancesLabel: 'Active',
-    modsSpawnMenuPreviewHint: 'Defined in package (enter a world to evaluate live runtime coordinates)',
-    modsSpawnStatusLabel: (status) => {
-      switch (status) {
-        case 'spawned':
-          return 'Spawned';
-        case 'pending_chunk':
-          return 'Waiting for Chunk';
-        case 'condition_unmet':
-          return 'Condition Unmet';
-        case 'collected':
-          return 'Collected';
-        case 'defeated':
-          return 'Defeated';
-        case 'failed':
-          return 'Failed';
-        default:
-          return status;
-      }
-    },
-    modsSpawnAutoY: 'auto',
-    modsSpawnRotationLabel: 'Rot',
-    modsSpawnScaleLabel: 'Scale',
-    modsSpawnAlreadySpawnedLabel: 'Spawned',
-    modsSpawnSavedLabel: 'Saved',
-    modsSpawnYesLabel: 'Yes',
-    modsSpawnNoLabel: 'No',
-    modsEventDiagnosticsTitle: 'Event Runtime & Reward Diagnostics',
-    modsNoEventRules: 'No runtime events or rewards declared by this mod.',
-    modsEventTriggerLabel: 'Trigger',
-    modsEventExecutionModeLabel: 'Mode',
-    modsEventExecutionsLabel: 'Runs',
-    modsEventMenuPreviewHint: 'Defined in package (enter a world to evaluate live event triggers and conditions)',
-    modsEventStatusLabel: (status) => {
-      switch (status) {
-        case 'executed':
-          return 'Executed';
-        case 'registered':
-          return 'Registered';
-        case 'blocked_condition':
-          return 'Condition Unmet';
-        case 'blocked_limit':
-          return 'Limit Reached';
-        case 'blocked_authority':
-          return 'Authority Blocked';
-        case 'pending_inventory':
-          return 'Pending Inventory';
-        case 'disabled':
-          return 'Disabled';
-        case 'failed':
-          return 'Failed';
-        default:
-          return status;
-      }
-    },
     controllerConnectedNotice: (name) => `Controller connected: ${name}`,
     controllerDisconnectedNotice: (name) => `Controller disconnected: ${name}`,
     hideTouchControlsBtn: 'Hide Touch Controls',
@@ -3366,7 +2869,6 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     },
     gameVersionLabel: 'Game Version',
     buildDevBadge: 'Dev',
-    minModGameVersionLabel: 'Min Mod',
     startupDiagTitle: 'Startup & Render Diagnostics',
     startupDiagRenderer: 'Renderer',
     startupDiagScene: 'Scene',
@@ -3374,7 +2876,6 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     startupDiagWorld: 'World',
     startupDiagPlayer: 'Player',
     startupDiagChunks: 'Chunks',
-    startupDiagMods: 'Mods',
     startupDiagGameLoop: 'Game Loop',
     startupDiagFrame: 'Frame',
     startupDiagLastStep: 'Last successful initialization step',
@@ -3387,7 +2888,6 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     startupDiagStatusFailed: 'FAILED',
     startupDiagCoreWorld: 'Core World',
     startupDiagOptionalNpcs: 'Optional NPCs',
-    startupDiagOptionalMods: 'Optional Mods',
     optionalContentLoadingBanner: (label: string) => `OPTIONAL CONTENT LOADING: ${label}`,
     startupDiagLoopRunning: 'RUNNING',
     startupDiagLoopStopped: 'STOPPED',
@@ -3397,9 +2897,7 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     worldLoadFailedOpLabel: 'Failed operation',
     worldLoadFailedErrorLabel: 'Error',
     worldLoadFailedRetryBtn: 'Retry',
-    worldLoadFailedNoModsBtn: 'Load without mods',
     worldLoadFailedMenuBtn: 'Return to main menu',
-    worldModsStartWithoutModsBtn: 'Start world without mods',
   },
   ar: {
     gameTitle: 'عالم المغامرة',
@@ -3678,8 +3176,6 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     deletedNotice: (slotLabel) => `تم حذف ${slotLabel}.`,
     saveFailedNotice: 'تعذر حفظ اللعبة (مساحة التخزين غير متاحة).',
     loadFailedNotice: 'تعذر تحميل بيانات الحفظ.',
-    modsCompatWarningNotice: (count) =>
-      `تم تحميل العالم مع ${count} تنبيه(ات) لتوافق المودات.`,
     questsCountLabel: (completed, active) =>
       `${completed} مكتملة · ${active} نشطة`,
     seedLabel: 'البذرة',
@@ -4578,272 +4074,6 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     androidStorageGrantBtn: 'منح الإذن',
     androidStorageChooseFolderBtn: 'اختر مجلدًا (SAF)',
     androidStoragePermHint: 'امنح إذن التخزين لحفظ العوالم والإعدادات مباشرة داخل /storage/emulated/0/World of Adventure/.',
-    menuMods: 'المودات',
-    tabMods: 'المودات',
-    modsTitle: 'مدير المودات المحلية',
-    modsSubtitle: 'اكتشاف والتحقق وتفعيل وتعطيل وإدارة مودات البيانات والأصول دون اتصال بالإنترنت.',
-    modsFolderLabel: 'مجلد المودات',
-    modsOpenFolderBtn: 'فتح مجلد المودات',
-    modsRefreshBtn: 'تحديث المودات',
-    modsImportBtn: 'استيراد .woamod',
-    modsDiscoveredLabel: 'المثبتة',
-    modsActiveLabel: 'المفعلة',
-    modsIssuesLabel: 'المشاكل',
-    modsEmptyTitle: 'لا توجد مودات مثبتة',
-    modsEmptyHint: 'ضع مجلدات المودات التطويرية داخل مجلد المودات أعلاه، أو اضغط استيراد .woamod لتثبيت حزمة مود رسمية دون إنترنت.',
-    modsEmptyStructureHint: 'الهيكل القياسي: mod.json + items/ و weapons/ و recipes/ و quests/ و characters/ و creatures/ و npcs/ و buildings/ و models/ و textures/ و sounds/ و music/ و localization/ و assets/.',
-    modsStatusReady: 'مفعل',
-    modsStatusDisabled: 'معطل',
-    modsStatusIncompatible: 'إصدار غير مدعوم',
-    modsStatusMissingDep: 'اعتمادية مفقودة',
-    modsStatusDepDisabled: 'الاعتمادية معطلة',
-    modsStatusCircularDep: 'اعتمادية دائرية',
-    modsStatusDuplicate: 'معرف مود مكرر',
-    modsStatusCorrupted: 'حزمة تالفة',
-    modsStatusIncomplete: 'مود غير صالح',
-    modsStatusUnsafe: 'مود غير صالح (محظور)',
-    modsEnableBtn: 'تفعيل',
-    modsDisableBtn: 'تعطيل',
-    modsRemoveBtn: 'إزالة',
-    modsRemoveConfirmTitle: 'إزالة المود؟',
-    modsRemoveConfirmDesc: (name) =>
-      `هل تريد حذف "${name}" نهائياً من مجلد المودات المحلي؟`,
-    modsRemoveConfirmYes: 'حذف المود',
-    modsByAuthor: (author) => `بواسطة ${author}`,
-    modsPriorityLabel: 'أولوية التحميل',
-    modsDependenciesLabel: 'الاعتماديات',
-    modsFoldersCoverageLabel: (present, total) => `${present}/${total} مجلدات`,
-    modsContentAssetsLabel: (contentCount, assetCount) =>
-      `${contentCount} بيانات · ${assetCount} أصول`,
-    modsLogsTitle: 'سجل التحقق والتحميل',
-    modsLogsShowBtn: 'عرض السجل',
-    modsLogsHideBtn: 'إخفاء السجل',
-    modsLogsClearBtn: 'مسح',
-    modsLogsEmpty: 'لم يتم تسجيل أحداث للمودات بعد.',
-    modsInstantSaveNote: 'يتم تطبيق وحفظ تفعيل وتعطيل وأولوية المودات فوراً دون اتصال.',
-    modsImportSuccessNotice: (name) => `تم التثبيت بنجاح: تمت إضافة "${name}" إلى مجلد المودات المحلي.`,
-    modsImportErrorNotice: (err) => `فشل الاستيراد: ${err}`,
-    modsReloadBtn: 'إعادة تحميل المودات',
-    modsReloadSuccessNotice: (activeCount, issueCount) =>
-      issueCount > 0
-        ? `تمت إعادة تحميل ${activeCount} مود مفعل (تم تجاوز ${issueCount} مود به مشاكل بأمان).`
-        : `تمت إعادة تحميل ${activeCount} مود مفعل بنجاح.`,
-    modsViewDetailsBtn: 'عرض التفاصيل',
-    modsFilterInstalled: 'المودات المثبتة',
-    modsFilterEnabled: 'المودات المفعلة',
-    modsFilterDisabled: 'المودات المعطلة',
-    modsFilterEmptyTitle: 'لا توجد مودات في هذا التصنيف',
-    modsFilterEmptyHint: 'بدّل التصنيف أو قم بتثبيت/تفعيل مود محلي لعرضه هنا.',
-    modsCompatibilityLabel: 'التوافق',
-    modsCompatibleBadge: 'متوافق',
-    modsOlderCompatibleBadge: 'متوافق (إصدار أقدم)',
-    modsOlderCompatibleHint: 'مود متوافق. تم إنشاء هذا المود لإصدار أقدم متوافق من اللعبة.',
-    modsUnsupportedVersionBadge: 'إصدار غير مدعوم',
-    modsModIdLabel: 'معرف المود',
-    modsVersionLabel: 'الإصدار',
-    modsAuthorLabel: 'المؤلف',
-    modsDescriptionLabel: 'الوصف',
-    modsNoDescription: 'لا يوجد وصف في ملف mod.json.',
-    modsSupportedGameVersionLabel: 'إصدار اللعبة المدعوم',
-    modsLoadOrderLabel: 'ترتيب التحميل',
-    modsNoDependencies: 'لا يوجد',
-    modsErrorWarningTitle: 'حالة الأخطاء والتحذيرات',
-    modsNoErrorsOrWarnings: 'لا توجد أخطاء أو تحذيرات. جاهز للتحميل الآمن.',
-    modsSourcePathLabel: 'مسار المصدر',
-    modsContentFilesLabel: 'ملفات البيانات',
-    modsAssetsFilesLabel: 'الأصول المتوافقة',
-    modsIncompatibleAssetsLabel: 'أصول غير متوافقة (تم تجاوزها)',
-    modsFoldersLabel: 'مجلدات المود القياسية',
-    modsResolutionPipelineTitle: 'مسار معالجة وتصنيف المحتوى',
-    modsNoResolutionTraces: 'لم يتم تحليل أي ملفات بيانات في حزمة المود هذه.',
-    modsResolutionEntriesCount: (count) => (count === 1 ? 'عنصر واحد' : `${count} عناصر`),
-    modsStructuredDiagnosticsTitle: 'التشخيص الهيكلي للمحتوى والأصول',
-    modsDiagnosticReportTitle: 'تقرير التوافق والقدرات',
-    modsDiagnosticGameVerLabel: 'إصدار اللعبة',
-    modsDiagnosticMinGameVerLabel: 'أدنى إصدار مدعوم للعبة',
-    modsDiagnosticTargetVerLabel: 'إصدار اللعبة المستهدف',
-    modsDiagnosticMinReqVerLabel: 'أدنى إصدار لعبة للمود',
-    modsDiagnosticMaxGameVerLabel: 'أقصى إصدار لعبة للمود',
-    modsDiagnosticApiSchemaLabel: 'إصدار الواجهة / المخطط',
-    modsDiagnosticModApiLabel: 'واجهة المود',
-    modsDiagnosticSchemaVerLabel: 'مخطط المحتوى',
-    modsDiagnosticCapabilitiesLabel: 'القدرات المطلوبة',
-    modsDiagnosticMissingCapsLabel: 'قدرات مفقودة',
-    modsDiagnosticSkippedAssetsLabel: 'أصول متجاوزة',
-    modsDiagnosticFailedHandlersLabel: 'معالجات فاشلة',
-    modsDiagnosticFailedSpawnsLabel: 'نقاط ظهور فاشلة',
-    modsDiagnosticFailedEventsLabel: 'أحداث فاشلة',
-    modsDiagnosticContentLabel: 'المحتوى',
-    modsDiagnosticTypeLabel: 'النوع',
-    modsDiagnosticFileLabel: 'ملف البيانات',
-    modsDiagnosticAssetLabel: 'الأصل',
-    modsCloseDetailsBtn: 'إغلاق',
-    modsClearSummaryInvalidMod: 'مود غير صالح: ملف mod.json مفقود أو غير مكتمل أو يفتقد البيانات المطلوبة.',
-    modsClearSummaryUnsupportedVersion: (required, current) =>
-      `إصدار غير مدعوم: يتطلب اللعبة ${required || 'غير محدد'}، والإصدار الحالي هو ${current}.`,
-    modsClearSummaryMissingDep: 'اعتمادية مفقودة: أحد المودات المطلوبة مفقود أو معطل أو غير متوافق بالإصدار.',
-    modsClearSummaryDuplicateId: 'معرف مود مكرر: يوجد مود آخر مثبت يستخدم نفس معرف المود.',
-    modsClearSummaryCorruptedPackage: 'حزمة تالفة: تعذر قراءة الأرشيف أو ملفات JSON الخاصة بالمود بأمان.',
-    modsClearSummaryIncompatibleAsset: (count) =>
-      `أصول غير متوافقة: تم تجاوز ${count} ملف أصول غير مدعوم أو كبير الحجم بأمان.`,
-    modsErrorInvalidPackageName: 'ملف حزمة غير صالح. يتم قبول حزم .woamod الرسمية فقط.',
-    modsErrorInvalidPackageSize: 'حجم الحزمة فارغ أو يتجاوز الحد الآمن 150 ميجابايت.',
-    modsErrorCorruptPackage: 'حزمة تالفة: أرشيف .woamod المحدد أو ملفات JSON الخاصة به معطوبة أو غير صالحة.',
-    modsErrorPermissionRequired: 'يلزم منح إذن التخزين للكتابة داخل مجلد World of Adventure/Mods/.',
-    modsKindDevelopment: 'تطويري / غير مضغوط',
-    modsKindWoamod: 'حزمة .woamod مثبتة',
-    modsOriginLabel: 'تنسيق المود',
-    modsPackageFileLabel: 'ملف الحزمة',
-    modsInstalledAtLabel: 'تاريخ التثبيت',
-    modsDevBadgeHint: 'تم التحميل مباشرة من مجلد غير مضغوط داخل Mods/',
-    modsInstallProgressTitle: 'جارٍ تثبيت حزمة .woamod',
-    modsStageReading: 'قراءة الحزمة',
-    modsStageValidating: 'التحقق من البنية والأمان',
-    modsStageExtracting: 'استخراج الملفات بأمان',
-    modsStageFinalizing: 'إنهاء التثبيت',
-    modsStageCleaningUp: 'تنظيف الملفات غير المكتملة',
-    modsStageCompleted: 'اكتمل التثبيت',
-    modsStageFailed: 'فشل التثبيت',
-    modsInstallEntriesLabel: (done, total) => `${done}/${total} ملف`,
-    modsErrorPathTraversal: 'تم حظر انتهاك أمني: مسار غير آمن أو رابط رمزي داخل الحزمة.',
-    modsErrorUnsafeExecutable: 'تم حظر انتهاك أمني: يُمنع وجود ملفات تنفيذية أو مكتبات أصلية داخل المودات.',
-    modsErrorRequiredFilesMissing: 'مود غير صالح: ملف mod.json المطلوب أو مجلدات المود القياسية مفقودة.',
-    modsErrorUnsupportedVersion: 'إصدار غير مدعوم: حزمة .woamod لا تدعم إصدار اللعبة الحالي.',
-    modsErrorDuplicateModId: 'معرف مود مكرر: يوجد مود مثبت يستخدم نفس المعرف بالفعل.',
-    modsErrorMissingDependency: 'اعتمادية مفقودة: قم بتثبيت وتفعيل المودات المطلوبة أولاً.',
-    modsErrorDepMismatch: 'تعارض اعتمادية: إصدار المود المعتمد لا يطابق النطاق المطلوب.',
-    modsErrorTargetExists: 'مجلد الهدف موجود بالفعل داخل Mods/. احذف المود الحالي قبل إعادة التثبيت.',
-    worldModsSectionTitle: 'مودات العالم والعزل',
-    worldModsModeVanilla: 'عالم أصلي (بدون مودات)',
-    worldModsModeVanillaDesc: 'لا توجد مودات مفعلة. معزول تماماً عن العوالم المعدلة.',
-    worldModsModeModded: 'اختيار المودات',
-    worldModsModeModdedDesc: 'اختر المودات المفعلة وترتيب التحميل المحفوظ مع هذا العالم فقط.',
-    worldModsEmptyInstalledHint: 'لا توجد مودات محلية مثبتة بعد. سيبدأ هذا العالم في الوضع الأصلي المعزول.',
-    worldModsEnableAllBtn: 'تفعيل المتوافق',
-    worldModsClearAllBtn: 'تعطيل الكل',
-    worldModsMoveUp: 'تقديم المود في ترتيب التحميل',
-    worldModsMoveDown: 'تأخير المود في ترتيب التحميل',
-    worldBadgeVanilla: 'أصلي',
-    worldBadgeModded: (count) => (count === 1 ? 'مود واحد' : `${count} مودات`),
-    worldRecoveryTitle: 'فحص مودات العالم والاسترداد الآمن',
-    worldRecoverySubtitle: (worldName) => `${worldName}`,
-    worldRecoveryWarningBanner:
-      'تم اكتشاف تغييرات أو نقص في مودات هذا العالم قبل التحميل. جميع العناصر والمهام والمباني المعدلة محفوظة بأمان.',
-    worldRecoveryResolvedBanner:
-      'جميع مودات هذا العالم جاهزة الآن. يمكنك حفظ الإعدادات المحدثة أو تشغيل العالم بشكل طبيعي.',
-    worldRecoveryStatusMissing: 'مود مفقود',
-    worldRecoveryStatusVersionChanged: (saved, installed) =>
-      `تغير الإصدار (المحفوظ v${saved} -> المثبت v${installed})`,
-    worldRecoveryStatusIncompatible: 'مود غير متوافق',
-    worldRecoveryStatusReady: 'جاهز',
-    worldRecoveryStatusDisabledWorld: 'معطل لهذا العالم',
-    worldRecoveryStatusDisabledGlobally: 'مخصص للعالم (سيُفعل عند التشغيل)',
-    worldRecoverySavedVersion: (v) => `المحفوظ v${v}`,
-    worldRecoveryInstalledVersion: (v) => `المثبت v${v}`,
-    worldRecoveryOrphanedTitle: 'محتوى مودات محفوظ داخل الحفظ',
-    worldRecoveryOrphanedDesc: (items, quests, buildings, recipes) =>
-      `تم الحفاظ على ${items} عنصر، ${quests} مهمة، ${buildings} مبنى، و${recipes} وصفة بأمان دون حذف.`,
-    worldRecoveryManageModsBtn: 'إدارة / استيراد المودات',
-    worldRecoveryRefreshBtn: 'تحديث المودات',
-    worldRecoverySaveConfigBtn: 'حفظ إعدادات مودات العالم',
-    worldRecoveryConfigSavedNotice: 'تم حفظ إعدادات مودات العالم المحدثة دون تعديل بيانات العالم.',
-    worldRecoveryEnterSafeBtn: 'وضع الاسترداد الآمن',
-    worldRecoverySafeModeDesc:
-      'يفتح العالم للمعاينة مع تعطيل الحفظ التلقائي والكتابة فوق الحفظ الأصلي.',
-    worldRecoveryLoadAnywayBtn: 'تحميل العالم',
-    worldRecoveryRemoveMissingBtn: 'تعطيل القيد',
-    modsSafeRecoveryEnteredNotice:
-      'وضع الاسترداد الآمن مفعل: الحفظ التلقائي والكتابة فوق الحفظ الأصلي معطلان لحماية محتوى المودات.',
-    modsSafeRecoveryReadOnlyNotice:
-      'يمنع وضع الاسترداد الآمن الكتابة فوق خانة الحفظ هذه. اختر خانة أخرى لحفظ نسخة.',
-    hudSafeRecoveryBadge: 'الاسترداد الآمن (الحفظ التلقائي معطل)',
-    mpModCompatMismatchTitle: 'يتطلب توافق المودات',
-    mpModsVanillaBadge: 'أصلي (بدون مودات)',
-    mpModsRequiredCountBadge: (count) => (count === 1 ? 'مود واحد' : `${count} مودات`),
-    mpModCompatOkBadge: 'المودات متوافقة',
-    mpModCompatBlockedHint: 'يرجى معالجة اختلافات المودات أدناه قبل دخول عالم اللعب الجماعي.',
-    mpModPresetAppliedNotice: 'تمت مطابقة المودات النشطة محليًا مع إعدادات المضيف.',
-    mpRefreshModsBtn: 'تحديث المودات',
-    mpMatchRoomModsBtn: 'مطابقة مودات الغرفة',
-    mpHostRequiredModsLabel: 'مودات المضيف المطلوبة',
-    mpModIssueMissing: 'مود مفقود',
-    mpModIssueDisabled: 'مثبّت (معطّل)',
-    mpModIssueVersionMismatch: 'اختلاف الإصدار',
-    mpModIssueApiMismatch: 'عدم توافق API / المخطط',
-    mpModIssueExtraActive: 'مود لعب إضافي مفعّل',
-    mpModIssueMissingDependency: 'اعتمادية مفقودة',
-    mpModIssueUnsupported: 'إصدار غير مدعوم',
-    mpModHostSavedMismatchHint: 'يستخدم هذا العالم المحفوظ إعدادات مودات مختلفة عن المودات المفعلة محليًا حاليًا.',
-    mpModExpectedLabel: (version) => `المضيف: ${version}`,
-    mpModLocalLabel: (version) => `لديك: ${version}`,
-    mpDismissBtn: 'إغلاق',
-    mpLanModStatusTitle: 'توافق مودات الشبكة المحلية',
-    mpLanRequiredModsTitle: 'المودات المطلوبة',
-    mpLanCompatiblePlayersTitle: 'اللاعبون المتوافقون',
-    mpLanIncompatiblePlayersTitle: 'اللاعبون غير المتوافقين',
-    mpLanNoIncompatiblePlayers: 'لا توجد محاولات انضمام مرفوضة.',
-    mpLanVanillaNoMods: 'لا شيء (عالم أصلي)',
-    modsSpawnDiagnosticsTitle: 'إعدادات وتشخيص الظهور في العالم',
-    modsNoSpawnRules: 'لا يحتوي هذا المود على قواعد ظهور مخصصة في العالم.',
-    modsSpawnConfiguredLabel: 'الإحداثيات المحددة',
-    modsSpawnResolvedLabel: 'الإحداثيات الفعلية',
-    modsSpawnModeLabel: 'الوضع',
-    modsSpawnChunkLabel: 'المقطع',
-    modsSpawnInstancesLabel: 'النشطة',
-    modsSpawnMenuPreviewHint: 'معرّف في الحزمة (ادخل إلى عالم لتقييم الإحداثيات الفعلية)',
-    modsSpawnStatusLabel: (status) => {
-      switch (status) {
-        case 'spawned':
-          return 'تم الظهور';
-        case 'pending_chunk':
-          return 'بانتظار تحميل المقطع';
-        case 'condition_unmet':
-          return 'الشرط غير متحقق';
-        case 'collected':
-          return 'تم جمعه';
-        case 'defeated':
-          return 'تمت هزيمته';
-        case 'failed':
-          return 'فشل';
-        default:
-          return status;
-      }
-    },
-    modsSpawnAutoY: 'تلقائي',
-    modsSpawnRotationLabel: 'الدوران',
-    modsSpawnScaleLabel: 'الحجم',
-    modsSpawnAlreadySpawnedLabel: 'مُستدعى',
-    modsSpawnSavedLabel: 'محفوظ',
-    modsSpawnYesLabel: 'نعم',
-    modsSpawnNoLabel: 'لا',
-    modsEventDiagnosticsTitle: 'تشخيص الأحداث والمكافآت في وقت التشغيل',
-    modsNoEventRules: 'لا يحتوي هذا المود على قواعد أحداث أو مكافآت معرّفة.',
-    modsEventTriggerLabel: 'المُشغّل',
-    modsEventExecutionModeLabel: 'الوضع',
-    modsEventExecutionsLabel: 'مرات التنفيذ',
-    modsEventMenuPreviewHint: 'معرّف في الحزمة (ادخل إلى عالم لتقييم مشغلات وشروط الأحداث)',
-    modsEventStatusLabel: (status) => {
-      switch (status) {
-        case 'executed':
-          return 'تم التنفيذ';
-        case 'registered':
-          return 'مسجّل';
-        case 'blocked_condition':
-          return 'الشرط غير متحقق';
-        case 'blocked_limit':
-          return 'تم بلوغ الحد';
-        case 'blocked_authority':
-          return 'محجوب بالصلاحية';
-        case 'pending_inventory':
-          return 'بانتظار مساحة الحقيبة';
-        case 'disabled':
-          return 'معطّل';
-        case 'failed':
-          return 'فشل';
-        default:
-          return status;
-      }
-    },
     controllerConnectedNotice: (name) => `تم توصيل يد التحكم: ${name}`,
     controllerDisconnectedNotice: (name) => `تم فصل يد التحكم: ${name}`,
     hideTouchControlsBtn: 'إخفاء أزرار اللمس',
@@ -4913,7 +4143,6 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     },
     gameVersionLabel: 'إصدار اللعبة',
     buildDevBadge: 'تطويري',
-    minModGameVersionLabel: 'أدنى مود',
     startupDiagTitle: 'تشخيص التشغيل والعرض',
     startupDiagRenderer: 'المُصيّر (Renderer)',
     startupDiagScene: 'المشهد (Scene)',
@@ -4921,7 +4150,6 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     startupDiagWorld: 'العالم (World)',
     startupDiagPlayer: 'اللاعب (Player)',
     startupDiagChunks: 'المقاطع (Chunks)',
-    startupDiagMods: 'المودات (Mods)',
     startupDiagGameLoop: 'حلقة اللعبة',
     startupDiagFrame: 'الإطار',
     startupDiagLastStep: 'آخر خطوة تهيئة ناجحة',
@@ -4934,7 +4162,6 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     startupDiagStatusFailed: 'فشل',
     startupDiagCoreWorld: 'العالم الأساسي',
     startupDiagOptionalNpcs: 'الشخصيات الإضافية',
-    startupDiagOptionalMods: 'المودات الاختيارية',
     optionalContentLoadingBanner: (label: string) => `جارٍ تحميل المحتوى الإضافي: ${label}`,
     startupDiagLoopRunning: 'تعمل',
     startupDiagLoopStopped: 'متوقفة',
@@ -4944,8 +4171,6 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     worldLoadFailedOpLabel: 'العملية الفاشلة',
     worldLoadFailedErrorLabel: 'الخطأ',
     worldLoadFailedRetryBtn: 'إعادة المحاولة',
-    worldLoadFailedNoModsBtn: 'التحميل بدون مودات',
     worldLoadFailedMenuBtn: 'العودة للقائمة الرئيسية',
-    worldModsStartWithoutModsBtn: 'بدء العالم بدون مودات',
   },
 };

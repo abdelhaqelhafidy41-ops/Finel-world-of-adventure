@@ -363,7 +363,6 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                           <div className="w-10 h-10 rounded-lg bg-[#1d3126] border border-[#324f3e] flex items-center justify-center shrink-0">
                             <ModAwareItemIcon
                               icon={entry.resultItem.icon}
-                              iconTexture={entry.resultItem.iconTexture}
                               className="w-5 h-5"
                             />
                           </div>
@@ -511,7 +510,6 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                           ? (
                             <ModAwareItemIcon
                               icon={equipped.definition.icon}
-                              iconTexture={equipped.definition.iconTexture}
                               className="w-3.5 h-3.5"
                             />
                           )
@@ -592,7 +590,6 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                             <>
                               <ModAwareItemIcon
                                 icon={slot.definition.icon}
-                                iconTexture={slot.definition.iconTexture}
                                 className="w-6 h-6"
                               />
                               <span className="mt-1 text-[10px] leading-tight text-[#dce6da] truncate max-w-full px-0.5">
@@ -642,7 +639,6 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                         <div className="w-11 h-11 rounded-xl bg-[#1d3126] border border-[#324f3e] flex items-center justify-center shrink-0">
                           <ModAwareItemIcon
                             icon={selectedSlot.definition.icon}
-                            iconTexture={selectedSlot.definition.iconTexture}
                             className="w-6 h-6"
                           />
                         </div>

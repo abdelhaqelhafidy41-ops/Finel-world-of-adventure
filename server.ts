@@ -17,10 +17,8 @@ import {
 } from './workers/multiplayer/src/accountHandler.ts';
 import type { CfD1Database, CfD1PreparedStatement, CfD1Result, CfEnv } from './workers/multiplayer/src/cfTypes.ts';
 import { getBuildVersionInfo } from './shared/gameVersion.ts';
-import {
-  MOD_API_VERSION,
-  SUPPORTED_MOD_SCHEMA_VERSIONS,
-} from './shared/modCompatibility.ts';
+const MOD_API_VERSION = 1;
+const SUPPORTED_MOD_SCHEMA_VERSIONS: readonly number[] = [1, 2];
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

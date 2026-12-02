@@ -80,7 +80,6 @@ export interface CombatManagerOptions {
   onPlayerDamaged: (result: DamageResult, packet: DamagePacket) => void;
   onPlayerDefeated: () => void;
   onPlayerHeal?: (amount: number) => void;
-  onWeaponModSound?: (soundRefOrId: string, x: number, y: number, z: number) => void;
   onEnemyHit?: (enemy: EnemyController, result: DamageResult) => void;
   onEnemyDefeated?: (
     enemy: EnemyController,
@@ -134,13 +133,6 @@ export interface EnemyBlueprintRecord {
   customArchetype?: Partial<EnemyArchetypeConfig>;
   respawnEnabled?: boolean;
   respawnDelaySeconds?: number;
-  isModSpawn?: boolean;
-  modId?: string;
-  modContentId?: string;
-  modSpawnId?: string;
-  modelPath?: string;
-  texturePath?: string;
-  sounds?: Record<string, string | undefined>;
 }
 
 export class CombatManager {
@@ -270,8 +262,6 @@ export class CombatManager {
       spawnHitSparks: this.spawnHitSparksCb,
       onEnemyHit: this.onWeaponEnemyHitCb,
       onPlayerHeal: (amount) => this.options.onPlayerHeal?.(amount),
-      onWeaponModSound: (soundRefOrId, x, y, z) =>
-        this.options.onWeaponModSound?.(soundRefOrId, x, y, z),
       onPlayerWeaponHit: undefined,
     };
 
@@ -738,14 +728,6 @@ export class CombatManager {
     this.activeWeapon = next;
     if (this.weaponMount) {
       next.onEquip(this.weaponMount);
-    }
-    if (next.stats.sounds?.equipSound) {
-      this.options.onWeaponModSound?.(
-        next.stats.sounds.equipSound,
-        this.playerTarget.position.x,
-        this.playerTarget.position.y + 1.0,
-        this.playerTarget.position.z,
-      );
     }
     return true;
   }
@@ -1769,98 +1751,6 @@ export class CombatManager {
     }
   }
 
-  public registerModEnemyBlueprint(opts: {
-    id: string;
-    archetypeId: EnemyArchetypeId;
-    x: number;
-    y?: number;
-    z: number;
-    seed: number;
-    rotationX?: number;
-    rotationY?: number;
-    rotationZ?: number;
-    scaleX?: number;
-    scaleY?: number;
-    scaleZ?: number;
-    customArchetype?: Partial<EnemyArchetypeConfig>;
-    respawnEnabled?: boolean;
-    respawnDelaySeconds?: number;
-    defeated?: boolean;
-    savedHp?: number;
-    modId?: string;
-    modContentId?: string;
-    modSpawnId?: string;
-    modelPath?: string;
-    texturePath?: string;
-    sounds?: Record<string, string | undefined>;
-    materializeNow?: boolean;
-  }): EnemyBlueprintRecord {
-    this.unregisterModEnemyBlueprint(opts.id);
-    const safeX = Number.isFinite(opts.x) ? opts.x : 0;
-    const safeZ = Number.isFinite(opts.z) ? opts.z : 0;
-    const safeY = opts.y !== undefined && Number.isFinite(opts.y) ? opts.y : undefined;
-    const bp: EnemyBlueprintRecord = {
-      id: opts.id,
-      archetypeId: opts.archetypeId,
-      x: safeX,
-      y: safeY,
-      z: safeZ,
-      seed: opts.seed,
-      chunkId: resolveChunkIdAt(safeX, safeZ),
-      defeated: Boolean(opts.defeated),
-      savedHp: typeof opts.savedHp === 'number' && Number.isFinite(opts.savedHp) ? opts.savedHp : null,
-      controller: null,
-      exactPosition: true,
-      rotationX: typeof opts.rotationX === 'number' && Number.isFinite(opts.rotationX) ? opts.rotationX : 0,
-      rotationY: typeof opts.rotationY === 'number' && Number.isFinite(opts.rotationY) ? opts.rotationY : 0,
-      rotationZ: typeof opts.rotationZ === 'number' && Number.isFinite(opts.rotationZ) ? opts.rotationZ : 0,
-      scaleX: typeof opts.scaleX === 'number' && Number.isFinite(opts.scaleX) && Math.abs(opts.scaleX) > 0.001 ? opts.scaleX : 1,
-      scaleY: typeof opts.scaleY === 'number' && Number.isFinite(opts.scaleY) && Math.abs(opts.scaleY) > 0.001 ? opts.scaleY : 1,
-      scaleZ: typeof opts.scaleZ === 'number' && Number.isFinite(opts.scaleZ) && Math.abs(opts.scaleZ) > 0.001 ? opts.scaleZ : 1,
-      customArchetype: opts.customArchetype,
-      respawnEnabled: opts.respawnEnabled,
-      respawnDelaySeconds: opts.respawnDelaySeconds,
-      isModSpawn: true,
-      modId: opts.modId,
-      modContentId: opts.modContentId,
-      modSpawnId: opts.modSpawnId,
-      modelPath: opts.modelPath,
-      texturePath: opts.texturePath,
-      sounds: opts.sounds,
-    };
-    this.enemyBlueprints.push(bp);
-    if (opts.materializeNow !== false && !bp.defeated) {
-      try {
-        this.materializeEnemy(bp);
-      } catch (err) {
-        console.error(`[CombatManager] Failed materializing mod enemy "${opts.id}":`, err);
-      }
-    }
-    return bp;
-  }
-
-  public getModEnemyController(id: string): EnemyController | null {
-    return this.enemyBlueprints.find((b) => b.id === id)?.controller ?? null;
-  }
-
-  public unregisterModEnemyBlueprint(id: string): void {
-    for (let i = this.enemyBlueprints.length - 1; i >= 0; i--) {
-      const bp = this.enemyBlueprints[i];
-      if (bp.id !== id) continue;
-      if (bp.controller) {
-        if (this.recentTarget === bp.controller) {
-          this.recentTarget = null;
-          this.recentTargetTimer = 0;
-        }
-        const idx = this.enemies.indexOf(bp.controller);
-        if (idx !== -1) this.enemies.splice(idx, 1);
-        bp.controller.dispose();
-        bp.controller = null;
-      }
-      this.enemyBlueprints.splice(i, 1);
-    }
-  }
-
   public isEnemyBlueprintDefeated(id: string): boolean {
     const bp = this.enemyBlueprints.find((b) => b.id === id);
     return Boolean(bp?.defeated);
@@ -1910,11 +1800,6 @@ export class CombatManager {
         customArchetype: bp.customArchetype,
         respawnEnabled: bp.respawnEnabled,
         respawnDelaySeconds: bp.respawnDelaySeconds,
-        ...(bp.modId ? { modId: bp.modId } : {}),
-        ...(bp.modContentId ? { modContentId: bp.modContentId } : {}),
-        ...(bp.modelPath ? { modelPath: bp.modelPath } : {}),
-        ...(bp.texturePath ? { texturePath: bp.texturePath } : {}),
-        ...(bp.sounds ? { sounds: bp.sounds } : {}),
         onDefeated: (defeated, killMeta) => {
           bp.defeated = true;
           if (bp.questTarget) {

@@ -31,11 +31,6 @@ import type {
   PlayerReportPayload,
   PlayerReportReason,
   PositionCorrectionPayload,
-  ProtocolModCompatibilityReport,
-  ProtocolRoomIncompatiblePlayerAttempt,
-  ProtocolRoomModCompatibilityStatus,
-  ProtocolWorldModEntry,
-  ProtocolWorldModMetadata,
   QuestScope,
   RepairWeaponsPayload,
   ReportAckPayload,
@@ -83,11 +78,6 @@ export type {
   PlayerReportPayload,
   PlayerReportReason,
   PositionCorrectionPayload,
-  ProtocolModCompatibilityReport,
-  ProtocolRoomIncompatiblePlayerAttempt,
-  ProtocolRoomModCompatibilityStatus,
-  ProtocolWorldModEntry,
-  ProtocolWorldModMetadata,
   QuestScope,
   RepairWeaponsPayload,
   ReportAckPayload,
@@ -151,7 +141,6 @@ export interface MultiplayerRoomSummary {
   status: RoomStatus;
   hasPassword: boolean;
   region?: string;
-  modMetadata?: ProtocolWorldModMetadata;
 }
 
 export interface MultiplayerRoomState extends MultiplayerRoomSummary {
@@ -171,8 +160,6 @@ export interface MultiplayerRoomState extends MultiplayerRoomSummary {
   worldWeather?: AuthoritativeWorldWeatherState;
   serverTimestamp?: number;
   durableObjectId?: string;
-  modMetadata?: ProtocolWorldModMetadata;
-  modCompatibilityStatus?: ProtocolRoomModCompatibilityStatus;
 }
 
 export interface MultiplayerGameStartInfo {
@@ -192,7 +179,6 @@ export interface MultiplayerGameStartInfo {
   isHost: boolean;
   localPlayerId: string;
   players: MultiplayerPlayer[];
-  modMetadata?: ProtocolWorldModMetadata;
 }
 
 export interface MultiplayerFriend {
@@ -267,7 +253,6 @@ export interface MultiplayerInvite {
   playerCount: number;
   maxPlayers: number;
   sentAt: number;
-  modMetadata?: ProtocolWorldModMetadata;
 }
 
 export interface CreateRoomOptions {
@@ -288,7 +273,6 @@ export interface CreateRoomOptions {
   worldTime?: AuthoritativeWorldTimeState;
   worldWeather?: AuthoritativeWorldWeatherState;
   savedWorldState?: Partial<RoomWorldSnapshotPayload>;
-  modMetadata?: ProtocolWorldModMetadata;
 }
 
 export interface JoinRoomOptions {
@@ -296,7 +280,6 @@ export interface JoinRoomOptions {
   playerName: string;
   password?: string;
   resumeToken?: string;
-  clientModMetadata?: ProtocolWorldModMetadata;
 }
 
 export interface MultiplayerConnectOptions {
@@ -318,29 +301,15 @@ export type MultiplayerJoinErrorCode =
   | 'GAME_ALREADY_STARTED'
   | 'PASSWORD_REQUIRED'
   | 'INVALID_PASSWORD'
-  | 'MOD_INCOMPATIBLE'
-  | 'INVALID_MOD_METADATA'
-  | 'MOD_METADATA_TOO_LARGE'
   | 'UNKNOWN';
 
 export class MultiplayerJoinError extends Error {
   public readonly code: MultiplayerJoinErrorCode;
-  public readonly modCompatibility?: ProtocolModCompatibilityReport;
-  public readonly hostModMetadata?: ProtocolWorldModMetadata;
 
-  constructor(
-    code: MultiplayerJoinErrorCode,
-    message?: string,
-    extra?: {
-      modCompatibility?: ProtocolModCompatibilityReport;
-      hostModMetadata?: ProtocolWorldModMetadata;
-    },
-  ) {
+  constructor(code: MultiplayerJoinErrorCode, message?: string) {
     super(message || code);
     this.name = 'MultiplayerJoinError';
     this.code = code;
-    this.modCompatibility = extra?.modCompatibility;
-    this.hostModMetadata = extra?.hostModMetadata;
   }
 }
 

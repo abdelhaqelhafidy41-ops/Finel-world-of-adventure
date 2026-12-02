@@ -98,46 +98,6 @@ export type EquippedItemStatTotals = Required<
   >
 >;
 
-export interface ModAbilityEffect {
-  id?: string;
-  type:
-    | 'lifesteal'
-    | 'dot'
-    | 'slow'
-    | 'bonus_damage'
-    | 'aoe'
-    | 'knockback_boost'
-    | 'crit_boost'
-    | string;
-  amount?: number;
-  damage?: number;
-  durationSec?: number;
-  chance?: number;
-  radius?: number;
-  multiplier?: number;
-  element?: string;
-  sound?: string;
-}
-
-export interface ModParticleConfig {
-  hitColor?: string | number;
-  swingColor?: string | number;
-  count?: number;
-  effectId?: string;
-}
-
-export interface ModSoundCueMap {
-  swingSound?: string;
-  hitSound?: string;
-  equipSound?: string;
-  useSound?: string;
-  hurtSound?: string;
-  deathSound?: string;
-  interactSound?: string;
-  attackSound?: string;
-  [key: string]: string | undefined;
-}
-
 export interface ItemWeaponStats {
   damage: number;
   cooldown: number;
@@ -145,9 +105,6 @@ export interface ItemWeaponStats {
   isRanged: boolean;
   staminaCost?: number;
   critChance?: number;
-  abilities?: ModAbilityEffect[];
-  particles?: ModParticleConfig;
-  sounds?: ModSoundCueMap;
 }
 
 export interface ItemConsumeEffect {
@@ -177,11 +134,6 @@ export interface ItemDefinition {
   maxDurability?: number;
   consumeEffect?: ItemConsumeEffect;
   valueCoins?: number;
-  modelPath?: string;
-  iconTexture?: string;
-  abilities?: ModAbilityEffect[];
-  particles?: ModParticleConfig;
-  sounds?: ModSoundCueMap;
   animations?: Record<string, unknown>;
   properties?: Record<string, unknown>;
 }

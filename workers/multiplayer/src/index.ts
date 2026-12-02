@@ -1,14 +1,10 @@
 import { getBuildVersionInfo } from '../../../shared/gameVersion.ts';
 import {
-  MOD_API_VERSION,
-  SUPPORTED_MOD_SCHEMA_VERSIONS,
-} from '../../../shared/modCompatibility.ts';
-import {
   isValidRoomCode,
   isValidRoomId,
-  sanitizeProtocolWorldModMetadata,
-  validateUntrustedProtocolModMetadata,
 } from '../../../shared/multiplayerProtocol.ts';
+const MOD_API_VERSION = 1;
+const SUPPORTED_MOD_SCHEMA_VERSIONS: readonly number[] = [1, 2];
 import { isValidPublicPlayerId } from '../../../shared/profileTypes';
 import type { CfEnv, CfExecutionContext } from './cfTypes';
 import {
@@ -845,31 +841,12 @@ export default {
       delete body.verifiedIdentity;
       const verifiedIdentity = await resolveVerifiedProfileIdentity(request, body, env);
 
-      const modCheck = validateUntrustedProtocolModMetadata(body.clientModMetadata);
-      if (!modCheck.ok) {
-        workerSecurityLogger.record({
-          category: 'PAYLOAD_TAMPER',
-          code: modCheck.error,
-          severity: 'medium',
-          detail: 'quick-join',
-        });
-        return withCors(
-          Response.json(
-            { ok: false, error: modCheck.error, message: modCheck.message },
-            { status: modCheck.status },
-          ),
-          cors,
-        );
-      }
-      const clientModMetadata = modCheck.value;
       const quickRes = await directoryStub.fetch(
         'https://directory.internal/quick-join',
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            ...(clientModMetadata ? { clientModMetadata } : {}),
-          }),
+          body: JSON.stringify({}),
         },
       );
       if (!quickRes.ok) {
@@ -993,7 +970,6 @@ export default {
             locked: boolean;
             privacy?: string;
             allowFriends?: boolean;
-            modMetadata?: unknown;
           };
           status: string;
         };
@@ -1071,9 +1047,6 @@ export default {
         typeof body.partyId === 'string' && body.partyId.trim().length > 0
           ? body.partyId.trim().slice(0, 64)
           : '';
-      const sanitizedInviteModMetadata = sanitizeProtocolWorldModMetadata(
-        memberData.room.gameState?.modMetadata,
-      );
       const sendRes = await directoryStub.fetch('https://directory.internal/invites/send', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -1094,7 +1067,6 @@ export default {
           worldType: memberData.room.gameState.worldType,
           playerCount: memberData.room.players.length,
           maxPlayers: memberData.room.maxPlayers,
-          ...(sanitizedInviteModMetadata ? { modMetadata: sanitizedInviteModMetadata } : {}),
         }),
       });
       return withCors(sendRes, cors);
@@ -1158,25 +1130,6 @@ export default {
         );
       }
 
-      const inviteModCheck = validateUntrustedProtocolModMetadata(
-        parsed.data.clientModMetadata,
-      );
-      if (!inviteModCheck.ok) {
-        workerSecurityLogger.record({
-          category: 'PAYLOAD_TAMPER',
-          code: inviteModCheck.error,
-          severity: 'medium',
-          detail: 'invites-accept',
-        });
-        return withCors(
-          Response.json(
-            { ok: false, error: inviteModCheck.error, message: inviteModCheck.message },
-            { status: inviteModCheck.status },
-          ),
-          cors,
-        );
-      }
-      const clientModMetadata = inviteModCheck.value;
       const roomStub = env.MULTIPLAYER_ROOMS.get(
         env.MULTIPLAYER_ROOMS.idFromName(targetRoomId),
       );
@@ -1187,7 +1140,6 @@ export default {
           playerName: playerName || 'Adventurer',
           ...(peeked.invite?.partyId ? { partyId: peeked.invite.partyId } : {}),
           ...(verifiedIdentity ? { verifiedIdentity } : {}),
-          ...(clientModMetadata ? { clientModMetadata } : {}),
         }),
       });
       const data = (await joinRes.json()) as Record<string, unknown>;

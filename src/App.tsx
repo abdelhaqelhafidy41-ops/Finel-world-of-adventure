@@ -41,11 +41,6 @@ import {
   hydratePersistentWorldStorage,
 } from './game/save/LocalWorldStorage';
 import {
-  getModManager,
-  type WorldModInspectionResult,
-  type WorldModSelectionEntry,
-} from './game/mods';
-import {
   UI_TEXT,
   loadSavedLanguage,
   saveLanguage,
@@ -80,7 +75,6 @@ import {
   SettingsScreen,
   type SettingsTabId,
 } from './components/menu/SettingsScreen';
-import { WorldModRecoveryModal } from './components/menu/WorldModRecoveryModal';
 import { UpdateNotificationModal } from './components/menu/UpdateNotificationModal';
 import {
   checkForAppUpdate,
@@ -348,11 +342,6 @@ export default function App() {
     );
   });
   const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
-  const [pendingWorldRecovery, setPendingWorldRecovery] = useState<{
-    slotId: SaveSlotId;
-    saveData: SaveGameData;
-    initialInspection: WorldModInspectionResult;
-  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -409,22 +398,12 @@ export default function App() {
     useState<DebugPerformanceSnapshot | null>(null);
   const [startupDiagnostics, setStartupDiagnostics] =
     useState<StartupDiagnosticsSnapshot>(() =>
-      createInitialStartupDiagnostics('vanilla', false),
+      createInitialStartupDiagnostics(false),
     );
   const [diagDismissedByUser, setDiagDismissedByUser] = useState(false);
   const lastLaunchIntentRef = useRef<
     | { kind: 'new_world'; options: NewWorldOptions }
-    | {
-        kind: 'load_slot';
-        slotId: SaveSlotId;
-        loadOptions?: {
-          safeRecoveryMode?: boolean;
-          overrideModSelection?: {
-            selectionMode: 'vanilla' | 'custom';
-            selectedMods: WorldModSelectionEntry[];
-          };
-        };
-      }
+    | { kind: 'load_slot'; slotId: SaveSlotId }
     | { kind: 'multiplayer'; info: MultiplayerGameStartInfo }
     | null
   >(null);
@@ -558,7 +537,6 @@ export default function App() {
         refreshSaveSlots();
       }
     });
-    void getModManager().initialize();
     void hydrateWindowsSettingsFromNative({
       lang: languageRef.current,
       graphics: graphicsSettingsRef.current,
@@ -639,7 +617,6 @@ export default function App() {
             refreshSaveSlots();
           }
         });
-        void getModManager().refreshMods();
       }
     };
 
@@ -1072,29 +1049,10 @@ export default function App() {
   }, [playUiClick]);
 
   const launchWorldSlotDirect = useCallback(
-    (
-      slotId: SaveSlotId,
-      loadOptions?: {
-        safeRecoveryMode?: boolean;
-        overrideModSelection?: {
-          selectionMode: 'vanilla' | 'custom';
-          selectedMods: WorldModSelectionEntry[];
-        };
-      },
-    ) => {
-      lastLaunchIntentRef.current = { kind: 'load_slot', slotId, loadOptions };
+    (slotId: SaveSlotId) => {
+      lastLaunchIntentRef.current = { kind: 'load_slot', slotId };
       setDiagDismissedByUser(false);
-      setStartupDiagnostics(
-        createInitialStartupDiagnostics(
-          loadOptions?.safeRecoveryMode
-            ? 'safe_no_mods'
-            : loadOptions?.overrideModSelection?.selectionMode === 'vanilla'
-              ? 'vanilla'
-              : 'modded',
-          true,
-        ),
-      );
-      setPendingWorldRecovery(null);
+      setStartupDiagnostics(createInitialStartupDiagnostics(true));
       setActiveModal('none');
       setTitleSubScreen('main');
       setPhase('loading');
@@ -1117,13 +1075,12 @@ export default function App() {
                 lastStep: 'Initializing GameEngine runtime',
                 error: 'Failed to initialize 3D game engine module.',
                 sourceAction: 'load_slot',
-                canSafeModeRetry: true,
               },
             }));
             return;
           }
           engine.setModalOpen(false);
-          const ok = await engine.loadFromSlot(slotId, loadOptions);
+          const ok = await engine.loadFromSlot(slotId);
           if (!ok) {
             const diag = engine.getStartupDiagnostics();
             if (!diag.worldLoadFailed?.failed) {
@@ -1137,7 +1094,6 @@ export default function App() {
                   lastStep: diag.lastStep,
                   error: diag.lastError ?? 'Failed to load world save slot.',
                   sourceAction: 'load_slot',
-                  canSafeModeRetry: true,
                 },
               });
             }
@@ -1159,7 +1115,6 @@ export default function App() {
               lastStep: prev.lastStep,
               error: msg,
               sourceAction: 'load_slot',
-              canSafeModeRetry: true,
             },
           }));
         }
@@ -1171,34 +1126,9 @@ export default function App() {
   const initiateWorldLoad = useCallback(
     (slotId: SaveSlotId) => {
       playUiClick();
-      void (async () => {
-        try {
-          const modMgr = getModManager();
-          await modMgr.initialize();
-          await modMgr.refreshMods();
-          const loader = menuLoadManagerRef.current ?? new LoadManager();
-          const res = await loader.loadSlotAsync(slotId);
-          if (!res.ok) {
-            showNotice(UI_TEXT[languageRef.current].loadFailedNotice);
-            return;
-          }
-          const inspection = modMgr.inspectSaveMods(res.data);
-          if (inspection.requiresWarningBeforeLoad) {
-            setPendingWorldRecovery({
-              slotId,
-              saveData: res.data,
-              initialInspection: inspection,
-            });
-            return;
-          }
-          launchWorldSlotDirect(slotId);
-        } catch (err) {
-          console.error('[App] Failed pre-load mod inspection:', err);
-          launchWorldSlotDirect(slotId);
-        }
-      })();
+      launchWorldSlotDirect(slotId);
     },
-    [launchWorldSlotDirect, playUiClick, showNotice],
+    [launchWorldSlotDirect, playUiClick],
   );
 
   const handleContinue = useCallback(() => {
@@ -1219,12 +1149,7 @@ export default function App() {
       playUiClick();
       lastLaunchIntentRef.current = { kind: 'new_world', options };
       setDiagDismissedByUser(false);
-      setStartupDiagnostics(
-        createInitialStartupDiagnostics(
-          options.modMode === 'vanilla' ? 'vanilla' : 'modded',
-          true,
-        ),
-      );
+      setStartupDiagnostics(createInitialStartupDiagnostics(true));
       setActiveModal('none');
       setTitleSubScreen('main');
       setPhase('loading');
@@ -1247,7 +1172,6 @@ export default function App() {
                 lastStep: 'Initializing GameEngine runtime',
                 error: 'Failed to initialize 3D game engine module.',
                 sourceAction: 'new_world',
-                canSafeModeRetry: true,
               },
             }));
             return;
@@ -1267,7 +1191,6 @@ export default function App() {
                   lastStep: diag.lastStep,
                   error: diag.lastError ?? 'Failed to initialize new world.',
                   sourceAction: 'new_world',
-                  canSafeModeRetry: true,
                 },
               });
             }
@@ -1289,7 +1212,6 @@ export default function App() {
               lastStep: prev.lastStep,
               error: msg,
               sourceAction: 'new_world',
-              canSafeModeRetry: true,
             },
           }));
         }
@@ -1307,7 +1229,7 @@ export default function App() {
       lastStartedMatchKeyRef.current = matchKey;
       lastLaunchIntentRef.current = { kind: 'multiplayer', info };
       setDiagDismissedByUser(false);
-      setStartupDiagnostics(createInitialStartupDiagnostics('multiplayer', true));
+      setStartupDiagnostics(createInitialStartupDiagnostics(true));
       const authType = info.worldSettings?.worldType ?? info.worldType;
       const authDifficulty = info.worldSettings?.difficulty ?? info.difficulty;
       const svc = multiplayerServiceRef.current;
@@ -1347,7 +1269,6 @@ export default function App() {
                 lastStep: 'Initializing GameEngine runtime',
                 error: 'Failed to initialize 3D game engine module.',
                 sourceAction: 'multiplayer',
-                canSafeModeRetry: false,
               },
             }));
             return;
@@ -1364,7 +1285,6 @@ export default function App() {
             worldWeather: info.worldWeather,
             localPlayerId: info.localPlayerId,
             players: info.players,
-            modMetadata: info.modMetadata,
             hostWorldSlotId: isLanHost ? pendingHost.hostWorldSlotId : null,
             savedWorldData: isLanHost ? pendingHost.savedWorldData : null,
           });
@@ -1372,7 +1292,7 @@ export default function App() {
             lastStartedMatchKeyRef.current = null;
             const diag = engine.getStartupDiagnostics();
             if (!diag.worldLoadFailed?.failed) {
-              setStartupDiagnostics(createInitialStartupDiagnostics('vanilla', false));
+              setStartupDiagnostics(createInitialStartupDiagnostics(false));
               setTitleSubScreen('multiplayer');
               setPhase('title');
             }
@@ -1405,7 +1325,6 @@ export default function App() {
               lastStep: prev.lastStep,
               error: msg,
               sourceAction: 'multiplayer',
-              canSafeModeRetry: false,
             },
           }));
         }
@@ -1582,7 +1501,7 @@ export default function App() {
     setActiveModal('none');
     setTitleSubScreen('multiplayer');
     engineRef.current?.returnToMainMenu();
-    setStartupDiagnostics(createInitialStartupDiagnostics('vanilla', false));
+    setStartupDiagnostics(createInitialStartupDiagnostics(false));
     setDiagDismissedByUser(false);
     refreshSaveSlots();
   }, [refreshSaveSlots]);
@@ -1612,7 +1531,7 @@ export default function App() {
       setActiveModal('none');
       setTitleSubScreen('main');
       engineRef.current?.returnToMainMenu();
-      setStartupDiagnostics(createInitialStartupDiagnostics('vanilla', false));
+      setStartupDiagnostics(createInitialStartupDiagnostics(false));
       setDiagDismissedByUser(false);
       refreshSaveSlots();
     },
@@ -1991,53 +1910,25 @@ export default function App() {
     engineRef.current?.unloadWorld();
     engineRef.current?.clearStartupWorldFailure();
     if (!intent) {
-      setStartupDiagnostics(createInitialStartupDiagnostics('vanilla', false));
+      setStartupDiagnostics(createInitialStartupDiagnostics(false));
       setPhase('title');
       return;
     }
     if (intent.kind === 'new_world') {
       handleCreateWorld(intent.options);
     } else if (intent.kind === 'load_slot') {
-      launchWorldSlotDirect(intent.slotId, intent.loadOptions);
+      launchWorldSlotDirect(intent.slotId);
     } else {
       lastStartedMatchKeyRef.current = null;
       handleStartMultiplayerWorld(intent.info);
     }
   }, [handleCreateWorld, handleStartMultiplayerWorld, launchWorldSlotDirect, playUiClick]);
 
-  const handleLoadFailedWorldWithoutMods = useCallback(() => {
-    playUiClick();
-    const intent = lastLaunchIntentRef.current;
-    engineRef.current?.unloadWorld();
-    engineRef.current?.clearStartupWorldFailure();
-    if (!intent) {
-      setStartupDiagnostics(createInitialStartupDiagnostics('vanilla', false));
-      setPhase('title');
-      return;
-    }
-    if (intent.kind === 'new_world') {
-      handleCreateWorld({
-        ...intent.options,
-        modMode: 'vanilla',
-        selectedMods: [],
-      });
-    } else if (intent.kind === 'load_slot') {
-      launchWorldSlotDirect(intent.slotId, {
-        safeRecoveryMode: true,
-        overrideModSelection: { selectionMode: 'vanilla', selectedMods: [] },
-      });
-    } else {
-      setStartupDiagnostics(createInitialStartupDiagnostics('vanilla', false));
-      setTitleSubScreen('multiplayer');
-      setPhase('title');
-    }
-  }, [handleCreateWorld, launchWorldSlotDirect, playUiClick]);
-
   const handleDismissWorldLoadFailureToMenu = useCallback(() => {
     playUiClick();
     lastStartedMatchKeyRef.current = null;
     engineRef.current?.returnToMainMenu();
-    setStartupDiagnostics(createInitialStartupDiagnostics('vanilla', false));
+    setStartupDiagnostics(createInitialStartupDiagnostics(false));
     setDiagDismissedByUser(false);
     setActiveModal('none');
     setTitleSubScreen('main');
@@ -2080,7 +1971,7 @@ export default function App() {
         onRecoverToTitle={() => {
           engineRef.current?.unloadWorld();
           engineRef.current?.clearStartupWorldFailure();
-          setStartupDiagnostics(createInitialStartupDiagnostics('vanilla', false));
+          setStartupDiagnostics(createInitialStartupDiagnostics(false));
           setActiveModal('none');
           setTitleSubScreen('main');
           setPhase('title');
@@ -2612,11 +2503,6 @@ export default function App() {
               setSettingsInitialTab('graphics');
               setActiveModal('settings');
             }}
-            onOpenMods={() => {
-              engineRef.current?.sound.playUiClick();
-              setSettingsInitialTab('mods');
-              setActiveModal('settings');
-            }}
             onReturnToMainMenu={handleReturnToMainMenu}
             onResetPosition={handleResetPosition}
             onOpenSaveSlots={handleOpenSaveSlots}
@@ -2752,11 +2638,7 @@ export default function App() {
           slots={saveSlots}
           allowSave={
             (phase === 'paused' || phase === 'playing') &&
-            Boolean(
-              engineRef.current?.canPersistLocalWorld() ||
-                (engineRef.current?.isSafeRecoveryMode() &&
-                  !engineRef.current?.isMultiplayerSession()),
-            )
+            Boolean(engineRef.current?.canPersistLocalWorld())
           }
           lang={language}
           onSaveSlot={handleSaveSlot}
@@ -2828,7 +2710,6 @@ export default function App() {
           failure={worldLoadFailed}
           lang={language}
           onRetry={handleRetryFailedWorldLoad}
-          onLoadWithoutMods={handleLoadFailedWorldWithoutMods}
           onReturnToMenu={handleDismissWorldLoadFailureToMenu}
         />
       )}
@@ -2919,24 +2800,16 @@ export default function App() {
                           ? (err as {
                               code?: string;
                               message?: string;
-                              modCompatibility?: { summary?: string };
                             })
                           : null;
                       const msg =
-                        errObj?.code === 'MOD_INCOMPATIBLE'
-                          ? errObj.modCompatibility?.summary ||
-                            errObj.message ||
-                            t.mpModCompatMismatchTitle
-                          : errObj?.code === 'INVALID_MOD_METADATA' ||
-                              errObj?.code === 'MOD_METADATA_TOO_LARGE'
-                            ? errObj.message || t.mpModCompatMismatchTitle
-                            : errObj?.code === 'ROOM_FULL'
-                              ? t.mpErrorRoomFull
-                              : errObj?.code === 'GAME_ALREADY_STARTED'
-                                ? t.mpErrorGameAlreadyStarted
-                                : errObj?.code === 'ROOM_EXPIRED'
-                                  ? t.mpErrorRoomExpired
-                                  : t.mpErrorRoomNotFound;
+                        errObj?.code === 'ROOM_FULL'
+                          ? t.mpErrorRoomFull
+                          : errObj?.code === 'GAME_ALREADY_STARTED'
+                            ? t.mpErrorGameAlreadyStarted
+                            : errObj?.code === 'ROOM_EXPIRED'
+                              ? t.mpErrorRoomExpired
+                              : t.mpErrorRoomNotFound;
                       showNotice(msg);
                     } finally {
                       setAcceptingInvite(false);
@@ -3029,29 +2902,6 @@ export default function App() {
             refreshSaveSlots();
             if (msg) showNotice(msg);
           }}
-        />
-      )}
-
-      {pendingWorldRecovery && (
-        <WorldModRecoveryModal
-          lang={language}
-          slotId={pendingWorldRecovery.slotId}
-          saveData={pendingWorldRecovery.saveData}
-          initialInspection={pendingWorldRecovery.initialInspection}
-          onSaveConfigUpdated={(updatedSave) => {
-            setPendingWorldRecovery((prev) =>
-              prev ? { ...prev, saveData: updatedSave } : null,
-            );
-            refreshSaveSlots();
-          }}
-          onLaunch={(overrideModSelection, safeRecoveryMode) => {
-            const slotId = pendingWorldRecovery.slotId;
-            launchWorldSlotDirect(slotId, {
-              safeRecoveryMode,
-              overrideModSelection,
-            });
-          }}
-          onClose={() => setPendingWorldRecovery(null)}
         />
       )}
 

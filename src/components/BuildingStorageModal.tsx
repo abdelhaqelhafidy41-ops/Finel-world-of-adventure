@@ -119,7 +119,6 @@ export const BuildingStorageModal: React.FC<BuildingStorageModalProps> = ({
                       <div className="w-8 h-8 rounded-lg bg-[#16271e] border border-white/10 flex items-center justify-center shrink-0">
                         <ModAwareItemIcon
                           icon={slot.definition.icon}
-                          iconTexture={slot.definition.iconTexture}
                           className="w-4 h-4"
                         />
                       </div>

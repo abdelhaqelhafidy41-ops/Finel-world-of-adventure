@@ -44,10 +44,6 @@ import {
   sanitizeDisplayName,
   sanitizeRoomName,
   serverEnemyTypeMatches,
-  validateUntrustedProtocolModMetadata,
-  verifyMultiplayerModCompatibility,
-  type ProtocolRoomIncompatiblePlayerAttempt,
-  type ProtocolRoomModCompatibilityStatus,
   type AuthoritativePlayerVitals,
   type AuthoritativeProgressionState,
   type AuthoritativeRoomSnapshot,
@@ -76,7 +72,6 @@ import {
   type PlayerReportReason,
   type PlayerStatisticsRecord,
   type PositionCorrectionPayload,
-  type ProtocolWorldModMetadata,
   type ReportAckPayload,
   type RoomBuildingState,
   type RoomChatMessage,
@@ -88,7 +83,6 @@ import {
   type RoomWorldSnapshotPayload,
   type ServerMessageType,
   type SyncedEntityKind,
-  type SyncedModSpawnEntry,
   type VillageDevelopmentSyncRecord,
   type WorldEntitySnapshot,
   type WorldSettingsPermission,
@@ -156,7 +150,6 @@ interface StoredRoomLayer {
   lastPlayerJoinedAt: number | null;
   lastPlayerLeftAt: number | null;
   expiresAt: number;
-  modMetadata?: ProtocolWorldModMetadata;
 }
 
 interface ServerTrackedEntity {
@@ -221,8 +214,6 @@ interface StoredWorldLayer {
   >;
   buildingStates: Record<string, RoomBuildingState>;
   discoveredLandmarks: string[];
-  modMetadata?: ProtocolWorldModMetadata;
-  modSpawns?: SyncedModSpawnEntry[];
 }
 
 /**
@@ -585,7 +576,6 @@ export class MultiplayerRoomDO {
   private readonly lastCoopProgressAtByPlayer = new Map<string, number>();
   private readonly lastDistantPlayerRelayAt = new Map<string, number>();
   private readonly lastEntityTimeHeartbeatAt = new Map<string, number>();
-  private readonly incompatibleJoinAttempts: ProtocolRoomIncompatiblePlayerAttempt[] = [];
   private readonly securityLogger = new SecurityAuditLogger();
 
   constructor(ctx: CfDurableObjectState, env: CfEnv) {
@@ -836,38 +826,8 @@ export class MultiplayerRoomDO {
     return data;
   }
 
-  private isActiveRoomModItem(itemId: string): boolean {
-    if (!itemId || itemId.length > 96 || !itemId.includes(':')) return false;
-    const sep = itemId.indexOf(':');
-    if (sep <= 0 || sep >= itemId.length - 1) return false;
-    const modId = itemId.slice(0, sep);
-    const mods = (this.roomLayer?.modMetadata ?? this.worldLayer?.modMetadata)?.mods;
-    if (!Array.isArray(mods)) return false;
-    return mods.some((m) => m.modId === modId);
-  }
-
   private resolveCombatWeaponSpec(weaponId: string) {
-    const base = SERVER_WEAPON_SPECS[weaponId];
-    if (base) return base;
-    if (isAllowedMultiplayerWeaponId(weaponId) && this.isActiveRoomModItem(weaponId)) {
-      const isRanged = /bow|crossbow/i.test(weaponId);
-      return {
-        id: weaponId,
-        baseDamage: isRanged ? 38 : 48,
-        minDamage: isRanged ? 12 : 48,
-        maxDamage: isRanged ? 58 : 48,
-        range: isRanged ? 54 : 3.4,
-        cooldownMs: 300,
-        isRanged,
-        critMult: 1.65,
-        critChance: 0.25,
-        headshotMult: 2.0,
-        minSpeed: 15,
-        maxSpeed: 48,
-        gravity: 9.8,
-      };
-    }
-    return null;
+    return SERVER_WEAPON_SPECS[weaponId] ?? null;
   }
 
   private adjustPlayerItemCount(
@@ -1744,19 +1704,6 @@ export class MultiplayerRoomDO {
       itemCounts: { ...(pData.inventory.itemCounts ?? {}) },
       equippedWeaponId: pData.weapons.equippedWeaponId,
       partyState: this.buildPartyStateForPlayer(playerId),
-      ...(world.modSpawns && world.modSpawns.length > 0
-        ? {
-            modSpawns: world.modSpawns.map((entry) => {
-              const collectors = shared.perPlayerPickups?.[entry.instanceId];
-              return collectors && collectors.includes(pData.persistentKey)
-                ? { ...entry, collectedByPlayers: [playerId] }
-                : { ...entry };
-            }),
-          }
-        : {}),
-      ...((this.roomLayer?.modMetadata ?? world.modMetadata)
-        ? { modMetadata: this.roomLayer?.modMetadata ?? world.modMetadata }
-        : {}),
     };
   }
 
@@ -1764,7 +1711,6 @@ export class MultiplayerRoomDO {
     const rl = this.roomLayer!;
     const wl = this.ensureWorldLayer();
     const now = Date.now();
-    const resolvedMods = rl.modMetadata ?? wl.modMetadata;
     return {
       roomId: rl.roomId,
       roomCode: rl.roomCode,
@@ -1780,7 +1726,6 @@ export class MultiplayerRoomDO {
       worldWeather: this.materializeWorldWeather(now),
       locked: rl.permissions.locked,
       startedAt: wl.startedAt,
-      ...(resolvedMods ? { modMetadata: resolvedMods } : {}),
     };
   }
 
@@ -1866,21 +1811,6 @@ export class MultiplayerRoomDO {
       .sort((a, b) => a.joinedAt - b.joinedAt);
     const hostPlayer = rl.players[rl.hostPlayerId] ?? playerList[0] ?? null;
 
-    const resolvedMods = rl.modMetadata ?? wl?.modMetadata;
-    const modCompatibilityStatus: ProtocolRoomModCompatibilityStatus | undefined =
-      resolvedMods || this.incompatibleJoinAttempts.length > 0
-        ? {
-            requiredMods: (resolvedMods?.mods ?? []).filter(
-              (m) => (m.multiplayerCompatibility ?? 'required') !== 'client_only',
-            ),
-            compatiblePlayers: playerList.map((p) => ({
-              playerId: p.playerId,
-              displayName: p.displayName,
-              isHost: p.isHost,
-            })),
-            incompatiblePlayers: this.incompatibleJoinAttempts.slice(-20),
-          }
-        : undefined;
     const gameState: RoomGameState = {
       seed: wl?.worldSeed ?? 0,
       worldName: wl?.worldName ?? rl.roomName,
@@ -1896,8 +1826,6 @@ export class MultiplayerRoomDO {
       hasPassword: rl.permissions.hasPassword,
       startedAt: wl?.startedAt ?? null,
       tick: wl?.tick ?? 0,
-      ...(resolvedMods ? { modMetadata: resolvedMods } : {}),
-      ...(modCompatibilityStatus ? { modCompatibilityStatus } : {}),
     };
 
     return {
@@ -1968,7 +1896,6 @@ export class MultiplayerRoomDO {
           updatedAt: Date.now(),
           lastActivityAt: snap.lastActivityAt,
           expiresAt: snap.expiresAt,
-          ...(snap.gameState.modMetadata ? { modMetadata: snap.gameState.modMetadata } : {}),
         }),
       });
     } catch {
@@ -3125,25 +3052,6 @@ export class MultiplayerRoomDO {
         : generateSecureWorldSeed();
     const friendlyFire =
       typeof body.friendlyFire === 'boolean' ? body.friendlyFire : false;
-    const modMetaCheck = validateUntrustedProtocolModMetadata(body.modMetadata);
-    if (!modMetaCheck.ok) {
-      this.securityLogger.record({
-        category: 'PAYLOAD_TAMPER',
-        code: modMetaCheck.error,
-        severity: 'medium',
-        roomId: String(body.roomId || ''),
-        detail: modMetaCheck.message.slice(0, 120),
-      });
-      return Response.json(
-        {
-          ok: false,
-          error: modMetaCheck.error,
-          message: modMetaCheck.message,
-        },
-        { status: modMetaCheck.status },
-      );
-    }
-    const sanitizedModMetadata = modMetaCheck.value;
 
     this.roomLayer = {
       roomId: body.roomId,
@@ -3174,7 +3082,6 @@ export class MultiplayerRoomDO {
       lastPlayerJoinedAt: now,
       lastPlayerLeftAt: null,
       expiresAt: now + ROOM_INACTIVE_TIMEOUT_MS,
-      ...(sanitizedModMetadata ? { modMetadata: sanitizedModMetadata } : {}),
     };
 
     this.worldLayer = this.makeDefaultWorldLayer(
@@ -3185,9 +3092,6 @@ export class MultiplayerRoomDO {
       now,
       friendlyFire,
     );
-    if (sanitizedModMetadata) {
-      this.worldLayer.modMetadata = sanitizedModMetadata;
-    }
     this.sharedObjectsLayer = this.makeDefaultSharedObjectsLayer();
     this.chatLayer = this.makeDefaultChatLayer();
     this.partyLayer = this.makeDefaultPartyLayer();
@@ -3325,78 +3229,6 @@ export class MultiplayerRoomDO {
           { status: 403 },
         );
       }
-    }
-
-    const hostModMetadata = rl.modMetadata ?? this.worldLayer?.modMetadata;
-    const clientModCheck = validateUntrustedProtocolModMetadata(
-      body.clientModMetadata,
-    );
-    if (!clientModCheck.ok) {
-      const attemptName = sanitizeDisplayName(
-        typeof body.playerName === 'string' ? body.playerName : undefined,
-        'Player',
-      );
-      this.incompatibleJoinAttempts.push({
-        playerName: attemptName,
-        attemptedAt: Date.now(),
-        reason: clientModCheck.message,
-        issues: [],
-      });
-      if (this.incompatibleJoinAttempts.length > 20) {
-        this.incompatibleJoinAttempts.splice(0, this.incompatibleJoinAttempts.length - 20);
-      }
-      this.securityLogger.record({
-        category: 'PAYLOAD_TAMPER',
-        code: clientModCheck.error,
-        severity: 'medium',
-        roomId: rl.roomId,
-        detail: clientModCheck.message.slice(0, 120),
-      });
-      return Response.json(
-        {
-          ok: false,
-          error: clientModCheck.error,
-          message: clientModCheck.message,
-        },
-        { status: clientModCheck.status },
-      );
-    }
-    const clientModMetadata = clientModCheck.value;
-    const modCompatibility = verifyMultiplayerModCompatibility(
-      hostModMetadata,
-      clientModMetadata,
-    );
-    if (!modCompatibility.compatible) {
-      const attemptName = sanitizeDisplayName(
-        typeof body.playerName === 'string' ? body.playerName : undefined,
-        'Player',
-      );
-      this.incompatibleJoinAttempts.push({
-        playerName: attemptName,
-        attemptedAt: Date.now(),
-        reason: modCompatibility.summary,
-        issues: modCompatibility.issues,
-      });
-      if (this.incompatibleJoinAttempts.length > 20) {
-        this.incompatibleJoinAttempts.splice(0, this.incompatibleJoinAttempts.length - 20);
-      }
-      this.securityLogger.record({
-        category: 'PAYLOAD_TAMPER',
-        code: 'MOD_COMPATIBILITY_REJECTED',
-        severity: 'low',
-        roomId: rl.roomId,
-        detail: modCompatibility.summary.slice(0, 120),
-      });
-      return Response.json(
-        {
-          ok: false,
-          error: 'MOD_INCOMPATIBLE',
-          message: modCompatibility.summary,
-          modCompatibility,
-          ...(hostModMetadata ? { hostModMetadata } : {}),
-        },
-        { status: 409 },
-      );
     }
 
     const verifiedIdentity =
@@ -5988,9 +5820,7 @@ export class MultiplayerRoomDO {
           }
           const weaponId =
             typeof eventData.weaponId === 'string' &&
-            (ALLOWED_WEAPON_IDS.has(eventData.weaponId) ||
-              (isAllowedMultiplayerWeaponId(eventData.weaponId) &&
-                this.isActiveRoomModItem(eventData.weaponId)))
+            ALLOWED_WEAPON_IDS.has(eventData.weaponId)
               ? eventData.weaponId
               : null;
           if (
@@ -7039,11 +6869,7 @@ export class MultiplayerRoomDO {
               ? eventData.itemId.trim().slice(0, 96)
               : 'herb';
           const pickupSpec = SERVER_ITEM_CATALOG[itemId];
-          const isAllowedModStaticPickup = this.isActiveRoomModItem(itemId);
-          if (
-            !isAllowedModStaticPickup &&
-            (!pickupSpec || ALLOWED_WEAPON_IDS.has(itemId) || pickupSpec.forbidStaticPickup)
-          ) {
+          if (!pickupSpec || ALLOWED_WEAPON_IDS.has(itemId) || pickupSpec.forbidStaticPickup) {
             this.securityLogger.record({
               category: 'INVENTORY_TAMPER',
               code: 'FORBIDDEN_STATIC_PICKUP',
@@ -7058,15 +6884,8 @@ export class MultiplayerRoomDO {
             });
             return;
           }
-          const matchedModSpawn = Array.isArray(world.modSpawns)
-            ? world.modSpawns.find((m) => m.instanceId === pickupId)
-            : undefined;
           const rawPickupCount = eventData.count === undefined ? 1 : eventData.count;
-          const maxAllowedQty = matchedModSpawn
-            ? Math.min(999, Math.max(1, Math.trunc(matchedModSpawn.count ?? matchedModSpawn.quantity ?? 1)))
-            : isAllowedModStaticPickup && eventData.isModSpawn === true
-              ? 999
-              : 6;
+          const maxAllowedQty = 6;
           if (
             typeof rawPickupCount !== 'number' ||
             !Number.isFinite(rawPickupCount) ||
@@ -7087,9 +6906,7 @@ export class MultiplayerRoomDO {
             });
             return;
           }
-          const count = matchedModSpawn
-            ? Math.min(maxAllowedQty, Math.max(1, Math.round(rawPickupCount)))
-            : Math.round(rawPickupCount);
+          const count = Math.round(rawPickupCount);
           if (isPerPlayer) {
             if (!shared.perPlayerPickups) shared.perPlayerPickups = {};
             const perList = shared.perPlayerPickups[pickupId] ?? [];
@@ -7099,10 +6916,6 @@ export class MultiplayerRoomDO {
             shared.perPlayerPickups[pickupId] = perList;
           } else {
             shared.sharedResources[pickupId] = session.playerId;
-            if (matchedModSpawn) {
-              matchedModSpawn.collected = true;
-              this.dirtyWorld = true;
-            }
           }
           this.adjustPlayerItemCount(pData, itemId, count);
           pData.updatedAt = now;
@@ -7110,7 +6923,6 @@ export class MultiplayerRoomDO {
           await this.flushDirtyLayers({
             room: true,
             shared: true,
-            world: this.dirtyWorld,
             playerKeys: [pData.persistentKey],
           });
           this.broadcast('GAME_EVENT', session.playerId, {
@@ -7121,7 +6933,6 @@ export class MultiplayerRoomDO {
               count,
               isPlayerDrop: false,
               ...(isPerPlayer ? { perPlayer: true } : {}),
-              ...(eventData.isModSpawn ? { isModSpawn: true } : {}),
               pickedUpBy: session.playerId,
               x: px,
               y: typeof eventData.y === 'number' ? eventData.y : pData.position.y,
@@ -7484,11 +7295,7 @@ export class MultiplayerRoomDO {
             typeof eventData.count === 'number' && Number.isFinite(eventData.count)
               ? Math.max(1, Math.min(200, Math.floor(eventData.count)))
               : 1;
-          if (
-            !structureId ||
-            !itemId ||
-            (!(itemId in SERVER_ITEM_CATALOG) && !this.isActiveRoomModItem(itemId))
-          ) {
+          if (!structureId || !itemId || !(itemId in SERVER_ITEM_CATALOG)) {
             return;
           }
           const shared = this.ensureSharedObjectsLayer();
@@ -8673,86 +8480,6 @@ export class MultiplayerRoomDO {
             1,
             now,
           );
-          break;
-        }
-
-        if (eventName === 'MOD_SPAWNS_SYNC') {
-          if (session.playerId !== this.roomLayer.hostPlayerId) {
-            return;
-          }
-          const rawList = Array.isArray(eventData.modSpawns) ? eventData.modSpawns : null;
-          if (!rawList) return;
-          const replace = eventData.replace !== false;
-          const sanitized: SyncedModSpawnEntry[] = [];
-          const shared = this.ensureSharedObjectsLayer();
-          for (const rawEntry of rawList.slice(0, 64)) {
-            if (!rawEntry || typeof rawEntry !== 'object') continue;
-            const e = rawEntry as unknown as Record<string, unknown>;
-            if (
-              typeof e.instanceId !== 'string' ||
-              typeof e.modId !== 'string' ||
-              typeof e.spawnId !== 'string' ||
-              typeof e.contentId !== 'string' ||
-              typeof e.contentType !== 'string' ||
-              typeof e.x !== 'number' ||
-              typeof e.y !== 'number' ||
-              typeof e.z !== 'number'
-            ) {
-              continue;
-            }
-            const instanceId = e.instanceId.slice(0, 128);
-            const perPlayer = Boolean(e.perPlayer);
-            const alreadyCollected =
-              !perPlayer && Boolean(shared.sharedResources[instanceId]);
-            const rawQty =
-              typeof e.count === 'number' && Number.isFinite(e.count)
-                ? e.count
-                : typeof e.quantity === 'number' && Number.isFinite(e.quantity)
-                  ? e.quantity
-                  : undefined;
-            const safeQty =
-              rawQty !== undefined && rawQty >= 1
-                ? Math.min(999, Math.trunc(rawQty))
-                : undefined;
-            sanitized.push({
-              instanceId,
-              modId: e.modId.slice(0, 64),
-              spawnId: e.spawnId.slice(0, 64),
-              contentId: e.contentId.slice(0, 96),
-              contentType: e.contentType.slice(0, 32),
-              ...(safeQty !== undefined ? { count: safeQty, quantity: safeQty } : {}),
-              x: e.x,
-              y: e.y,
-              z: e.z,
-              rotationX: typeof e.rotationX === 'number' ? e.rotationX : 0,
-              rotationY: typeof e.rotationY === 'number' ? e.rotationY : 0,
-              rotationZ: typeof e.rotationZ === 'number' ? e.rotationZ : 0,
-              scaleX: typeof e.scaleX === 'number' ? e.scaleX : 1,
-              scaleY: typeof e.scaleY === 'number' ? e.scaleY : 1,
-              scaleZ: typeof e.scaleZ === 'number' ? e.scaleZ : 1,
-              ...(perPlayer ? { perPlayer: true } : {}),
-              collected: Boolean(e.collected) || alreadyCollected,
-              defeated: Boolean(e.defeated),
-              ...(typeof e.modelPath === 'string'
-                ? { modelPath: e.modelPath.slice(0, 200) }
-                : {}),
-              ...(typeof e.label === 'string' ? { label: e.label.slice(0, 96) } : {}),
-            });
-          }
-
-          if (replace) {
-            world.modSpawns = sanitized;
-          } else {
-            const existing = world.modSpawns ?? [];
-            const byId = new Map(existing.map((it) => [it.instanceId, it]));
-            for (const item of sanitized) {
-              byId.set(item.instanceId, item);
-            }
-            world.modSpawns = Array.from(byId.values()).slice(0, 256);
-          }
-          this.touchRoomActivity(now);
-          await this.flushDirtyLayers({ room: true, world: true });
-          this.broadcast('GAME_EVENT', session.playerId, msg.gameEvent);
           break;
         }
 

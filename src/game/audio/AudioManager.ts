@@ -19,11 +19,7 @@ import {
   createDefaultExtendedSettings,
   loadExtendedSettings,
 } from '../settings/GameSettingsStore';
-import {
-  AUDIO_CUE_REGISTRY,
-  computeSpatialAudioParams,
-} from './AudioRegistry';
-import type { ModSoundDescriptor } from '../mods/modTypes';
+import { AUDIO_CUE_REGISTRY } from './AudioRegistry';
 
 export type AudioSceneMode = 'menu' | 'loading' | 'world' | 'paused';
 
@@ -77,31 +73,12 @@ function normalizeAudioSettings(
  * - Smooth scene/weather/biome/indoor/combat transitions & low-power voice capping
  */
 export class AudioManager {
-  private static externalModSoundProvider:
-    | ((soundId: string) => ModSoundDescriptor | undefined)
-    | null = null;
-  private static externalModAssetUrlProvider:
-    | ((canonicalRef: string) => Promise<string | null>)
-    | null = null;
-
   public readonly sfx: SoundEngine;
   public readonly music: MenuMusicManager;
 
   private settings: AudioSettings;
   private sceneMode: AudioSceneMode = 'menu';
   private disposed = false;
-
-  public static setExternalModSoundProvider(
-    provider: ((soundId: string) => ModSoundDescriptor | undefined) | null,
-  ): void {
-    AudioManager.externalModSoundProvider = provider;
-  }
-
-  public static setExternalModAssetUrlProvider(
-    provider: ((canonicalRef: string) => Promise<string | null>) | null,
-  ): void {
-    AudioManager.externalModAssetUrlProvider = provider;
-  }
 
   constructor(initialAudio?: Partial<AudioSettings>) {
     const restored = loadExtendedSettings().audio;
@@ -111,107 +88,6 @@ export class AudioManager {
     this.sfx = new SoundEngine();
     this.music = new MenuMusicManager(this.settings);
     this.syncEngines(true);
-  }
-
-  public getModSoundDescriptor(soundId: string): ModSoundDescriptor | undefined {
-    // Core audio cue IDs cannot be hijacked by mod sound definitions
-    if (soundId in AUDIO_CUE_REGISTRY) {
-      return undefined;
-    }
-    return AudioManager.externalModSoundProvider?.(soundId);
-  }
-
-  public playModSoundRefOrId(
-    soundRefOrId: string | undefined,
-    opts: PlayCueOptions = {},
-  ): boolean {
-    if (this.disposed || !soundRefOrId || typeof soundRefOrId !== 'string') {
-      return false;
-    }
-    const trimmed = soundRefOrId.trim();
-    if (!trimmed) return false;
-
-    if (trimmed in AUDIO_CUE_REGISTRY && this.sfx.playCue(trimmed, opts)) {
-      return true;
-    }
-
-    const desc = this.getModSoundDescriptor(trimmed);
-    const assetPath =
-      desc?.audioPath ??
-      (trimmed.startsWith('mod://') ||
-      /^[a-z0-9._-]+:\/\//i.test(trimmed) ||
-      /\.(wav|mp3|ogg|webm|flac|m4a|aac)$/i.test(trimmed)
-        ? trimmed
-        : undefined);
-    if (!assetPath) {
-      return false;
-    }
-
-    const levels = this.getEffectiveCategoryLevels();
-    const busKey =
-      desc?.bus === 'ambient'
-        ? 'ambient'
-        : desc?.bus === 'ui'
-          ? 'ui'
-          : desc?.bus === 'music'
-            ? 'music'
-            : 'sfx';
-    const baseVolume = desc?.volume ?? 0.8;
-    const refDistance = desc?.refDistance ?? 6;
-    const maxDistance = desc?.maxDistance ?? 42;
-    const rolloff = desc?.rolloff ?? 1.15;
-
-    let spatialAttenuation = 1;
-    if (opts.position) {
-      const listener = this.sfx.getListenerState();
-      const sp = computeSpatialAudioParams(
-        opts.position,
-        listener,
-        listener.yaw,
-        refDistance,
-        maxDistance,
-        rolloff,
-      );
-      if (!sp.audible) {
-        return false;
-      }
-      spatialAttenuation = sp.attenuation;
-    }
-
-    const effectiveVol = Math.max(
-      0,
-      Math.min(1, baseVolume * (levels[busKey] ?? 1) * spatialAttenuation),
-    );
-    if (effectiveVol <= 0.005) {
-      return false;
-    }
-
-    const resolver = AudioManager.externalModAssetUrlProvider;
-    if (!resolver) return false;
-    void resolver(assetPath)
-      .then(async (url) => {
-        if (!url || this.disposed) return;
-        const playedWebAudio = await this.sfx.playSpatialAudioBuffer(url, {
-          bus: desc?.bus ?? 'effects',
-          volume: baseVolume,
-          position: opts.position,
-          refDistance,
-          maxDistance,
-          rolloff,
-          loop: Boolean(desc?.looping),
-          pitchScale: opts.pitchScale,
-          intensity: opts.intensity,
-        });
-        if (playedWebAudio || typeof Audio === 'undefined' || this.disposed) {
-          return;
-        }
-        const audio = new Audio(url);
-        audio.volume = effectiveVol;
-        audio.loop = Boolean(desc?.looping);
-        void audio.play().catch(() => {});
-      })
-      .catch(() => {});
-    return true;
   }
 
   public getSceneMode(): AudioSceneMode {

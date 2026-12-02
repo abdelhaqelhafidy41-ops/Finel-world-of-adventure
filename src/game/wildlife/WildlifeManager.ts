@@ -16,7 +16,6 @@ import type {
   SyncedEntityDelta,
   WorldEntitySnapshot,
 } from '../../../shared/multiplayerProtocol';
-import { rollModEntityLoot } from '../mods/modLootRoller';
 import {
   BearAnimal,
   BirdAnimal,
@@ -91,7 +90,6 @@ const _tempColor = new THREE.Color();
 export interface AnimalKillMetadata {
   killerSourceId?: string;
   weaponId?: string;
-  modId?: string;
   causedByPlayer: boolean;
   isEnvironmentalDeath: boolean;
 }
@@ -262,57 +260,6 @@ export class WildlifeManager {
         this.animals.splice(i, 1);
       }
     }
-  }
-
-  public spawnModAnimal(config: AnimalConfig): Animal {
-    this.removeModAnimal(config.id);
-    const fullCfg: AnimalConfig = { ...config, isModSpawn: true };
-    let animal: Animal;
-    switch (fullCfg.species) {
-      case 'rabbit':
-        animal = new RabbitAnimal(fullCfg);
-        break;
-      case 'wolf':
-        animal = new WolfAnimal(fullCfg);
-        break;
-      case 'bear':
-        animal = new BearAnimal(fullCfg);
-        break;
-      case 'bird':
-        animal = new BirdAnimal(fullCfg);
-        break;
-      case 'cow':
-        animal = new CowAnimal(fullCfg);
-        break;
-      case 'sheep':
-        animal = new SheepAnimal(fullCfg);
-        break;
-      case 'chicken':
-        animal = new ChickenAnimal(fullCfg);
-        break;
-      default:
-        animal = new DeerAnimal(fullCfg);
-        break;
-    }
-    animal.setNetworkRemoteControlled(this.networkRemoteControlled);
-    this.animals.push(animal);
-    return animal;
-  }
-
-  public removeModAnimal(id: string): void {
-    for (let i = this.animals.length - 1; i >= 0; i--) {
-      const a = this.animals[i];
-      if (a.id !== id) continue;
-      if (a.rig) {
-        this.rigPool.release(a.rig);
-        a.rig = null;
-      }
-      this.animals.splice(i, 1);
-    }
-  }
-
-  public getModAnimal(id: string): Animal | undefined {
-    return this.animals.find((a) => a.id === id);
   }
 
   private createSpeciesLodMesh(
@@ -874,14 +821,7 @@ export class WildlifeManager {
 
       if (res.killed) {
         this.killedAnimalIds.add(a.id);
-        const modLoot = a.modContentId ? rollModEntityLoot(a.modContentId, a.modId) : null;
-        const speciesDrops = (ANIMAL_DROP_TABLES[a.species] ?? []).map((d) => ({ ...d }));
-        const drops =
-          modLoot && modLoot.hasCustomLoot
-            ? modLoot.includeSpeciesDrops
-              ? [...modLoot.drops, ...speciesDrops]
-              : modLoot.drops
-            : speciesDrops;
+        const drops = (ANIMAL_DROP_TABLES[a.species] ?? []).map((d) => ({ ...d }));
         const causedByPlayer = Boolean(
           attackerId && (attackerId === 'player' || attackerId.startsWith('player:')),
         );
@@ -900,7 +840,6 @@ export class WildlifeManager {
         this.callbacks.onAnimalKilled?.(a.id, a.species, a.position.clone(), drops, {
           killerSourceId: attackerId,
           weaponId,
-          ...(a.modId ? { modId: a.modId } : {}),
           causedByPlayer,
           isEnvironmentalDeath,
         });
@@ -943,14 +882,7 @@ export class WildlifeManager {
     }
 
     if (justKilled) {
-      const modLoot = a.modContentId ? rollModEntityLoot(a.modContentId, a.modId) : null;
-      const speciesDrops = (ANIMAL_DROP_TABLES[a.species] ?? []).map((d) => ({ ...d }));
-      const drops =
-        modLoot && modLoot.hasCustomLoot
-          ? modLoot.includeSpeciesDrops
-            ? [...modLoot.drops, ...speciesDrops]
-            : modLoot.drops
-          : speciesDrops;
+      const drops = (ANIMAL_DROP_TABLES[a.species] ?? []).map((d) => ({ ...d }));
       if (spawnDrops) {
         const weaponId =
           attackerId && attackerId.startsWith('player:')
@@ -959,7 +891,6 @@ export class WildlifeManager {
         this.callbacks.onAnimalKilled?.(a.id, a.species, a.position.clone(), drops, {
           killerSourceId: attackerId,
           weaponId,
-          ...(a.modId ? { modId: a.modId } : {}),
           causedByPlayer: Boolean(attackerId),
           isEnvironmentalDeath: false,
         });
@@ -1269,15 +1200,6 @@ export class WildlifeManager {
       const a = this.nearCandidates[i];
       if (!a.rig) {
         a.rig = this.rigPool.claim(a.species, a.variant);
-        if (a.modelPath) {
-          a.rig.attachCustomModel({
-            modelPath: a.modelPath,
-            texturePath: a.texturePath,
-            modId: a.modId,
-          });
-        } else if (a.rig.hasCustomModel) {
-          a.rig.clearCustomModel();
-        }
       }
       a.rig.setShadowCasting(
         this.shadowsEnabled && !a.isDead && a.distSqToPlayer <= this.shadowDistSq,
@@ -1342,7 +1264,7 @@ export class WildlifeManager {
 
         const idx = this.lodCounts[a.species];
         const mesh = this.lodMeshes[a.species];
-        if (!a.modelPath && idx < SPECIES_LOD_CAPACITY[a.species]) {
+        if (idx < SPECIES_LOD_CAPACITY[a.species]) {
           _dummy.position.set(
             a.position.x,
             a.position.y + a.altitude,

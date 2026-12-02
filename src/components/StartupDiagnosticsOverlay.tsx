@@ -73,7 +73,6 @@ export const StartupDiagnosticsOverlay: React.FC<StartupDiagnosticsOverlayProps>
     { label: t.startupDiagChunks, status: diagnostics.chunks, testId: 'diag-chunks' },
     { label: t.startupDiagCoreWorld, status: coreStatus, testId: 'diag-core-world' },
     { label: t.startupDiagOptionalNpcs, status: diagnostics.optionalNpcs, testId: 'diag-optional-npcs' },
-    { label: t.startupDiagMods, status: diagnostics.mods, testId: 'diag-mods' },
   ];
 
   const hasValidBuffers =

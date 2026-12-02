@@ -2,11 +2,6 @@ import * as THREE from 'three';
 import type { DamageSystem } from '../DamageSystem';
 import type { EnemyController } from '../EnemyController';
 import type { DamageResult, DamageType } from '../combatTypes';
-import type {
-  ModAbilityEffect,
-  ModParticleConfig,
-  ModSoundCueMap,
-} from '../../inventory/inventoryTypes';
 import type { WildlifeManager } from '../../wildlife/WildlifeManager';
 import type { WorldCollider } from '../../types';
 
@@ -53,11 +48,6 @@ export interface WeaponStats {
   minChargeDuration?: number;
   gravity?: number;
   requiresAmmo?: boolean;
-  modelPath?: string;
-  abilities?: ModAbilityEffect[];
-  particles?: ModParticleConfig;
-  sounds?: ModSoundCueMap;
-  animations?: Record<string, unknown>;
 }
 
 export interface WeaponAttackContext {
@@ -71,7 +61,6 @@ export interface WeaponAttackContext {
   spawnHitSparks: (x: number, y: number, z: number, count: number, colorHex?: number) => void;
   onEnemyHit?: (enemy: EnemyController, result: DamageResult) => void;
   onPlayerHeal?: (amount: number) => void;
-  onWeaponModSound?: (soundRefOrId: string, x: number, y: number, z: number) => void;
   onPlayerWeaponHit?: (hitCount: number) => void;
   onArrowStick?: (
     x: number,
@@ -228,48 +217,17 @@ export abstract class Weapon {
     );
 
     let totalHits = 0;
-    const rawHitColor = this.stats.particles?.hitColor;
-    const sparkColor =
-      typeof rawHitColor === 'number' && Number.isFinite(rawHitColor)
-        ? rawHitColor
-        : typeof rawHitColor === 'string' && rawHitColor.trim()
-          ? (() => {
-              const cleaned = rawHitColor.trim().replace(/^#/, '');
-              const parsed = Number.parseInt(cleaned, 16);
-              return Number.isFinite(parsed) ? parsed : undefined;
-            })()
-          : undefined;
-    const customSparkBase = this.stats.particles?.count;
-    const abilities = this.stats.abilities;
-    let extraKnockback = 0;
-    if (abilities) {
-      for (let a = 0; a < abilities.length; a++) {
-        if (abilities[a].type === 'knockback_boost') {
-          extraKnockback += Math.max(0, abilities[a].amount ?? abilities[a].damage ?? 3.5);
-        }
-      }
-    }
 
     for (let i = 0; i < hits.length; i++) {
       const enemy = hits[i];
       const isCrit = Math.random() < this.stats.critChance;
-      const sparkCount =
-        typeof customSparkBase === 'number' && customSparkBase > 0
-          ? isCrit
-            ? Math.round(customSparkBase * 1.4)
-            : customSparkBase
-          : isCrit
-            ? 8
-            : 5;
+      const sparkCount = isCrit ? 8 : 5;
       if (ctx.multiplayerAuthoritative) {
         totalHits += 1;
         const hx = enemy.position.x;
         const hy = enemy.position.y + enemy.hitHeight * 0.55;
         const hz = enemy.position.z;
-        ctx.spawnHitSparks(hx, hy, hz, sparkCount, sparkColor);
-        if (this.stats.sounds?.hitSound) {
-          ctx.onWeaponModSound?.(this.stats.sounds.hitSound, hx, hy, hz);
-        }
+        ctx.spawnHitSparks(hx, hy, hz, sparkCount);
         ctx.onMultiplayerMeleeHit?.({
           attackId: ctx.attackId,
           targetKind: 'enemy',
@@ -292,7 +250,7 @@ export abstract class Weapon {
         damageType: this.stats.damageType,
         sourceId: `player:${this.stats.id}`,
         sourcePosition: ctx.origin,
-        knockback: this.stats.knockback + extraKnockback,
+        knockback: this.stats.knockback,
         isCrit,
       });
 
@@ -302,86 +260,8 @@ export abstract class Weapon {
         const hx = enemy.position.x;
         const hy = enemy.position.y + enemy.hitHeight * 0.55;
         const hz = enemy.position.z;
-        ctx.spawnHitSparks(hx, hy, hz, sparkCount, sparkColor);
-        if (this.stats.sounds?.hitSound) {
-          ctx.onWeaponModSound?.(this.stats.sounds.hitSound, hx, hy, hz);
-        }
+        ctx.spawnHitSparks(hx, hy, hz, sparkCount);
         ctx.onEnemyHit?.(enemy, result);
-
-        if (abilities && abilities.length > 0) {
-          for (let a = 0; a < abilities.length; a++) {
-            const ab = abilities[a];
-            if (ab.chance !== undefined && Math.random() > ab.chance) continue;
-            const abVal = ab.amount ?? ab.damage;
-            if (ab.type === 'lifesteal') {
-              const ratio = abVal && abVal > 0 ? (abVal > 1 ? abVal / 100 : abVal) : 0.2;
-              const healAmt = Math.max(1, Math.round(result.finalAmount * ratio));
-              ctx.onPlayerHeal?.(healAmt);
-            } else if (ab.type === 'bonus_damage' && !enemy.health.isDead()) {
-              const bonus = Math.max(1, Math.round(abVal ?? 5));
-              const bonusRes = ctx.damageSystem.applyDamage(
-                enemy,
-                ctx.damageSystem.createPacket({
-                  amount: bonus,
-                  damageType: 'arcane',
-                  sourceId: `player:${this.stats.id}`,
-                  sourcePosition: ctx.origin,
-                  knockback: 0,
-                  isCrit: false,
-                }),
-              );
-              if (bonusRes.applied) {
-                ctx.onEnemyHit?.(enemy, bonusRes);
-              }
-            } else if (ab.type === 'dot' && !enemy.health.isDead()) {
-              enemy.applyModStatusEffect?.(
-                'dot',
-                Math.max(1, abVal ?? 4),
-                Math.max(1, ab.durationSec ?? 4),
-                `player:${this.stats.id}`,
-              );
-            } else if (ab.type === 'slow' && !enemy.health.isDead()) {
-              enemy.applyModStatusEffect?.(
-                'slow',
-                Math.max(0.1, Math.min(0.8, abVal ?? 0.4)),
-                Math.max(1, ab.durationSec ?? 3),
-              );
-            } else if (ab.type === 'aoe') {
-              const radius = Math.max(1.5, ab.radius ?? 3.5);
-              const radiusSq = radius * radius;
-              const aoeDmg = Math.max(1, Math.round(abVal ?? amount * 0.5));
-              for (let eIdx = 0; eIdx < ctx.enemies.length; eIdx++) {
-                const other = ctx.enemies[eIdx];
-                if (other === enemy || other.health.isDead()) continue;
-                const edx = other.position.x - enemy.position.x;
-                const edz = other.position.z - enemy.position.z;
-                if (edx * edx + edz * edz <= radiusSq) {
-                  const aoeRes = ctx.damageSystem.applyDamage(
-                    other,
-                    ctx.damageSystem.createPacket({
-                      amount: aoeDmg,
-                      damageType: this.stats.damageType,
-                      sourceId: `player:${this.stats.id}`,
-                      sourcePosition: enemy.position,
-                      knockback: 1.5,
-                      isCrit: false,
-                    }),
-                  );
-                  if (aoeRes.applied) {
-                    ctx.spawnHitSparks(
-                      other.position.x,
-                      other.position.y + other.hitHeight * 0.55,
-                      other.position.z,
-                      4,
-                      sparkColor,
-                    );
-                    ctx.onEnemyHit?.(other, aoeRes);
-                  }
-                }
-              }
-            }
-          }
-        }
       }
     }
 
@@ -402,10 +282,7 @@ export abstract class Weapon {
           const hx = animal.position.x;
           const hy = animal.position.y + 0.65;
           const hz = animal.position.z;
-          ctx.spawnHitSparks(hx, hy, hz, sparkCount, sparkColor);
-          if (this.stats.sounds?.hitSound) {
-            ctx.onWeaponModSound?.(this.stats.sounds.hitSound, hx, hy, hz);
-          }
+          ctx.spawnHitSparks(hx, hy, hz, sparkCount);
           ctx.onMultiplayerMeleeHit?.({
             attackId: ctx.attackId,
             targetKind: 'animal',
@@ -437,16 +314,7 @@ export abstract class Weapon {
             animal.position.y + 0.65,
             animal.position.z,
             sparkCount,
-            sparkColor,
           );
-          if (this.stats.sounds?.hitSound) {
-            ctx.onWeaponModSound?.(
-              this.stats.sounds.hitSound,
-              animal.position.x,
-              animal.position.y + 0.65,
-              animal.position.z,
-            );
-          }
         }
       }
     }

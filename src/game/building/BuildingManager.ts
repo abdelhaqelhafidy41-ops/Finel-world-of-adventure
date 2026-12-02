@@ -14,10 +14,6 @@ import type {
   PlayerStructureStorageItem,
   SavedPlayerBuilding,
 } from './buildingTypes';
-import {
-  updateModModelAnimations,
-  type Woa3dColliderSpec,
-} from '../mods/Woa3dModelBuilder';
 
 interface MountedDoorRuntime {
   doorId: string;
@@ -197,16 +193,6 @@ export class BuildingManager {
     const safeY = Number.isFinite(structure.y) ? structure.y : 0;
     const safeZ = Number.isFinite(structure.z) ? structure.z : 0;
     const safeYaw = Number.isFinite(structure.yaw) ? structure.yaw : 0;
-    const safeRotX =
-      typeof structure.rotationX === 'number' && Number.isFinite(structure.rotationX)
-        ? structure.rotationX
-        : undefined;
-    const safeRotZ =
-      typeof structure.rotationZ === 'number' && Number.isFinite(structure.rotationZ)
-        ? structure.rotationZ
-        : undefined;
-    const safeScale = (val: unknown) =>
-      typeof val === 'number' && Number.isFinite(val) && Math.abs(val) > 0.0001 ? val : undefined;
 
     const stored: PlayerBuiltStructure = {
       ...structure,
@@ -214,11 +200,6 @@ export class BuildingManager {
       y: safeY,
       z: safeZ,
       yaw: safeYaw,
-      ...(safeRotX !== undefined ? { rotationX: safeRotX } : {}),
-      ...(safeRotZ !== undefined ? { rotationZ: safeRotZ } : {}),
-      ...(safeScale(structure.scaleX) !== undefined ? { scaleX: safeScale(structure.scaleX) } : {}),
-      ...(safeScale(structure.scaleY) !== undefined ? { scaleY: safeScale(structure.scaleY) } : {}),
-      ...(safeScale(structure.scaleZ) !== undefined ? { scaleZ: safeScale(structure.scaleZ) } : {}),
       storageItems: structure.storageItems
         ? structure.storageItems.map((it) => ({ ...it }))
         : undefined,
@@ -714,15 +695,6 @@ export class BuildingManager {
       const st = this.structures.get(rt.structureId);
       if (!st) return;
 
-      try {
-        updateModModelAnimations(rt.refs.group, safeDt);
-      } catch (err) {
-        if (!rt.refs.group.userData.__animErrorLogged) {
-          rt.refs.group.userData.__animErrorLogged = true;
-          console.error(`[BuildingManager] Structure animation error for "${st.id}":`, err);
-        }
-      }
-
       // 1. Lantern lighting distance & night modulation
       if (rt.refs.lampLights && rt.refs.lampLights.length > 0) {
         const dSq = (playerPos.x - st.x) * (playerPos.x - st.x) + (playerPos.z - st.z) * (playerPos.z - st.z);
@@ -796,7 +768,6 @@ export class BuildingManager {
   public exportSavedBuildings(): SavedPlayerBuilding[] {
     const out: SavedPlayerBuilding[] = [];
     this.structures.forEach((st) => {
-      if (st.isModSpawn) return;
       out.push({
         id: st.id,
         blueprintId: st.blueprintId,
@@ -936,17 +907,10 @@ export class BuildingManager {
 
     const refs = this.factory.buildStructure(bp, this.shadowsEnabled, false);
     refs.group.position.set(st.x, st.y, st.z);
-    refs.group.rotation.set(st.rotationX ?? 0, st.yaw, st.rotationZ ?? 0);
-    const sx = st.scaleX ?? 1;
-    const sy = st.scaleY ?? 1;
-    const sz = st.scaleZ ?? 1;
-    const asx = Math.max(0.05, Math.abs(sx));
-    const asy = Math.max(0.05, Math.abs(sy));
-    const asz = Math.max(0.05, Math.abs(sz));
-    refs.group.scale.set(sx, sy, sz);
-    if (st.isModSpawn) {
-      refs.group.userData.isModSpawn = true;
-    }
+    refs.group.rotation.set(0, st.yaw, 0);
+    const asx = 1;
+    const asy = 1;
+    const asz = 1;
     this.rootGroup.add(refs.group);
 
     if (st.farmState) {
@@ -1078,55 +1042,21 @@ export class BuildingManager {
         );
       }
     } else if (!bp.isFarmPlot) {
-      const modCollider = refs.group.userData?.modCollider as Woa3dColliderSpec | undefined;
-      if (modCollider) {
-        if (modCollider.enabled) {
-          const cPos = this.toWorldPos(
-            st.x,
-            st.y,
-            st.z,
-            st.yaw,
-            modCollider.center[0],
-            modCollider.center[1],
-            modCollider.center[2],
-            asx,
-            asy,
-            asz,
-          );
-          const halfH = modCollider.size[1] * 0.5 * asy;
-          this.callbacks.registerCollider(
-            {
-              kind: 'box',
-              x: cPos.x,
-              z: cPos.z,
-              halfW: modCollider.size[0] * 0.5 * asx,
-              halfD: modCollider.size[2] * 0.5 * asz,
-              minY: cPos.y - halfH,
-              maxY: cPos.y + halfH,
-              yaw: st.yaw,
-              walkableTop: Boolean(bp.isStairsPiece),
-              tag: bp.isWallPiece ? 'wall' : 'prop',
-            },
-            colliderOwnerKey,
-          );
-        }
-      } else {
-        this.callbacks.registerCollider(
-          {
-            kind: 'box',
-            x: st.x,
-            z: st.z,
-            halfW: bp.width * 0.5 * asx,
-            halfD: bp.depth * 0.5 * asz,
-            minY: st.y - 0.3 * asy,
-            maxY: st.y + bp.height * asy,
-            yaw: st.yaw,
-            walkableTop: Boolean(bp.isStairsPiece),
-            tag: bp.isWallPiece ? 'wall' : 'prop',
-          },
-          colliderOwnerKey,
-        );
-      }
+      this.callbacks.registerCollider(
+        {
+          kind: 'box',
+          x: st.x,
+          z: st.z,
+          halfW: bp.width * 0.5 * asx,
+          halfD: bp.depth * 0.5 * asz,
+          minY: st.y - 0.3 * asy,
+          maxY: st.y + bp.height * asy,
+          yaw: st.yaw,
+          walkableTop: Boolean(bp.isStairsPiece),
+          tag: bp.isWallPiece ? 'wall' : 'prop',
+        },
+        colliderOwnerKey,
+      );
     }
 
     // 2. Register Door Interactable + Dynamic Door Blocking Collider

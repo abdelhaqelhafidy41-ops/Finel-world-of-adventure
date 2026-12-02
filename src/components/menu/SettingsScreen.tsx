@@ -7,12 +7,10 @@ import {
   HardDrive,
   Languages,
   Monitor,
-  Package,
   RotateCcw,
   Sliders,
   Volume2,
 } from 'lucide-react';
-import { ModsPanel } from './ModsPanel';
 import { ControllersSettingsSection } from './ControllersSettingsSection';
 import { getControllerManager } from '../../game/input/ControllerManager';
 import { createDefaultControllerSettings } from '../../game/input/ControllerSettingsStore';
@@ -51,16 +49,14 @@ import {
 import {
   getCurrentGameVersion,
   isReleaseBuildVersion,
-  MINIMUM_SUPPORTED_GAME_VERSION,
-} from '../../game/mods';
+} from '../../../shared/gameVersion';
 
 export type SettingsTabId =
   | 'graphics'
   | 'audio'
   | 'controls'
   | 'gameplay'
-  | 'accessibility'
-  | 'mods';
+  | 'accessibility';
 
 interface SettingsScreenProps {
   lang: Language;
@@ -188,11 +184,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       id: 'accessibility',
       label: t.tabAccessibility,
       icon: <Accessibility className="w-4 h-4" />,
-    },
-    {
-      id: 'mods',
-      label: t.tabMods,
-      icon: <Package className="w-4 h-4" />,
     },
   ];
 
@@ -1260,13 +1251,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               />
             </div>
           )}
-
-          {activeTab === 'mods' && (
-            <ModsPanel
-              lang={draftLang}
-              androidStorageStatus={androidStorageStatus}
-            />
-          )}
         </div>
 
         {/* Footer Actions: APPLY / RESET / BACK */}
@@ -1292,10 +1276,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               {!isReleaseBuildVersion() && (
                 <span className="text-[#e5a93c]">({t.buildDevBadge})</span>
               )}
-              <span className="text-[#728a78]">·</span>
-              <span>
-                {t.minModGameVersionLabel}: v{MINIMUM_SUPPORTED_GAME_VERSION}
-              </span>
             </span>
           </div>
 
