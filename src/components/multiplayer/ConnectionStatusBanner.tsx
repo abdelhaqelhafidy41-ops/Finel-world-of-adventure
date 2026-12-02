@@ -44,7 +44,7 @@ export const ConnectionStatusBanner: React.FC<ConnectionStatusBannerProps> = ({
       className={containerClasses}
     >
       <div
-        className={`rounded-2xl border px-4 py-3 shadow-2xl backdrop-blur-md flex flex-col gap-2.5 ${
+        className={`rounded-2xl border px-4 py-3 shadow-2xl ${variant === 'hud' ? '' : 'backdrop-blur-md '}flex flex-col gap-2.5 ${
           isError
             ? 'bg-[#251316]/96 border-[#e05a47]/65 text-[#fae5e2]'
             : 'bg-[#1a1810]/96 border-[#e5a93c]/65 text-[#faf4e4]'

@@ -2071,7 +2071,10 @@ export default function App() {
   return (
     <main className="relative w-full h-full overflow-hidden bg-[#0d1712]">
       {/* Isolated WebGL canvas mount so React state updates never recreate the 3D scene */}
-      <div ref={canvasMountRef} className="absolute inset-0 w-full h-full touch-action-none" />
+      <div
+        ref={canvasMountRef}
+        className="absolute inset-0 z-0 w-full h-full bg-[#0d1712] touch-action-none"
+      />
 
       <AppRenderErrorBoundary
         onRecoverToTitle={() => {
@@ -2789,7 +2792,7 @@ export default function App() {
           <div
             data-testid="optional-content-loading-banner"
             dir={language === 'ar' ? 'rtl' : 'ltr'}
-            className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[42] pointer-events-none px-3.5 py-1.5 rounded-lg bg-[#0c1611]/88 border border-[#325241] text-[11px] font-medium text-[#cbe0cf] shadow-lg backdrop-blur-sm flex items-center gap-2"
+            className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[42] pointer-events-none px-3.5 py-1.5 rounded-lg bg-[#0c1611]/95 border border-[#325241] text-[11px] font-medium text-[#cbe0cf] shadow-lg flex items-center gap-2"
           >
             <span className="inline-block w-2 h-2 rounded-full bg-[#e6b85c] animate-pulse" />
             <span>
@@ -2809,6 +2812,14 @@ export default function App() {
             lang={language}
             allowDismiss={phase === 'playing' || phase === 'paused'}
             onDismiss={() => setDiagDismissedByUser(true)}
+            showDevRenderModeControls={isDeveloperToolsEnabled()}
+            onChangeRenderDiagMode={
+              isDeveloperToolsEnabled()
+                ? (mode) => {
+                    engineRef.current?.setRenderDiagnosticMode(mode);
+                  }
+                : undefined
+            }
           />
         )}
 
@@ -2846,7 +2857,7 @@ export default function App() {
           role="status"
           dir={language === 'ar' ? 'rtl' : 'ltr'}
           data-testid="mp-invite-notification"
-          className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] w-[min(92vw,420px)] p-3.5 rounded-2xl bg-[#101c16]/96 border border-[#e5a93c]/60 text-[#f2f6ef] shadow-2xl backdrop-blur-md pointer-events-auto"
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] w-[min(92vw,420px)] p-3.5 rounded-2xl bg-[#101c16]/96 border border-[#e5a93c]/60 text-[#f2f6ef] shadow-2xl pointer-events-auto"
         >
           <div className="flex items-start gap-3">
             {incomingInvite.fromAvatar ? (

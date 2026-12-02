@@ -30,6 +30,7 @@ import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -127,6 +128,20 @@ public class MainActivity extends BridgeActivity implements InputManager.InputDe
                 );
             }
         });
+    }
+
+    private void notifyWebViewportChanged() {
+        if (getBridge() == null) return;
+        final Runnable dispatch = () -> {
+            if (getBridge() != null) {
+                getBridge().eval(
+                    "window.__onAndroidViewportChanged && window.__onAndroidViewportChanged();",
+                    null
+                );
+            }
+        };
+        runOnUiThread(dispatch);
+        mainHandler.postDelayed(dispatch, 120L);
     }
 
     private void launchSafFolderPicker() {
@@ -517,12 +532,14 @@ public class MainActivity extends BridgeActivity implements InputManager.InputDe
             notifyWebStorageStatusChanged();
         }
         refreshAllConnectedGamepads(true);
+        notifyWebViewportChanged();
     }
 
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         hideSystemBars();
+        notifyWebViewportChanged();
     }
 
     @Override
@@ -571,6 +588,7 @@ public class MainActivity extends BridgeActivity implements InputManager.InputDe
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             hideSystemBars();
+            notifyWebViewportChanged();
         }
     }
 
@@ -606,11 +624,22 @@ public class MainActivity extends BridgeActivity implements InputManager.InputDe
         if (webView == null) {
             return;
         }
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         webView.setBackgroundColor(Color.parseColor("#0d1712"));
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         webView.setHorizontalScrollBarEnabled(false);
         webView.setVerticalScrollBarEnabled(false);
         webView.addJavascriptInterface(new AndroidNativeBridge(), "AndroidNativeBridge");
+
+        webView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)) {
+                notifyWebViewportChanged();
+            }
+        });
+        ViewCompat.setOnApplyWindowInsetsListener(webView, (v, insets) -> {
+            notifyWebViewportChanged();
+            return insets;
+        });
 
         WebSettings settings = webView.getSettings();
         settings.setDomStorageEnabled(true);

@@ -1,6 +1,7 @@
 import type { WeatherQuality } from '../world/WeatherManager';
 import { syncGraphicsSettingToAndroid } from '../settings/AndroidSettingsSync';
 import { syncGraphicsSettingToWindows } from '../settings/WindowsSettingsSync';
+import { resolveEffectivePixelRatio } from './RenderViewportSync';
 
 export type QualityPreset =
   | 'auto'
@@ -90,6 +91,8 @@ export interface ResolvedGraphicsProfile {
   graphicsMode: GraphicsMode;
   deviceClass: 'desktop' | 'mobile' | 'tablet';
   renderScale: number;
+  devicePixelRatio: number;
+  maxDpr: number;
   pixelRatio: number;
 
   // View distance & chunk streaming
@@ -444,10 +447,10 @@ interface TierSpec {
 
 const TIER_SPECS: Record<ConcreteQualityTier, TierSpec> = {
   'very-low': {
-    renderScaleDesktop: 0.65,
-    renderScaleMobile: 0.55,
+    renderScaleDesktop: 0.72,
+    renderScaleMobile: 0.72,
     maxDprDesktop: 1.0,
-    maxDprMobile: 1.0,
+    maxDprMobile: 1.5,
     viewDistanceTier: 'very-low',
     chunkLoadRadius: 1,
     chunkSimplifiedRadius: 2,
@@ -489,9 +492,9 @@ const TIER_SPECS: Record<ConcreteQualityTier, TierSpec> = {
   },
   low: {
     renderScaleDesktop: 0.85,
-    renderScaleMobile: 0.70,
+    renderScaleMobile: 0.80,
     maxDprDesktop: 1.25,
-    maxDprMobile: 1.15,
+    maxDprMobile: 1.6,
     viewDistanceTier: 'low',
     chunkLoadRadius: 1,
     chunkSimplifiedRadius: 3,
@@ -533,9 +536,9 @@ const TIER_SPECS: Record<ConcreteQualityTier, TierSpec> = {
   },
   medium: {
     renderScaleDesktop: 1.0,
-    renderScaleMobile: 0.82,
+    renderScaleMobile: 0.85,
     maxDprDesktop: 1.5,
-    maxDprMobile: 1.35,
+    maxDprMobile: 1.75,
     viewDistanceTier: 'medium',
     chunkLoadRadius: 2,
     chunkSimplifiedRadius: 3,
@@ -578,8 +581,8 @@ const TIER_SPECS: Record<ConcreteQualityTier, TierSpec> = {
   high: {
     renderScaleDesktop: 1.0,
     renderScaleMobile: 0.92,
-    maxDprDesktop: 1.6,
-    maxDprMobile: 1.5,
+    maxDprDesktop: 1.75,
+    maxDprMobile: 2.0,
     viewDistanceTier: 'high',
     chunkLoadRadius: 2,
     chunkSimplifiedRadius: 4,
@@ -623,7 +626,7 @@ const TIER_SPECS: Record<ConcreteQualityTier, TierSpec> = {
     renderScaleDesktop: 1.0,
     renderScaleMobile: 1.0,
     maxDprDesktop: 2.0,
-    maxDprMobile: 1.75,
+    maxDprMobile: 2.25,
     viewDistanceTier: 'ultra',
     chunkLoadRadius: 3,
     chunkSimplifiedRadius: 5,
@@ -845,6 +848,76 @@ export class GraphicsQualityManager {
     return true;
   }
 
+  public updateHardwareFromContext(opts: {
+    isTouchMode: boolean;
+    isSoftwareGl: boolean;
+    gpuName: string;
+    maxTextureSize: number;
+    maxAnisotropy: number;
+  }): {
+    changed: boolean;
+    texturesChanged: boolean;
+    vegetationChanged: boolean;
+    shadowMapSizeChanged: boolean;
+    profile: ResolvedGraphicsProfile;
+  } {
+    const prev = this.currentProfile;
+    const nextHw = probeHardwareCapabilities(
+      opts.isTouchMode,
+      opts.isSoftwareGl,
+      opts.gpuName,
+      opts.maxTextureSize,
+      opts.maxAnisotropy,
+    );
+    const hwChanged =
+      nextHw.isSoftwareGl !== this.hardware.isSoftwareGl ||
+      nextHw.gpuName !== this.hardware.gpuName ||
+      nextHw.hardwareTier !== this.hardware.hardwareTier ||
+      nextHw.maxTextureSize !== this.hardware.maxTextureSize;
+    this.hardware = nextHw;
+    this.currentProfile = this.computeProfile();
+    const next = this.currentProfile;
+    return {
+      changed: hwChanged || Math.abs(prev.pixelRatio - next.pixelRatio) > 0.001,
+      texturesChanged: prev.textureQuality !== next.textureQuality,
+      vegetationChanged:
+        Math.abs(prev.vegetationScale - next.vegetationScale) > 0.01,
+      shadowMapSizeChanged:
+        prev.shadowMapSize !== next.shadowMapSize ||
+        prev.shadowBasicFilter !== next.shadowBasicFilter ||
+        prev.shadowEnabled !== next.shadowEnabled,
+      profile: next,
+    };
+  }
+
+  public updateViewportMetrics(
+    devicePixelRatio: number,
+    screenWidth: number,
+    screenHeight: number,
+  ): boolean {
+    const safeDpr =
+      Number.isFinite(devicePixelRatio) && devicePixelRatio > 0
+        ? devicePixelRatio
+        : 1;
+    const safeW = Math.max(1, Math.round(screenWidth));
+    const safeH = Math.max(1, Math.round(screenHeight));
+    if (
+      Math.abs(this.hardware.baseDpr - safeDpr) < 0.005 &&
+      this.hardware.screenWidth === safeW &&
+      this.hardware.screenHeight === safeH
+    ) {
+      return false;
+    }
+    this.hardware = {
+      ...this.hardware,
+      baseDpr: safeDpr,
+      screenWidth: safeW,
+      screenHeight: safeH,
+    };
+    this.currentProfile = this.computeProfile();
+    return true;
+  }
+
   public updateSettings(partial: Partial<GraphicsSettings>): {
     changed: boolean;
     texturesChanged: boolean;
@@ -954,7 +1027,7 @@ export class GraphicsQualityManager {
     // Step down after >= 3.5s sustained low FPS & >= 4.0s cooldown
     if (this.lowFpsTimer >= 3.5 && sinceLast >= 4.0) {
       // On mobile with auto renderScale, step internal resolution smoothly first (zero stutter)
-      const minScaleFloor = this.hardware.isMobileOrTablet ? 0.40 : 0.45;
+      const minScaleFloor = this.hardware.isMobileOrTablet ? 0.55 : 0.50;
       if (
         isMobileDynamicRes &&
         this.dynamicRenderScaleBias > -0.25 &&
@@ -1104,11 +1177,11 @@ export class GraphicsQualityManager {
     const isMobile = this.hardware.isMobileOrTablet;
     const mode = this.settings.graphicsMode;
 
-    // 1. Render scale & pixel ratio
-    const minRenderScale = isMobile ? 0.40 : 0.45;
+    // 1. Render scale & effective pixel ratio (strictly separated from raw CSS DPR)
+    const minRenderScale = isMobile ? 0.55 : 0.50;
     let baseScale = isMobile ? spec.renderScaleMobile : spec.renderScaleDesktop;
     if (this.settings.renderScale === 'auto') {
-      if (mode === 'performance') baseScale = Math.max(minRenderScale, baseScale - 0.1);
+      if (mode === 'performance') baseScale = Math.max(minRenderScale, baseScale - 0.08);
       else if (mode === 'quality') baseScale = Math.min(1.0, baseScale + 0.08);
       baseScale = Math.max(
         minRenderScale,
@@ -1119,12 +1192,13 @@ export class GraphicsQualityManager {
     }
 
     const maxDpr = isMobile ? spec.maxDprMobile : spec.maxDprDesktop;
-    const clampedDeviceDpr = this.hardware.isSoftwareGl
-      ? 1.0
-      : Math.min(this.hardware.baseDpr, maxDpr);
-    const pixelRatio = this.hardware.isSoftwareGl
-      ? 1.0
-      : Math.max(minRenderScale, Math.min(2.0, clampedDeviceDpr * baseScale));
+    const pixelRatio = resolveEffectivePixelRatio({
+      devicePixelRatio: this.hardware.baseDpr,
+      renderScale: baseScale,
+      maxDpr,
+      isMobileOrTablet: isMobile,
+      isSoftwareGl: this.hardware.isSoftwareGl,
+    });
 
     // 2. View Distance
     const viewDistanceTier: ViewDistanceTier =
@@ -1235,6 +1309,8 @@ export class GraphicsQualityManager {
       graphicsMode: mode,
       deviceClass: this.hardware.deviceClass,
       renderScale: Math.round(baseScale * 100) / 100,
+      devicePixelRatio: this.hardware.baseDpr,
+      maxDpr,
       pixelRatio,
 
       viewDistanceTier,

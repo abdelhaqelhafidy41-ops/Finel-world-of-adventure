@@ -162,6 +162,17 @@ function configureSessionPermissions() {
   });
 }
 
+function notifyRendererViewportSync(win) {
+  if (!win || win.isDestroyed()) return;
+  try {
+    void win.webContents
+      .executeJavaScript("window.dispatchEvent(new Event('woa-viewport-sync'))")
+      .catch(() => {});
+  } catch {
+    // Ignore shutdown race
+  }
+}
+
 function createMainWindow() {
   const windowIconPath = path.join(
     __dirname,
@@ -199,7 +210,20 @@ function createMainWindow() {
     if (!mainWindow) return;
     mainWindow.show();
     mainWindow.focus();
+    notifyRendererViewportSync(mainWindow);
   });
+
+  for (const evt of [
+    'resize',
+    'enter-full-screen',
+    'leave-full-screen',
+    'maximize',
+    'unmaximize',
+    'restore',
+    'focus',
+  ]) {
+    mainWindow.on(evt, () => notifyRendererViewportSync(mainWindow));
+  }
 
   mainWindow.on('closed', () => {
     mainWindow = null;

@@ -15,6 +15,7 @@ import {
   probeWebGLRenderCapabilities,
   verifyActiveFramebufferComplete,
 } from './WebGLCapabilityProber';
+import { resetRendererPresentationState } from './RenderViewportSync';
 
 export interface PostProcessingRuntimeStatus {
   active: boolean;
@@ -25,6 +26,8 @@ export interface PostProcessingRuntimeStatus {
   aaMode: AntiAliasingMode;
   fboType: 'HalfFloat' | 'Direct';
   samples: number;
+  targetWidth: number;
+  targetHeight: number;
 }
 
 /**
@@ -143,13 +146,19 @@ export class PostProcessingPipeline {
     this.activeSamples = 0;
     const gl = this.renderer.getContext?.();
     try {
-      this.renderer.setRenderTarget(null);
+      resetRendererPresentationState(this.renderer, this.width, this.height);
     } catch {
       // ignore
     }
     this.disposeComposer();
     drainWebGLErrors(gl);
     console.warn(`[PostProcessingPipeline] Bypassed safely to direct render: ${reason}`);
+  }
+
+  public simulateFramebufferFailure(
+    reason = 'Simulated incomplete framebuffer (GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT)',
+  ): void {
+    this.triggerRuntimeBypass(reason);
   }
 
   private initComposer(): void {
@@ -297,6 +306,7 @@ export class PostProcessingPipeline {
 
   public getRuntimeStatus(): PostProcessingRuntimeStatus {
     const bypassed = this.isBypassed() || !this.composer;
+    const rt = this.composer?.renderTarget1 ?? this.renderTarget;
     return {
       active: !bypassed,
       bypassed,
@@ -306,6 +316,8 @@ export class PostProcessingPipeline {
       aaMode: this.aaMode,
       fboType: bypassed ? 'Direct' : 'HalfFloat',
       samples: bypassed ? 0 : this.activeSamples,
+      targetWidth: bypassed || !rt ? 0 : rt.width,
+      targetHeight: bypassed || !rt ? 0 : rt.height,
     };
   }
 
@@ -397,16 +409,36 @@ export class PostProcessingPipeline {
 
   public render(): void {
     if (this.isBypassed() || !this.composer) {
-      this.renderer.setRenderTarget(null);
+      resetRendererPresentationState(this.renderer, this.width, this.height);
       this.renderer.render(this.scene, this.camera);
       return;
+    }
+
+    const expectedRtW = Math.max(1, Math.floor(this.width * this.pixelRatio));
+    const expectedRtH = Math.max(1, Math.floor(this.height * this.pixelRatio));
+    if (
+      !this.composer.renderTarget1 ||
+      this.composer.renderTarget1.width !== expectedRtW ||
+      this.composer.renderTarget1.height !== expectedRtH
+    ) {
+      this.setSize(this.width, this.height, this.pixelRatio);
+      if (this.isBypassed() || !this.composer) {
+        resetRendererPresentationState(this.renderer, this.width, this.height);
+        this.renderer.render(this.scene, this.camera);
+        return;
+      }
     }
 
     const gl = this.renderer.getContext?.();
     drainWebGLErrors(gl);
 
     try {
+      this.renderer.setScissorTest(false);
       this.composer.render();
+      this.renderer.setRenderTarget(null);
+      this.renderer.setScissorTest(false);
+      this.renderer.setViewport(0, 0, this.width, this.height);
+
       const postErrors = drainWebGLErrors(gl);
       const hasFatalFboError = postErrors.some(
         (e) =>
@@ -417,31 +449,36 @@ export class PostProcessingPipeline {
         this.triggerRuntimeBypass(
           `Post-processing draw failed (${postErrors.map(formatWebGLError).join(', ')})`,
         );
-        this.renderer.setRenderTarget(null);
+        resetRendererPresentationState(this.renderer, this.width, this.height);
         this.renderer.render(this.scene, this.camera);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.triggerRuntimeBypass(`Post-processing exception (${msg})`);
-      this.renderer.setRenderTarget(null);
+      resetRendererPresentationState(this.renderer, this.width, this.height);
       this.renderer.render(this.scene, this.camera);
     }
   }
 
   public setSize(width: number, height: number, pixelRatio: number): void {
-    this.width = Math.max(1, width);
-    this.height = Math.max(1, height);
-    this.pixelRatio = pixelRatio;
+    this.width = Math.max(1, Math.round(width));
+    this.height = Math.max(1, Math.round(height));
+    this.pixelRatio =
+      Number.isFinite(pixelRatio) && pixelRatio > 0 ? pixelRatio : 1;
     if (!this.composer || this.runtimeBypassed) return;
     try {
-      this.composer.setPixelRatio(pixelRatio);
+      this.composer.setPixelRatio(this.pixelRatio);
       this.composer.setSize(this.width, this.height);
       this.updateBloomResolution();
       this.updateFxaaResolution();
-      if (
-        this.composer.renderTarget1 &&
-        !this.verifyRenderTargetAttachment(this.composer.renderTarget1)
-      ) {
+      const rt1Ok =
+        !this.composer.renderTarget1 ||
+        this.verifyRenderTargetAttachment(this.composer.renderTarget1);
+      const rt2Ok =
+        rt1Ok &&
+        (!this.composer.renderTarget2 ||
+          this.verifyRenderTargetAttachment(this.composer.renderTarget2));
+      if (!rt1Ok || !rt2Ok) {
         this.triggerRuntimeBypass(
           this.bypassReason || 'Resize invalidated composer render target',
         );
