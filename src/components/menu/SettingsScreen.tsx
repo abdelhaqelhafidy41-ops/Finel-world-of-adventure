@@ -9,8 +9,10 @@ import {
   Monitor,
   RotateCcw,
   Sliders,
+  Users,
   Volume2,
 } from 'lucide-react';
+import { CharactersSettingsSection } from './CharactersSettingsSection';
 import { ControllersSettingsSection } from './ControllersSettingsSection';
 import { getControllerManager } from '../../game/input/ControllerManager';
 import { createDefaultControllerSettings } from '../../game/input/ControllerSettingsStore';
@@ -51,11 +53,17 @@ import {
   isReleaseBuildVersion,
 } from '../../../shared/gameVersion';
 
+import {
+  DEFAULT_CHARACTER_ID,
+  resolveSafeCharacterId,
+} from '../../../shared/characters';
+
 export type SettingsTabId =
   | 'graphics'
   | 'audio'
   | 'controls'
   | 'gameplay'
+  | 'characters'
   | 'accessibility';
 
 interface SettingsScreenProps {
@@ -180,6 +188,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     { id: 'audio', label: t.tabAudio, icon: <Volume2 className="w-4 h-4" /> },
     { id: 'controls', label: t.tabControls, icon: <Gamepad2 className="w-4 h-4" /> },
     { id: 'gameplay', label: t.tabGameplay, icon: <Sliders className="w-4 h-4" /> },
+    { id: 'characters', label: t.tabCharacters, icon: <Users className="w-4 h-4" /> },
     {
       id: 'accessibility',
       label: t.tabAccessibility,
@@ -201,7 +210,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     }
   };
 
-  const handleApplyClick = () => {
+  const commitApply = (nextExtended: ExtendedGameSettings = draftExtended) => {
     const savedController = getControllerManager().updateSettings(
       draftController,
     );
@@ -209,25 +218,36 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       lang: draftLang,
       graphics: draftGraphics,
       extended: {
-        ...draftExtended,
+        ...nextExtended,
         audio: {
-          ...draftExtended.audio,
+          ...nextExtended.audio,
         },
         camera: {
-          ...draftExtended.camera,
+          ...nextExtended.camera,
           sensitivity: draftGame.mouseSensitivity,
           invertY: draftGame.invertY,
+        },
+        gameplay: {
+          ...nextExtended.gameplay,
+          characterId: resolveSafeCharacterId(
+            nextExtended.gameplay.characterId,
+            DEFAULT_CHARACTER_ID,
+          ),
         },
       },
       game: {
         ...draftGame,
-        muted: draftExtended.audio.muted,
+        muted: nextExtended.audio.muted,
       },
       mobile: draftMobile,
       controller: savedController,
     });
     setAppliedBanner(true);
     window.setTimeout(() => setAppliedBanner(false), 1800);
+  };
+
+  const handleApplyClick = () => {
+    commitApply(draftExtended);
   };
 
   const handleResetClick = () => {
@@ -306,7 +326,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       aria-labelledby="settings-screen-title"
       data-testid="settings-screen"
     >
-      <div className="woa-surface w-full max-w-2xl max-h-[90dvh] flex flex-col rounded-2xl bg-[#101c16]/95 border border-[#2b4436] text-[#f2f6ef] shadow-2xl overflow-hidden">
+      <div className="woa-surface w-full max-w-3xl max-h-[90dvh] flex flex-col rounded-2xl bg-[#101c16]/95 border border-[#2b4436] text-[#f2f6ef] shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
           <div>
@@ -1175,6 +1195,40 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 </div>
               )}
             </div>
+          )}
+
+          {activeTab === 'characters' && (
+            <CharactersSettingsSection
+              lang={draftLang}
+              t={t}
+              selectedCharacterId={draftExtended.gameplay.characterId}
+              reducedMotion={draftExtended.accessibility.reducedMotion}
+              onSelectCharacter={(charId) => {
+                const safeCharId = resolveSafeCharacterId(
+                  charId,
+                  DEFAULT_CHARACTER_ID,
+                );
+                setDraftExtended((ext) => ({
+                  ...ext,
+                  gameplay: { ...ext.gameplay, characterId: safeCharId },
+                }));
+              }}
+              onSaveCharacter={(charId) => {
+                const safeCharId = resolveSafeCharacterId(
+                  charId,
+                  DEFAULT_CHARACTER_ID,
+                );
+                const nextExtended: ExtendedGameSettings = {
+                  ...draftExtended,
+                  gameplay: {
+                    ...draftExtended.gameplay,
+                    characterId: safeCharId,
+                  },
+                };
+                setDraftExtended(nextExtended);
+                commitApply(nextExtended);
+              }}
+            />
           )}
 
           {activeTab === 'accessibility' && (

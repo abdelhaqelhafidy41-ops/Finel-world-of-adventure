@@ -1,4 +1,9 @@
 import {
+  DEFAULT_CHARACTER_ID,
+  isValidCharacterId,
+  resolveSafeCharacterId,
+} from '../../../shared/characters';
+import {
   ALLOWED_ATTACK_ANIM_TYPES,
   ALLOWED_MAX_PLAYER_COUNTS,
   ALLOWED_WEAPON_IDS,
@@ -280,6 +285,7 @@ interface StoredPlayerLayer {
     playerTag?: string;
     avatarColor: string;
     avatar?: AvatarConfig;
+    characterId?: string;
   };
   level: number;
   xp: number;
@@ -2955,6 +2961,17 @@ export class MultiplayerRoomDO {
       );
     }
 
+    if (body.characterId !== undefined && !isValidCharacterId(body.characterId)) {
+      return Response.json(
+        {
+          ok: false,
+          error: 'INVALID_CHARACTER_ID',
+          message: 'Unknown characterId.',
+        },
+        { status: 400 },
+      );
+    }
+
     const verifiedIdentity =
       body.verifiedIdentity &&
       typeof body.verifiedIdentity === 'object' &&
@@ -2966,6 +2983,10 @@ export class MultiplayerRoomDO {
             avatar?: AvatarConfig;
           })
         : null;
+    const hostCharacterId = resolveSafeCharacterId(
+      body.characterId,
+      DEFAULT_CHARACTER_ID,
+    );
 
     const hostId = generateSecurePlayerId();
     const sessionToken = generateSecureSessionToken();
@@ -3032,6 +3053,7 @@ export class MultiplayerRoomDO {
       ...(verifiedIdentity?.playerTag ? { playerTag: verifiedIdentity.playerTag } : {}),
       avatarColor,
       ...(verifiedIdentity?.avatar ? { avatar: verifiedIdentity.avatar } : {}),
+      characterId: hostCharacterId,
       isHost: true,
       isReady: true,
       pingMs: null,
@@ -3109,6 +3131,7 @@ export class MultiplayerRoomDO {
         ...(verifiedIdentity?.playerTag ? { playerTag: verifiedIdentity.playerTag } : {}),
         avatarColor,
         ...(verifiedIdentity?.avatar ? { avatar: verifiedIdentity.avatar } : {}),
+        characterId: hostCharacterId,
       },
       level: 1,
       xp: 0,
@@ -3203,6 +3226,17 @@ export class MultiplayerRoomDO {
           message: 'Request contains server-authoritative fields.',
         },
         { status: 403 },
+      );
+    }
+
+    if (body.characterId !== undefined && !isValidCharacterId(body.characterId)) {
+      return Response.json(
+        {
+          ok: false,
+          error: 'INVALID_CHARACTER_ID',
+          message: 'Unknown characterId.',
+        },
+        { status: 400 },
       );
     }
 
@@ -3339,6 +3373,11 @@ export class MultiplayerRoomDO {
       rl.permissions.locked = true;
     }
 
+    const resolvedCharacterId = resolveSafeCharacterId(
+      body.characterId ?? savedPlayerData?.profile.characterId,
+      DEFAULT_CHARACTER_ID,
+    );
+
     const isReturningPlayer = Boolean(savedPlayerData);
     const wl = this.ensureWorldLayer();
     if (!savedPlayerData) {
@@ -3353,6 +3392,7 @@ export class MultiplayerRoomDO {
           ...(verifiedIdentity?.playerTag ? { playerTag: verifiedIdentity.playerTag } : {}),
           avatarColor,
           ...(verifiedIdentity?.avatar ? { avatar: verifiedIdentity.avatar } : {}),
+          characterId: resolvedCharacterId,
         },
         level: 1,
         xp: 0,
@@ -3403,6 +3443,7 @@ export class MultiplayerRoomDO {
           : {}),
         avatarColor,
         ...(resolvedAvatar ? { avatar: resolvedAvatar } : {}),
+        characterId: resolvedCharacterId,
       };
       savedPlayerData.updatedAt = now;
     }
@@ -3424,6 +3465,7 @@ export class MultiplayerRoomDO {
       ...(savedPlayerData.profile.avatar
         ? { avatar: savedPlayerData.profile.avatar }
         : {}),
+      characterId: resolvedCharacterId,
       isHost: shouldBecomeHost,
       isReady: shouldBecomeHost || rl.status === 'in-game' || rl.hasEnteredWorld,
       pingMs: null,
@@ -3439,6 +3481,7 @@ export class MultiplayerRoomDO {
         z: savedPlayerData.position.z,
         yaw: savedPlayerData.position.yaw,
         weaponId: savedPlayerData.weapons.equippedWeaponId,
+        characterId: resolvedCharacterId,
         networkEntityId: playerEntityId,
         health: savedPlayerData.vitals.health,
         maxHealth: savedPlayerData.vitals.maxHealth,
@@ -4104,16 +4147,29 @@ export class MultiplayerRoomDO {
 
       case 'CONNECT':
       case 'JOIN_ROOM': {
+        let profileUpdated = false;
+        const pData = this.ensurePlayerDataForPlayer(session.playerId);
         if (msg.displayName) {
           player.displayName = msg.displayName;
-          const pData = this.ensurePlayerDataForPlayer(session.playerId);
           pData.profile.displayName = msg.displayName;
+          profileUpdated = true;
+        }
+        if (msg.characterId && isValidCharacterId(msg.characterId)) {
+          player.characterId = msg.characterId;
+          pData.profile.characterId = msg.characterId;
+          if (player.state) {
+            player.state.characterId = msg.characterId;
+          }
+          profileUpdated = true;
+        }
+        if (profileUpdated) {
           pData.updatedAt = now;
           await this.flushDirtyLayers({
             room: true,
             playerKeys: [pData.persistentKey],
           });
           await this.syncDirectory();
+          this.broadcastRoomState();
         }
         this.sendToSocket(
           session.ws,
@@ -5423,6 +5479,14 @@ export class MultiplayerRoomDO {
         }
 
         const prevWeaponId = player.state?.weaponId ?? null;
+        const prevCharacterId = player.characterId ?? player.state?.characterId ?? DEFAULT_CHARACTER_ID;
+        const nextCharacterId = msg.playerState.characterId
+          ? resolveSafeCharacterId(msg.playerState.characterId, DEFAULT_CHARACTER_ID)
+          : prevCharacterId;
+        if (msg.playerState.characterId) {
+          player.characterId = nextCharacterId;
+          pData.profile.characterId = nextCharacterId;
+        }
         pData.position = {
           x: msg.playerState.x,
           y: msg.playerState.y,
@@ -5437,6 +5501,7 @@ export class MultiplayerRoomDO {
 
         const relayedState: PlayerNetworkState = {
           ...msg.playerState,
+          characterId: nextCharacterId,
           networkEntityId: netEntId,
           health: pData.vitals.health,
           maxHealth: pData.vitals.maxHealth,
@@ -5465,7 +5530,8 @@ export class MultiplayerRoomDO {
             relayedState.animState ||
             relayedState.jumping ||
             relayedState.isDead ||
-            (relayedState.weaponId ?? null) !== prevWeaponId,
+            (relayedState.weaponId ?? null) !== prevWeaponId ||
+            nextCharacterId !== prevCharacterId,
         );
         const aoiRadiusSq = 160 * 160;
         for (const [sock, targetSess] of this.sessions) {
@@ -5686,6 +5752,33 @@ export class MultiplayerRoomDO {
 
       case 'GAME_EVENT': {
         if (!msg.gameEvent) return;
+        const pData = this.ensurePlayerDataForPlayer(session.playerId);
+        const eventName = msg.gameEvent.event;
+        const eventData = msg.gameEvent.data ?? {};
+
+        if (eventName === 'player:character') {
+          const requestedId = eventData.characterId;
+          if (!isValidCharacterId(requestedId)) {
+            return;
+          }
+          player.characterId = requestedId;
+          if (player.state) {
+            player.state.characterId = requestedId;
+          }
+          pData.profile.characterId = requestedId;
+          pData.updatedAt = now;
+          await this.flushDirtyLayers({
+            room: true,
+            playerKeys: [pData.persistentKey],
+          });
+          this.broadcast('GAME_EVENT', session.playerId, {
+            event: 'player:character',
+            data: { characterId: requestedId },
+          });
+          this.broadcastRoomState();
+          break;
+        }
+
         if (this.roomLayer.status !== 'in-game') {
           this.sendToSocket(session.ws, 'ERROR', session.playerId, {
             code: 'GAME_NOT_STARTED',
@@ -5693,12 +5786,9 @@ export class MultiplayerRoomDO {
           });
           return;
         }
-        const pData = this.ensurePlayerDataForPlayer(session.playerId);
         const rt = this.ensureRuntimeForPlayer(session.playerId);
         const netEntId =
           player.networkEntityId ?? generateNetworkEntityId(session.playerId);
-        const eventName = msg.gameEvent.event;
-        const eventData = msg.gameEvent.data ?? {};
         const world = this.ensureWorldLayer();
         world.tick += 1;
 

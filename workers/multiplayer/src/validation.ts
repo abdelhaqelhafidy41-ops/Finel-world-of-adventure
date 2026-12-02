@@ -28,6 +28,7 @@ import {
   type WorldTimePreset,
   type WorldWeatherState,
 } from '../../../shared/multiplayerProtocol';
+import { isValidCharacterId } from '../../../shared/characters';
 
 const VALID_TIME_PRESETS = new Set<WorldTimePreset>(['sunrise', 'noon', 'sunset', 'midnight']);
 const VALID_WEATHER_STATES = new Set<WorldWeatherState>([
@@ -52,6 +53,7 @@ export interface ValidatedClientEnvelope {
   playerReport?: PlayerReportPayload;
   ready?: boolean;
   displayName?: string;
+  characterId?: string;
   targetPlayerId?: string;
   roomSettings?: UpdateRoomSettingsPayload;
   worldSettingsUpdate?: WorldSettingsUpdatePayload;
@@ -516,9 +518,19 @@ export function validateClientMessage(
       }
     }
   } else if (env.type === 'JOIN_ROOM' || env.type === 'CONNECT') {
-    const payload = env.payload as { displayName?: unknown } | undefined;
+    const payload = env.payload as { displayName?: unknown; characterId?: unknown } | undefined;
     if (payload?.displayName !== undefined) {
       msg.displayName = sanitizeDisplayName(payload.displayName);
+    }
+    if (payload?.characterId !== undefined) {
+      if (!isValidCharacterId(payload.characterId)) {
+        return {
+          ok: false,
+          code: 'INVALID_CHARACTER_ID',
+          reason: 'Unknown characterId.',
+        };
+      }
+      msg.characterId = payload.characterId;
     }
   } else if (env.type === 'PARTY_INVITE') {
     const payload = env.payload as Record<string, unknown> | undefined;

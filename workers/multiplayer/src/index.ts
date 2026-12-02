@@ -1138,6 +1138,7 @@ export default {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           playerName: playerName || 'Adventurer',
+          ...(parsed.data.characterId !== undefined ? { characterId: parsed.data.characterId } : {}),
           ...(peeked.invite?.partyId ? { partyId: peeked.invite.partyId } : {}),
           ...(verifiedIdentity ? { verifiedIdentity } : {}),
         }),

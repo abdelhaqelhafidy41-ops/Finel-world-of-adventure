@@ -51,6 +51,7 @@ export interface SavedPlayerState {
   level: number;
   xp: number;
   coins: number;
+  characterId?: string;
 }
 
 export interface SavedInventorySlot {

@@ -1,4 +1,5 @@
 import { migrateAvatarConfig, type AvatarConfig } from './profileTypes';
+import { isValidCharacterId } from './characters';
 
 export type MultiplayerWorldType = 'normal' | 'adventure' | 'survival' | 'creative';
 export type MultiplayerDifficultyLevel = 'easy' | 'normal' | 'hard';
@@ -1665,6 +1666,7 @@ export interface PlayerNetworkState {
   bowCharge?: number;
   shooting?: boolean;
   reloading?: boolean;
+  characterId?: string;
   seq?: number;
   // Server-stamped authoritative fields (stripped/rejected if sent by clients)
   networkEntityId?: string;
@@ -1700,6 +1702,7 @@ export interface NetworkPlayerRecord {
   playerTag?: string;
   avatarColor?: string;
   avatar?: AvatarConfig;
+  characterId?: string;
   isHost: boolean;
   isReady: boolean;
   pingMs?: number | null;
@@ -1779,6 +1782,7 @@ export interface NetworkEnvelope<
 
 export interface JoinRoomPayload {
   displayName: string;
+  characterId?: string;
   token?: string;
 }
 
@@ -1946,6 +1950,7 @@ export const ALLOWED_GAME_EVENTS = new Set<string>([
   'player:damage-taken',
   'player:respawn',
   'player:interact',
+  'player:character',
   'world:ping-marker',
   'world:time-sync-request',
   'ITEM_USED',
@@ -2143,6 +2148,12 @@ function parseCorePlayerMotionFields(
   if (typeof obj.reloading === 'boolean') {
     state.reloading = obj.reloading;
   }
+  if (obj.characterId !== undefined) {
+    if (!isValidCharacterId(obj.characterId)) {
+      return { ok: false, reason: 'Unknown characterId.' };
+    }
+    state.characterId = obj.characterId;
+  }
   if (typeof obj.seq === 'number' && Number.isInteger(obj.seq) && obj.seq >= 0) {
     state.seq = obj.seq;
   }
@@ -2288,6 +2299,13 @@ export function validateGameEventPayload(
         sanitizedData[key] = val;
       }
     }
+  }
+
+  if (obj.event === 'player:character' && !isValidCharacterId(sanitizedData.characterId)) {
+    return {
+      ok: false,
+      reason: 'player:character requires a valid characterId.',
+    };
   }
 
   return {

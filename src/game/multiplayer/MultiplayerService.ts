@@ -1,5 +1,10 @@
 import { migrateAvatarConfig } from '../../../shared/profileTypes';
 import {
+  DEFAULT_CHARACTER_ID,
+  resolveSafeCharacterId,
+} from '../../../shared/characters';
+import { loadExtendedSettings } from '../settings/GameSettingsStore';
+import {
   CHAT_HISTORY_LIMIT,
   CHAT_RATE_COOLDOWN_MS,
   HEARTBEAT_INTERVAL_MS,
@@ -131,6 +136,7 @@ function compactPlayerState(state: PlayerNetworkState): PlayerNetworkState {
   }
   if (state.shooting) compact.shooting = true;
   if (state.reloading) compact.reloading = true;
+  if (state.characterId !== undefined) compact.characterId = state.characterId;
   if (state.seq !== undefined) compact.seq = state.seq;
   return compact;
 }
@@ -320,6 +326,10 @@ function toRoomState(
       joinedAt: p.joinedAt,
       avatarColor: p.avatar?.color || p.avatarColor || pickAvatarColor(p.playerId),
       ...(p.avatar ? { avatar: migrateAvatarConfig(p.avatar).avatar } : {}),
+      characterId: resolveSafeCharacterId(
+        p.characterId ?? p.state?.characterId,
+        DEFAULT_CHARACTER_ID,
+      ),
       pingMs: typeof p.pingMs === 'number' ? p.pingMs : null,
       connectionQuality:
         p.connectionQuality ??
@@ -614,6 +624,10 @@ export class MultiplayerService implements IMultiplayerService {
           this.startHeartbeat();
           this.sendMessage('CONNECT', {
             displayName: loadSavedMultiplayerName('Adventurer'),
+            characterId: resolveSafeCharacterId(
+              loadExtendedSettings().gameplay.characterId,
+              DEFAULT_CHARACTER_ID,
+            ),
           });
           this.lastPingSentAt = performance.now();
           this.sendMessage('PING', { clientSentAt: Date.now() });
@@ -796,7 +810,13 @@ export class MultiplayerService implements IMultiplayerService {
         'content-type': 'application/json',
         ...AuthService.getBearerHeaders(),
       },
-      body: JSON.stringify(options),
+      body: JSON.stringify({
+        ...options,
+        characterId: resolveSafeCharacterId(
+          options.characterId ?? loadExtendedSettings().gameplay.characterId,
+          DEFAULT_CHARACTER_ID,
+        ),
+      }),
     });
     const data = (await res.json().catch(() => null)) as RoomSessionResponse | null;
 
@@ -888,6 +908,10 @@ export class MultiplayerService implements IMultiplayerService {
       },
       body: JSON.stringify({
         ...options,
+        characterId: resolveSafeCharacterId(
+          options.characterId ?? loadExtendedSettings().gameplay.characterId,
+          DEFAULT_CHARACTER_ID,
+        ),
         ...(resumeToken ? { resumeToken } : {}),
       }),
     });
@@ -946,6 +970,10 @@ export class MultiplayerService implements IMultiplayerService {
         },
         body: JSON.stringify({
           playerName,
+          characterId: resolveSafeCharacterId(
+            loadExtendedSettings().gameplay.characterId,
+            DEFAULT_CHARACTER_ID,
+          ),
         }),
       },
     );
@@ -1192,6 +1220,27 @@ export class MultiplayerService implements IMultiplayerService {
       return false;
     }
     return this.sendMessage<GameEventPayload>('GAME_EVENT', check.payload);
+  }
+
+  public sendCharacterSelection(characterId: string): boolean {
+    const safeId = resolveSafeCharacterId(characterId, DEFAULT_CHARACTER_ID);
+    const sent = this.sendGameEvent('player:character', { characterId: safeId });
+    if (this.currentRoom && this.localPlayerId) {
+      this.currentRoom = {
+        ...this.currentRoom,
+        players: this.currentRoom.players.map((p) =>
+          p.id === this.localPlayerId
+            ? {
+                ...p,
+                characterId: safeId,
+                ...(p.state ? { state: { ...p.state, characterId: safeId } } : {}),
+              }
+            : p,
+        ),
+      };
+      this.emit({ type: 'room-updated', room: this.currentRoom });
+    }
+    return sent;
   }
 
   public async setReady(ready: boolean): Promise<MultiplayerRoomState | null> {
@@ -1675,6 +1724,10 @@ export class MultiplayerService implements IMultiplayerService {
       body: JSON.stringify({
         inviteId,
         playerName: cleanedName,
+        characterId: resolveSafeCharacterId(
+          loadExtendedSettings().gameplay.characterId,
+          DEFAULT_CHARACTER_ID,
+        ),
       }),
     });
     const data = (await res.json().catch(() => null)) as RoomSessionResponse | null;
@@ -1828,6 +1881,14 @@ export class MultiplayerService implements IMultiplayerService {
                         typeof check.state.isDead === 'boolean'
                           ? check.state.isDead
                           : p.isDead,
+                      ...(check.state.characterId !== undefined
+                        ? {
+                            characterId: resolveSafeCharacterId(
+                              check.state.characterId,
+                              DEFAULT_CHARACTER_ID,
+                            ),
+                          }
+                        : {}),
                       state: check.state,
                     }
                   : p,
@@ -2065,6 +2126,29 @@ export class MultiplayerService implements IMultiplayerService {
       case 'GAME_EVENT': {
         const check = validateGameEventPayload(envelope.payload, true);
         if (check.ok) {
+          if (
+            check.payload.event === 'player:character' &&
+            typeof check.payload.data?.characterId === 'string' &&
+            this.currentRoom
+          ) {
+            const safeCharId = resolveSafeCharacterId(
+              check.payload.data.characterId,
+              DEFAULT_CHARACTER_ID,
+            );
+            this.currentRoom = {
+              ...this.currentRoom,
+              players: this.currentRoom.players.map((p) =>
+                p.id === envelope.playerId
+                  ? {
+                      ...p,
+                      characterId: safeCharId,
+                      ...(p.state ? { state: { ...p.state, characterId: safeCharId } } : {}),
+                    }
+                  : p,
+              ),
+            };
+            this.emit({ type: 'room-updated', room: this.currentRoom });
+          }
           this.emit({
             type: 'game-event',
             playerId: envelope.playerId,

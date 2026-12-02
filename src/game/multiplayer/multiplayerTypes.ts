@@ -113,6 +113,7 @@ export interface MultiplayerPlayer {
   joinedAt: number;
   avatarColor: string;
   avatar?: AvatarConfig;
+  characterId?: string;
   pingMs: number | null;
   connectionQuality: ConnectionQuality;
   level?: number;
@@ -270,6 +271,7 @@ export interface CreateRoomOptions {
   password?: string;
   region?: string;
   seed?: number;
+  characterId?: string;
   worldTime?: AuthoritativeWorldTimeState;
   worldWeather?: AuthoritativeWorldWeatherState;
   savedWorldState?: Partial<RoomWorldSnapshotPayload>;
@@ -278,6 +280,7 @@ export interface CreateRoomOptions {
 export interface JoinRoomOptions {
   roomCodeOrId: string;
   playerName: string;
+  characterId?: string;
   password?: string;
   resumeToken?: string;
 }
@@ -464,6 +467,7 @@ export interface IMultiplayerService {
     event: string,
     data?: GameEventPayload['data'],
   ): boolean;
+  sendCharacterSelection?(characterId: string): boolean;
   sendChatMessage(text: string): SendChatResult;
   getChatMessages(): RoomChatMessage[];
   reportPlayer(

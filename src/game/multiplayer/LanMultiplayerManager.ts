@@ -1,5 +1,7 @@
 import { detectRuntimePlatform, type RuntimePlatform } from '../../utils/platformExit';
 import type { DifficultyLevel, WorldType } from '../save/saveTypes';
+import { DEFAULT_CHARACTER_ID, resolveSafeCharacterId } from '../../../shared/characters';
+import { loadExtendedSettings } from '../settings/GameSettingsStore';
 
 export const MAX_LAN_PLAYERS = 4;
 export const DEFAULT_LAN_PORT = 41234;
@@ -153,6 +155,7 @@ export async function startLanHost(
     worldType?: WorldType;
     difficulty?: DifficultyLevel;
     seed?: number;
+    characterId?: string;
     worldTime?: Record<string, unknown>;
     worldWeather?: Record<string, unknown>;
     savedWorldState?: Record<string, unknown>;
@@ -160,15 +163,21 @@ export async function startLanHost(
   port = DEFAULT_LAN_PORT,
 ): Promise<LanHostStartResult> {
   const caps = getLanCapabilities();
+  const resolvedHostCharacterId = resolveSafeCharacterId(
+    roomOptions.characterId ?? loadExtendedSettings().gameplay.characterId,
+    DEFAULT_CHARACTER_ID,
+  );
+  const hostRoomOptions = {
+    ...roomOptions,
+    characterId: resolvedHostCharacterId,
+    maxPlayers: MAX_LAN_PLAYERS,
+  };
 
   if (caps.platform === 'electron' && window.desktopApp?.lan) {
     try {
       const res = await window.desktopApp.lan.startHost({
         port,
-        roomOptions: {
-          ...roomOptions,
-          maxPlayers: MAX_LAN_PLAYERS,
-        },
+        roomOptions: hostRoomOptions,
       });
       const ok = Boolean(res.ok);
       const ip = typeof res.ip === 'string' && res.ip ? res.ip : null;
@@ -208,7 +217,7 @@ export async function startLanHost(
     try {
       const raw = window.AndroidNativeBridge.startLanHost(
         port,
-        JSON.stringify({ ...roomOptions, maxPlayers: MAX_LAN_PLAYERS }),
+        JSON.stringify(hostRoomOptions),
       );
       const res = safeParseJson<Record<string, unknown>>(raw, { ok: false });
       const ok = Boolean(res.ok);

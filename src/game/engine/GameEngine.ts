@@ -132,6 +132,10 @@ import {
   type CameraSettings,
   type ExtendedGameSettings,
 } from '../settings/GameSettingsStore';
+import {
+  DEFAULT_CHARACTER_ID,
+  resolveSafeCharacterId,
+} from '../../../shared/characters';
 import { AIService } from '../ai/AIService';
 import type { AIWorldContext } from '../ai/aiTypes';
 import { PerformanceMonitor } from './PerformanceMonitor';
@@ -395,6 +399,10 @@ export class GameEngine {
     muted: false,
     invertY: false,
   };
+  private selectedCharacterId: string = resolveSafeCharacterId(
+    loadExtendedSettings().gameplay.characterId,
+    DEFAULT_CHARACTER_ID,
+  );
   private mobileSettings: MobileControlSettings = { ...DEFAULT_MOBILE_SETTINGS };
 
   // Loop, performance & save management
@@ -2674,7 +2682,10 @@ export class GameEngine {
       });
       this.callbacks.onLoadProgress(36, 'Loading resources...');
       try {
-        this.player = new PlayerCharacter(this.textures.contactShadowMap);
+        this.player = new PlayerCharacter(
+          this.textures.contactShadowMap,
+          this.selectedCharacterId,
+        );
         this.scene.add(this.player.root);
 
         this.controller = new PlayerController(this.player, this.cameraRig, {
@@ -6179,6 +6190,7 @@ export class GameEngine {
         level: this.playerLevel,
         xp: this.playerXp,
         coins: this.playerCoins,
+        characterId: this.selectedCharacterId,
       },
       inventory: {
         ...exportedInventory,
@@ -9554,7 +9566,40 @@ export class GameEngine {
     this.showPartyMembersOnMapSetting = Boolean(ext.gameplay.showPartyMembersOnMap ?? true);
     this.remotePlayersManager?.setShowPlayerNames(this.showPlayerNamesSetting);
     this.world?.setBiomeDebugEnabled(this.biomeDebugEnabled);
+    this.setLocalCharacter(ext.gameplay.characterId);
     this.emitHud();
+  }
+
+  public getLocalCharacterId(): string {
+    return this.selectedCharacterId;
+  }
+
+  public setLocalCharacter(characterId: string): void {
+    const safeId = resolveSafeCharacterId(characterId, DEFAULT_CHARACTER_ID);
+    const modelChanged =
+      this.selectedCharacterId !== safeId ||
+      (this.player && this.player.getCharacterId() !== safeId);
+    this.selectedCharacterId = safeId;
+    if (!modelChanged) return;
+
+    if (this.player) {
+      this.player.setCharacter(safeId);
+      const profile = this.graphicsManager?.getProfile();
+      const shadowEnabled = Boolean(profile?.shadowEnabled) && !this.isSoftwareGl;
+      this.player.setShadowOptions(shadowEnabled, shadowEnabled);
+      this.player.setSecondPersonMode(
+        this.cameraRig?.getPerspective() === 'second-person',
+      );
+      this.player.setFirstPersonMode(
+        this.cameraRig?.isFirstPersonActive() ?? false,
+        this.cameraRig?.getPitch() ?? 0,
+      );
+    }
+
+    if (this.multiplayerService && this.isMultiplayerSession()) {
+      this.multiplayerService.sendCharacterSelection?.(safeId);
+      this.syncLocalMultiplayerState(0, true);
+    }
   }
 
   private setWorldGenDebugEnabled(enabled: boolean): void {
@@ -12232,7 +12277,7 @@ export class GameEngine {
       this.mpSyncTimer >= activeSendInterval ||
       this.mpKeepaliveTimer >= idleKeepaliveInterval
     ) {
-      const digest = `${Math.round(pos.x * 100)}|${Math.round(pos.y * 100)}|${Math.round(pos.z * 100)}|${Math.round(yaw * 100)}|${Math.round(aimYaw * 100)}|${Math.round(pitch * 100)}|${movementState}|${sprinting ? 1 : 0}|${jumping ? 1 : 0}|${crouching ? 1 : 0}|${grounded ? 1 : 0}|${weaponId ?? ''}|${bowCharging ? 1 : 0}|${Math.round(bowCharge * 25)}|${reloading ? 1 : 0}`;
+      const digest = `${Math.round(pos.x * 100)}|${Math.round(pos.y * 100)}|${Math.round(pos.z * 100)}|${Math.round(yaw * 100)}|${Math.round(aimYaw * 100)}|${Math.round(pitch * 100)}|${movementState}|${sprinting ? 1 : 0}|${jumping ? 1 : 0}|${crouching ? 1 : 0}|${grounded ? 1 : 0}|${weaponId ?? ''}|${bowCharging ? 1 : 0}|${Math.round(bowCharge * 25)}|${reloading ? 1 : 0}|${this.selectedCharacterId}`;
       const changed = digest !== this.mpLastSentDigest;
       const shouldSend =
         urgent ||
@@ -12262,6 +12307,7 @@ export class GameEngine {
           bowCharge,
           shooting,
           reloading,
+          characterId: this.selectedCharacterId,
           seq: this.mpOutboundSeq,
         };
 

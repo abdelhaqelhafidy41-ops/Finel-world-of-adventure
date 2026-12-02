@@ -337,6 +337,10 @@ export class SwitchingMultiplayerTransport implements IMultiplayerService {
     return this.getActiveService().sendGameEvent(event, data);
   }
 
+  public sendCharacterSelection(characterId: string): boolean {
+    return this.getActiveService().sendCharacterSelection?.(characterId) ?? false;
+  }
+
   public sendChatMessage(text: string): SendChatResult {
     return this.getActiveService().sendChatMessage(text);
   }

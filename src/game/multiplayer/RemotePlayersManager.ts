@@ -12,6 +12,10 @@ import { WeaponRegistry } from '../combat/weapons/WeaponRegistry';
 import { PlayerCharacter } from '../entities/PlayerCharacter';
 import { WATER_LEVEL, groundHeightAt } from '../math/noise';
 import type { AvatarConfig } from '../../../shared/profileTypes';
+import {
+  DEFAULT_CHARACTER_ID,
+  resolveSafeCharacterId,
+} from '../../../shared/characters';
 import { resolveAvatarSrc } from '../profile/avatarUtils';
 import type { PlayerMovementState } from '../types';
 import type { MultiplayerPlayer } from './multiplayerTypes';
@@ -388,6 +392,7 @@ interface RemotePlayerEntity {
   health: number;
   maxHealth: number;
   isDead: boolean;
+  characterId: string;
   character: PlayerCharacter;
   weaponRegistry: WeaponRegistry;
   equippedWeaponId: string | null;
@@ -651,6 +656,10 @@ export class RemotePlayersManager {
         existing.avatar = p.avatar ?? existing.avatar;
         existing.avatarColor = p.avatarColor || existing.avatarColor;
         existing.isHost = p.isHost;
+        const incomingCharId = p.characterId ?? p.state?.characterId;
+        if (incomingCharId !== undefined) {
+          this.syncRemoteCharacter(existing, incomingCharId);
+        }
         if (typeof p.health === 'number') existing.health = p.health;
         if (typeof p.maxHealth === 'number') existing.maxHealth = p.maxHealth;
         if (typeof p.isDead === 'boolean') existing.isDead = p.isDead;
@@ -689,10 +698,14 @@ export class RemotePlayersManager {
         health: state.health ?? 100,
         maxHealth: state.maxHealth ?? 100,
         isDead: Boolean(state.isDead),
+        characterId: resolveSafeCharacterId(state.characterId, DEFAULT_CHARACTER_ID),
       });
     }
 
     entity.interpolator.push(state, receivedAtMs);
+    if (state.characterId !== undefined) {
+      this.syncRemoteCharacter(entity, state.characterId);
+    }
 
     if (typeof state.health === 'number') entity.health = state.health;
     if (typeof state.maxHealth === 'number') entity.maxHealth = state.maxHealth;
@@ -750,6 +763,10 @@ export class RemotePlayersManager {
           ? (data.animType as WeaponAttackAnimType)
           : 'melee_slash';
       this.triggerRemoteAttackVisual(entity, animType);
+    } else if (payload.event === 'player:character') {
+      if (typeof data.characterId === 'string') {
+        this.syncRemoteCharacter(entity, data.characterId);
+      }
     }
   }
 
@@ -1066,7 +1083,12 @@ export class RemotePlayersManager {
   private spawnRemotePlayer(player: MultiplayerPlayer): RemotePlayerEntity {
     const networkEntityId =
       player.networkEntityId ?? generateNetworkEntityId(player.id);
-    const character = new PlayerCharacter(this.contactShadowMap);
+    const initialCharacterId = resolveSafeCharacterId(
+      player.characterId ?? player.state?.characterId,
+      DEFAULT_CHARACTER_ID,
+    );
+    const character = new PlayerCharacter(this.contactShadowMap, initialCharacterId);
+    character.setShadowOptions(!this.isSoftwareGl, !this.isSoftwareGl);
     character.root.name = `remote_player_${networkEntityId}`;
     character.root.userData.playerId = player.id;
     character.root.userData.networkEntityId = networkEntityId;
@@ -1116,6 +1138,7 @@ export class RemotePlayersManager {
       health: typeof player.health === 'number' ? player.health : 100,
       maxHealth: typeof player.maxHealth === 'number' ? player.maxHealth : 100,
       isDead: Boolean(player.isDead),
+      characterId: initialCharacterId,
       character,
       weaponRegistry: new WeaponRegistry(),
       equippedWeaponId: null,
@@ -1152,6 +1175,14 @@ export class RemotePlayersManager {
     entity.nameplateTexture.dispose();
     entity.nameplateMaterial.dispose();
     this.entities.delete(playerId);
+  }
+
+  private syncRemoteCharacter(entity: RemotePlayerEntity, rawCharacterId: unknown): void {
+    const safeId = resolveSafeCharacterId(rawCharacterId, DEFAULT_CHARACTER_ID);
+    if (entity.characterId === safeId) return;
+    entity.characterId = safeId;
+    entity.character.setCharacter(safeId);
+    entity.character.setShadowOptions(!this.isSoftwareGl, !this.isSoftwareGl);
   }
 
   private syncRemoteWeapon(entity: RemotePlayerEntity, weaponId: string | null): void {

@@ -1,3 +1,4 @@
+import { isValidCharacterId } from '../../../shared/characters';
 import { DEFAULT_WORLD_SEED } from '../math/noise';
 import type { BiomeType, CameraPerspective, NpcRoutinePeriod } from '../types';
 import type { WeatherQuality, WeatherState } from '../world/WeatherManager';
@@ -577,6 +578,9 @@ export function migrateSaveData(
       level: Math.max(1, Math.floor(asFiniteNumber(playerRaw.level, 1))),
       xp: Math.max(0, Math.floor(asFiniteNumber(playerRaw.xp, 0))),
       coins: Math.max(0, Math.floor(asFiniteNumber(playerRaw.coins, 0))),
+      ...(isValidCharacterId(playerRaw.characterId)
+        ? { characterId: playerRaw.characterId }
+        : {}),
     },
     inventory: {
       capacity: Math.max(20, Math.floor(asFiniteNumber(invRaw.capacity, 32))),

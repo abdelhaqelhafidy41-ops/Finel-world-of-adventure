@@ -71,6 +71,39 @@ const TIME_PRESET_HOURS = {
 };
 const VALID_WEATHER_STATES = new Set(['clear', 'cloudy', 'overcast', 'rain', 'storm', 'fog']);
 const VALID_MOVEMENT_STATES = new Set(['idle', 'walking', 'running', 'jumping', 'falling']);
+const DEFAULT_CHARACTER_ID = 'male_adventurer_01';
+const ALLOWED_CHARACTER_IDS = new Set([
+  'male_adventurer_01',
+  'male_knight_02',
+  'male_nomad_03',
+  'male_blacksmith_04',
+  'male_scholar_05',
+  'male_seafarer_06',
+  'male_warden_07',
+  'male_alchemist_08',
+  'male_highlander_09',
+  'male_noble_10',
+  'male_shadow_11',
+  'female_ranger_01',
+  'female_valkyrie_02',
+  'female_mirage_03',
+  'female_mage_04',
+  'female_captain_05',
+  'female_herbalist_06',
+  'female_huntress_07',
+  'female_artisan_08',
+  'female_duchess_09',
+  'female_frost_10',
+  'female_nomad_11',
+]);
+
+function sanitizeCharacterId(raw, fallback = DEFAULT_CHARACTER_ID) {
+  if (typeof raw === 'string' && ALLOWED_CHARACTER_IDS.has(raw)) {
+    return raw;
+  }
+  return ALLOWED_CHARACTER_IDS.has(fallback) ? fallback : DEFAULT_CHARACTER_ID;
+}
+
 const TIME_SYNC_INTERVAL_MS = 5000;
 const MAX_PLAYER_COINS = 99999;
 const MAX_PLAYER_LEVEL = 50;
@@ -972,6 +1005,7 @@ class OfflineLanServer {
         isReady: p.isReady,
         joinedAt: p.joinedAt,
         avatarColor: p.avatarColor,
+        characterId: sanitizeCharacterId(p.characterId),
         pingMs: p.pingMs ?? 2,
         connectionQuality: 'excellent',
         level: p.level ?? 1,
@@ -1089,6 +1123,7 @@ class OfflineLanServer {
         : initCurrentWeather;
 
     const initialCoins = worldType === 'creative' ? 500 : 0;
+    const hostCharacterId = sanitizeCharacterId(options.characterId);
     const hostPlayer = {
       playerId: hostId,
       networkEntityId: `net_${hostId}`,
@@ -1097,6 +1132,7 @@ class OfflineLanServer {
       isReady: true,
       joinedAt: now,
       avatarColor: AVATAR_COLORS[0],
+      characterId: hostCharacterId,
       pingMs: 1,
       level: 1,
       xp: 0,
@@ -1128,6 +1164,7 @@ class OfflineLanServer {
         movementState: 'idle',
         crouching: false,
         grounded: true,
+        characterId: hostCharacterId,
         networkEntityId: `net_${hostId}`,
         health: 100,
         maxHealth: 100,
@@ -1345,6 +1382,7 @@ class OfflineLanServer {
     const spawnOffset = (this.room.players.size - 1) * 2.2;
 
     const initialCoins = this.room.worldType === 'creative' ? 500 : 0;
+    const playerCharacterId = sanitizeCharacterId(options.characterId);
     const player = {
       playerId,
       networkEntityId: `net_${playerId}`,
@@ -1353,6 +1391,7 @@ class OfflineLanServer {
       isReady: false,
       joinedAt: now,
       avatarColor: AVATAR_COLORS[colorIdx],
+      characterId: playerCharacterId,
       pingMs: 4,
       level: 1,
       xp: 0,
@@ -1384,6 +1423,7 @@ class OfflineLanServer {
         movementState: 'idle',
         crouching: false,
         grounded: true,
+        characterId: playerCharacterId,
         networkEntityId: `net_${playerId}`,
         health: 100,
         maxHealth: 100,
@@ -1935,6 +1975,12 @@ class OfflineLanServer {
         if (typeof payload.displayName === 'string' && payload.displayName.trim()) {
           player.displayName = sanitizeText(payload.displayName, 24, player.displayName);
         }
+        if (typeof payload.characterId === 'string' && ALLOWED_CHARACTER_IDS.has(payload.characterId)) {
+          player.characterId = payload.characterId;
+          if (player.state) {
+            player.state.characterId = payload.characterId;
+          }
+        }
         const now = Date.now();
         const snap = this.buildRoomSnapshot();
         this.sendTo(playerId, 'CONNECT', {
@@ -2104,6 +2150,10 @@ class OfflineLanServer {
         if (typeof payload.reloading === 'boolean') {
           flatState.reloading = payload.reloading;
         }
+        if (typeof payload.characterId === 'string' && ALLOWED_CHARACTER_IDS.has(payload.characterId)) {
+          player.characterId = payload.characterId;
+        }
+        flatState.characterId = sanitizeCharacterId(player.characterId);
         if (typeof payload.seq === 'number' && Number.isInteger(payload.seq) && payload.seq >= 0) {
           flatState.seq = payload.seq;
         }
@@ -2477,10 +2527,29 @@ class OfflineLanServer {
 
       case 'GAME_EVENT': {
         if (typeof payload.event !== 'string') return;
-        if (this.room.status !== 'in-game') return;
         const now = Date.now();
         const eventName = payload.event.slice(0, 64);
         const eventData = payload.data && typeof payload.data === 'object' ? payload.data : {};
+
+        if (eventName === 'player:character') {
+          if (typeof eventData.characterId !== 'string' || !ALLOWED_CHARACTER_IDS.has(eventData.characterId)) {
+            return;
+          }
+          player.characterId = eventData.characterId;
+          if (player.state) {
+            player.state.characterId = eventData.characterId;
+          }
+          this.broadcast('GAME_EVENT', playerId, {
+            event: 'player:character',
+            data: { characterId: eventData.characterId },
+            actorId: playerId,
+            serverTimestamp: now,
+          }, playerId);
+          this.broadcast('ROOM_STATE', 'server', this.buildRoomSnapshot());
+          break;
+        }
+
+        if (this.room.status !== 'in-game') return;
 
         if (eventName === 'player:damage-taken') {
           if (this.room.worldType === 'creative' || player.isDead) return;

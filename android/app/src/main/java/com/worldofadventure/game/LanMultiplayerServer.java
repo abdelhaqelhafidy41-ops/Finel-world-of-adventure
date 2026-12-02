@@ -58,6 +58,22 @@ public class LanMultiplayerServer {
     private static final String[] AVATAR_COLORS = {"#6ab06e", "#e5a93c", "#58b4d1", "#d96b6b"};
     private static final String[] PARTY_MARKER_COLORS = {"#3b82f6", "#10b981", "#f59e0b", "#ec4899"};
     private static final String CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    private static final String DEFAULT_CHARACTER_ID = "male_adventurer_01";
+    private static final Set<String> ALLOWED_CHARACTER_IDS = new HashSet<>(java.util.Arrays.asList(
+            "male_adventurer_01", "male_knight_02", "male_nomad_03", "male_blacksmith_04",
+            "male_scholar_05", "male_seafarer_06", "male_warden_07", "male_alchemist_08",
+            "male_highlander_09", "male_noble_10", "male_shadow_11",
+            "female_ranger_01", "female_valkyrie_02", "female_mirage_03", "female_mage_04",
+            "female_captain_05", "female_herbalist_06", "female_huntress_07", "female_artisan_08",
+            "female_duchess_09", "female_frost_10", "female_nomad_11"
+    ));
+
+    private static String sanitizeCharacterId(String raw, String fallback) {
+        if (raw != null && ALLOWED_CHARACTER_IDS.contains(raw)) {
+            return raw;
+        }
+        return (fallback != null && ALLOWED_CHARACTER_IDS.contains(fallback)) ? fallback : DEFAULT_CHARACTER_ID;
+    }
 
     private static final class WeaponSpec {
         final String id;
@@ -373,6 +389,7 @@ public class LanMultiplayerServer {
         boolean isReady;
         long joinedAt;
         String avatarColor;
+        String characterId = DEFAULT_CHARACTER_ID;
         String partyId = null;
         boolean partyReady = false;
         long partyJoinedAt = 0;
@@ -1672,12 +1689,14 @@ public class LanMultiplayerServer {
             host.joinedAt = r.createdAt;
             host.partyJoinedAt = r.createdAt;
             host.avatarColor = AVATAR_COLORS[0];
+            host.characterId = sanitizeCharacterId(options.optString("characterId", DEFAULT_CHARACTER_ID), DEFAULT_CHARACTER_ID);
             host.coins = "creative".equals(r.worldType) ? 500 : 0;
             host.posX = 0;
             host.posY = 0;
             host.posZ = 4;
             host.posYaw = 0;
             host.state = defaultPlayerState(0, host.networkEntityId, r.createdAt);
+            host.state.put("characterId", host.characterId);
             r.players.put(host.playerId, host);
 
             String token = randomId("tok", 16);
@@ -1731,6 +1750,7 @@ public class LanMultiplayerServer {
             p.joinedAt = System.currentTimeMillis();
             p.partyJoinedAt = p.joinedAt;
             p.avatarColor = AVATAR_COLORS[room.players.size() % AVATAR_COLORS.length];
+            p.characterId = sanitizeCharacterId(options.optString("characterId", DEFAULT_CHARACTER_ID), DEFAULT_CHARACTER_ID);
             p.coins = "creative".equals(room.worldType) ? 500 : 0;
             double xOff = (room.players.size() - 1) * 2.2;
             p.posX = xOff;
@@ -1738,6 +1758,7 @@ public class LanMultiplayerServer {
             p.posZ = 4;
             p.posYaw = 0;
             p.state = defaultPlayerState(xOff, p.networkEntityId, p.joinedAt);
+            p.state.put("characterId", p.characterId);
 
             String token = randomId("tok", 16);
             room.players.put(p.playerId, p);
@@ -2318,6 +2339,13 @@ public class LanMultiplayerServer {
                     case "CONNECT": {
                         String name = sanitizeText(payload.optString("displayName", ""), 24, "");
                         if (!name.isEmpty()) player.displayName = name;
+                        if (payload.has("characterId")) {
+                            String reqChar = payload.optString("characterId", "");
+                            if (ALLOWED_CHARACTER_IDS.contains(reqChar)) {
+                                player.characterId = reqChar;
+                                if (player.state != null) player.state.put("characterId", reqChar);
+                            }
+                        }
                         long now = System.currentTimeMillis();
                         JSONObject snap = buildRoomSnapshot();
                         JSONObject connectRes = new JSONObject();
@@ -2417,6 +2445,11 @@ public class LanMultiplayerServer {
                         if (payload.has("bowCharge")) flat.put("bowCharge", Math.max(0.0, Math.min(1.0, payload.optDouble("bowCharge", 0.0))));
                         if (payload.has("shooting")) flat.put("shooting", payload.optBoolean("shooting", false));
                         if (payload.has("reloading")) flat.put("reloading", payload.optBoolean("reloading", false));
+                        if (payload.has("characterId")) {
+                            String nextChar = sanitizeCharacterId(payload.optString("characterId", ""), player.characterId);
+                            player.characterId = nextChar;
+                        }
+                        flat.put("characterId", sanitizeCharacterId(player.characterId, DEFAULT_CHARACTER_ID));
                         if (payload.has("seq")) flat.put("seq", payload.optInt("seq", 0));
                         flat.put("networkEntityId", player.networkEntityId);
                         flat.put("health", player.health);
@@ -2776,11 +2809,34 @@ public class LanMultiplayerServer {
                     }
                     case "GAME_EVENT": {
                         String ev = payload.optString("event", "");
-                        if (ev.isEmpty() || !"in-game".equals(room.status)) return;
+                        if (ev.isEmpty()) return;
                         if (ev.length() > 64) ev = ev.substring(0, 64);
                         JSONObject eventData = payload.optJSONObject("data");
                         if (eventData == null) eventData = new JSONObject();
                         long now = System.currentTimeMillis();
+
+                        if ("player:character".equals(ev)) {
+                            String reqChar = eventData.optString("characterId", "");
+                            if (!ALLOWED_CHARACTER_IDS.contains(reqChar)) {
+                                break;
+                            }
+                            player.characterId = reqChar;
+                            if (player.state != null) {
+                                player.state.put("characterId", reqChar);
+                            }
+                            JSONObject charOut = new JSONObject();
+                            charOut.put("event", "player:character");
+                            JSONObject charData = new JSONObject();
+                            charData.put("characterId", reqChar);
+                            charOut.put("data", charData);
+                            charOut.put("actorId", playerId);
+                            charOut.put("serverTimestamp", now);
+                            broadcast("GAME_EVENT", playerId, charOut, playerId);
+                            broadcast("ROOM_STATE", "server", buildRoomSnapshot(), null);
+                            break;
+                        }
+
+                        if (!"in-game".equals(room.status)) return;
 
                         if ("player:damage-taken".equals(ev)) {
                             if ("creative".equals(room.worldType) || player.isDead) return;
@@ -3470,6 +3526,7 @@ public class LanMultiplayerServer {
             po.put("isReady", p.isReady);
             po.put("joinedAt", p.joinedAt);
             po.put("avatarColor", p.avatarColor);
+            po.put("characterId", sanitizeCharacterId(p.characterId, DEFAULT_CHARACTER_ID));
             po.put("pingMs", 3);
             po.put("connectionQuality", "excellent");
             po.put("level", p.level);

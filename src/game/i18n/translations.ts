@@ -864,7 +864,20 @@ export interface UiStrings {
   tabAudio: string;
   tabControls: string;
   tabGameplay: string;
+  tabCharacters: string;
   tabAccessibility: string;
+  charactersSectionTitle: string;
+  charactersSectionSubtitle: string;
+  charactersFilterAll: string;
+  charactersFilterMale: string;
+  charactersFilterFemale: string;
+  characterSelectedBadge: string;
+  characterSaveBtn: string;
+  characterSavedNotice: string;
+  characterDragHint: string;
+  characterCosmeticNote: string;
+  characterGenderMale: string;
+  characterGenderFemale: string;
   applyBtn: string;
   resetBtn: string;
   settingsAppliedNotice: string;
@@ -2058,7 +2071,20 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     tabAudio: 'AUDIO',
     tabControls: 'CONTROLS',
     tabGameplay: 'GAMEPLAY',
+    tabCharacters: 'CHARACTERS',
     tabAccessibility: 'ACCESSIBILITY',
+    charactersSectionTitle: 'Choose Your Adventurer',
+    charactersSectionSubtitle: 'Browse all 22 explorers and preview them live in 3D.',
+    charactersFilterAll: 'All',
+    charactersFilterMale: 'Male',
+    charactersFilterFemale: 'Female',
+    characterSelectedBadge: 'Selected',
+    characterSaveBtn: 'SAVE CHARACTER',
+    characterSavedNotice: 'Character selection saved.',
+    characterDragHint: 'Drag to rotate',
+    characterCosmeticNote: 'Cosmetic only — identical speed, health & combat stats',
+    characterGenderMale: 'Male',
+    characterGenderFemale: 'Female',
     applyBtn: 'APPLY',
     resetBtn: 'RESET',
     settingsAppliedNotice: 'Settings applied.',
@@ -3344,7 +3370,20 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     tabAudio: 'الصوت',
     tabControls: 'التحكم',
     tabGameplay: 'اللعب',
+    tabCharacters: 'الشخصيات',
     tabAccessibility: 'سهولة الوصول',
+    charactersSectionTitle: 'اختر شخصيتك',
+    charactersSectionSubtitle: 'تصفح جميع الشخصيات الاثنتين والعشرين وعاينها ثلاثية الأبعاد.',
+    charactersFilterAll: 'الكل',
+    charactersFilterMale: 'ذكور',
+    charactersFilterFemale: 'إناث',
+    characterSelectedBadge: 'مختارة',
+    characterSaveBtn: 'حفظ الشخصية',
+    characterSavedNotice: 'تم حفظ الشخصية المختارة.',
+    characterDragHint: 'اسحب للتدوير',
+    characterCosmeticNote: 'مظهر تجميلي فقط — نفس السرعة والصحة والقوة القتالية',
+    characterGenderMale: 'ذكر',
+    characterGenderFemale: 'أنثى',
     applyBtn: 'تطبيق',
     resetBtn: 'إعادة ضبط',
     settingsAppliedNotice: 'تم تطبيق الإعدادات.',

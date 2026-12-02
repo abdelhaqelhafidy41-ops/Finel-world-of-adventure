@@ -1,3 +1,7 @@
+import {
+  DEFAULT_CHARACTER_ID,
+  resolveSafeCharacterId,
+} from '../../../shared/characters';
 import type { DifficultyLevel } from '../save/saveTypes';
 import type { CameraPerspective } from '../types';
 import { syncExtendedSettingsToAndroid } from './AndroidSettingsSync';
@@ -20,6 +24,7 @@ export interface AudioSettings {
 
 export interface GameplaySettings {
   difficulty: DifficultyLevel;
+  characterId: string;
   fov: number; // 60..100
   weatherMaxDurationSeconds: number; // 120..900 (hard cap 15 min)
   showFps: boolean;
@@ -94,6 +99,7 @@ export function createDefaultExtendedSettings(): ExtendedGameSettings {
     },
     gameplay: {
       difficulty: 'normal',
+      characterId: DEFAULT_CHARACTER_ID,
       fov: 62,
       weatherMaxDurationSeconds: 900,
       showFps: false,
@@ -171,6 +177,10 @@ export function loadExtendedSettings(): ExtendedGameSettings {
       gameplay: {
         ...defaults.gameplay,
         ...rawGameplay,
+        characterId: resolveSafeCharacterId(
+          rawGameplay.characterId,
+          defaults.gameplay.characterId,
+        ),
         fov: clampNum(rawGameplay.fov, defaults.gameplay.fov, 60, 100),
         weatherMaxDurationSeconds: clampNum(
           rawGameplay.weatherMaxDurationSeconds,
@@ -255,16 +265,26 @@ export function loadExtendedSettings(): ExtendedGameSettings {
 }
 
 export function saveExtendedSettings(settings: ExtendedGameSettings): void {
+  const sanitized: ExtendedGameSettings = {
+    ...settings,
+    gameplay: {
+      ...settings.gameplay,
+      characterId: resolveSafeCharacterId(
+        settings.gameplay.characterId,
+        DEFAULT_CHARACTER_ID,
+      ),
+    },
+  };
   try {
     localStorage.setItem(
       EXTENDED_SETTINGS_STORAGE_KEY,
-      JSON.stringify(settings),
+      JSON.stringify(sanitized),
     );
   } catch {
     // Ignore storage quota errors
   }
-  syncExtendedSettingsToAndroid(settings);
-  syncExtendedSettingsToWindows(settings);
+  syncExtendedSettingsToAndroid(sanitized);
+  syncExtendedSettingsToWindows(sanitized);
 }
 
 export const GameSettingsStore = {
