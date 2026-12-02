@@ -46,27 +46,27 @@ export class LoadManager {
 
   public async loadSlotAsync(slotId: SaveSlotId): Promise<LoadResult> {
     const syncRes = this.loadSlot(slotId);
-    if (syncRes.ok) {
-      return syncRes;
-    }
     try {
       const recovered = await readPersistentWorldBundle(slotId);
-      if (!recovered) {
-        return syncRes;
+      if (
+        recovered &&
+        (!syncRes.ok || recovered.meta.savedAtMs >= syncRes.data.meta.savedAtMs)
+      ) {
+        try {
+          localStorage.setItem(getSaveStorageKey(slotId), JSON.stringify(recovered));
+        } catch {
+          // Ignore mirror quota failure
+        }
+        return {
+          ok: true,
+          data: recovered,
+          migratedFromVersion: recovered.version,
+        };
       }
-      try {
-        localStorage.setItem(getSaveStorageKey(slotId), JSON.stringify(recovered));
-      } catch {
-        // Ignore mirror quota failure
-      }
-      return {
-        ok: true,
-        data: recovered,
-        migratedFromVersion: recovered.version,
-      };
     } catch {
-      return syncRes;
+      // Fall back to sync cache result if persistent bundle read fails
     }
+    return syncRes;
   }
 
   public listSaveSlots(): SaveSlotSummary[] {

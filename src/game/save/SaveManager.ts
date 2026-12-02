@@ -90,6 +90,10 @@ export class SaveManager {
     SaveManager.cloudHooks = hooks;
   }
 
+  public static notifyCloudSave(slotId: SaveSlotId): void {
+    SaveManager.cloudHooks.onSave?.(slotId);
+  }
+
   public getRegisteredWorldIds(): string[] {
     const seen = new Set<string>();
     const ordered: string[] = [];

@@ -7,6 +7,11 @@ import type {
   SaveSlotId,
 } from '../game/save/saveTypes';
 import type {
+  LoadWorldSettingsResult,
+  PerWorldSettings,
+  SaveWorldSettingsResult,
+} from '../game/save/worldSettings';
+import type {
   GameSettings,
   MobileControlSettings,
 } from '../game/types';
@@ -67,6 +72,11 @@ interface TitleScreenProps {
   onPlayWorld: (slotId: SaveSlotId) => void;
   canHostLan?: boolean;
   onHostWorldLan?: (slotId: SaveSlotId) => void;
+  onLoadWorldSettings: (slotId: SaveSlotId) => Promise<LoadWorldSettingsResult>;
+  onSaveWorldSettings: (
+    slotId: SaveSlotId,
+    settings: PerWorldSettings,
+  ) => Promise<SaveWorldSettingsResult>;
   onDeleteWorld: (slotId: SaveSlotId) => void;
   onApplySettings: (payload: {
     lang: Language;
@@ -112,6 +122,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onPlayWorld,
   canHostLan = false,
   onHostWorldLan,
+  onLoadWorldSettings,
+  onSaveWorldSettings,
   onDeleteWorld,
   onApplySettings,
   onPreviewAudio,
@@ -212,6 +224,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           canHostLan={canHostLan}
           onPlayWorld={onPlayWorld}
           onHostWorldLan={onHostWorldLan}
+          onLoadWorldSettings={onLoadWorldSettings}
+          onSaveWorldSettings={onSaveWorldSettings}
           onDeleteWorld={onDeleteWorld}
           onCreateNewWorld={() => onChangeSubScreen('newWorld')}
           onBack={() => onChangeSubScreen('main')}

@@ -845,6 +845,18 @@ export interface UiStrings {
   deleteWorldConfirmDesc: string;
   deleteBtn: string;
   lastPlayedLabel: string;
+  worldSettingsBtn: string;
+  worldSettingsTitle: string;
+  worldSettingsSubtitle: string;
+  worldSettingsCycleSection: string;
+  worldSettingsFreezeTimeLabel: string;
+  worldSettingsWeatherSection: string;
+  worldSettingsWeatherConditionLabel: string;
+  worldSettingsLoadingLabel: string;
+  worldSettingsSavingLabel: string;
+  worldSettingsSaveBtn: string;
+  worldSettingsSaveError: string;
+  worldSettingsSavedNotice: (worldName: string) => string;
   // Settings Screen
   settingsTitle: string;
   settingsSubtitle: string;
@@ -2028,6 +2040,18 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     deleteWorldConfirmDesc: 'This action cannot be undone.',
     deleteBtn: 'DELETE',
     lastPlayedLabel: 'Last Played',
+    worldSettingsBtn: 'World Settings',
+    worldSettingsTitle: 'World Settings',
+    worldSettingsSubtitle: 'Changes affect only this saved world.',
+    worldSettingsCycleSection: 'Day & Night Cycle',
+    worldSettingsFreezeTimeLabel: 'Freeze Time Cycle',
+    worldSettingsWeatherSection: 'Weather Behavior',
+    worldSettingsWeatherConditionLabel: 'Starting / Current Weather',
+    worldSettingsLoadingLabel: 'Loading world settings...',
+    worldSettingsSavingLabel: 'Saving...',
+    worldSettingsSaveBtn: 'SAVE',
+    worldSettingsSaveError: 'Could not save settings to this world.',
+    worldSettingsSavedNotice: (worldName) => `Saved settings for ${worldName}.`,
     settingsTitle: 'Settings',
     settingsSubtitle: 'Tune graphics, audio, controls, gameplay, and accessibility.',
     tabGraphics: 'GRAPHICS',
@@ -3302,6 +3326,18 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     deleteWorldConfirmDesc: 'لا يمكن التراجع عن هذا الإجراء.',
     deleteBtn: 'حذف',
     lastPlayedLabel: 'آخر لعب',
+    worldSettingsBtn: 'إعدادات العالم',
+    worldSettingsTitle: 'إعدادات العالم',
+    worldSettingsSubtitle: 'تنطبق التغييرات على هذا العالم المحفوظ فقط.',
+    worldSettingsCycleSection: 'دورة الليل والنهار',
+    worldSettingsFreezeTimeLabel: 'تجميد دورة الوقت',
+    worldSettingsWeatherSection: 'نظام الطقس',
+    worldSettingsWeatherConditionLabel: 'حالة الطقس',
+    worldSettingsLoadingLabel: 'جارٍ تحميل إعدادات العالم...',
+    worldSettingsSavingLabel: 'جارٍ الحفظ...',
+    worldSettingsSaveBtn: 'حفظ',
+    worldSettingsSaveError: 'تعذر حفظ إعدادات هذا العالم.',
+    worldSettingsSavedNotice: (worldName) => `تم حفظ إعدادات ${worldName}.`,
     settingsTitle: 'الإعدادات',
     settingsSubtitle: 'تخصيص الرسوميات والصوت والتحكم واللعب وسهولة الوصول.',
     tabGraphics: 'الرسوميات',

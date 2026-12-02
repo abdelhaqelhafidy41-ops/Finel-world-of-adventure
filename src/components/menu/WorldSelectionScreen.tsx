@@ -10,7 +10,13 @@ import {
 } from 'lucide-react';
 import { UI_TEXT, type Language } from '../../game/i18n/translations';
 import type { SaveGameMeta, SaveSlotId } from '../../game/save/saveTypes';
+import type {
+  LoadWorldSettingsResult,
+  PerWorldSettings,
+  SaveWorldSettingsResult,
+} from '../../game/save/worldSettings';
 import { WorldCard } from './WorldCard';
+import { WorldSettingsModal } from './WorldSettingsModal';
 
 interface WorldSelectionScreenProps {
   lang: Language;
@@ -18,6 +24,11 @@ interface WorldSelectionScreenProps {
   canHostLan?: boolean;
   onPlayWorld: (slotId: SaveSlotId) => void;
   onHostWorldLan?: (slotId: SaveSlotId) => void;
+  onLoadWorldSettings: (slotId: SaveSlotId) => Promise<LoadWorldSettingsResult>;
+  onSaveWorldSettings: (
+    slotId: SaveSlotId,
+    settings: PerWorldSettings,
+  ) => Promise<SaveWorldSettingsResult>;
   onDeleteWorld: (slotId: SaveSlotId) => void;
   onCreateNewWorld: () => void;
   onBack: () => void;
@@ -29,6 +40,8 @@ export const WorldSelectionScreen: React.FC<WorldSelectionScreenProps> = ({
   canHostLan = false,
   onPlayWorld,
   onHostWorldLan,
+  onLoadWorldSettings,
+  onSaveWorldSettings,
   onDeleteWorld,
   onCreateNewWorld,
   onBack,
@@ -40,16 +53,21 @@ export const WorldSelectionScreen: React.FC<WorldSelectionScreenProps> = ({
     () => worlds[0]?.slotId ?? null,
   );
   const [confirmDeleteId, setConfirmDeleteId] = useState<SaveSlotId | null>(null);
+  const [settingsWorldId, setSettingsWorldId] = useState<SaveSlotId | null>(null);
 
   useEffect(() => {
     if (worlds.length === 0) {
       setSelectedId(null);
+      setSettingsWorldId(null);
       return;
     }
     if (!selectedId || !worlds.some((w) => w.slotId === selectedId)) {
       setSelectedId(worlds[0].slotId);
     }
-  }, [worlds, selectedId]);
+    if (settingsWorldId && !worlds.some((w) => w.slotId === settingsWorldId)) {
+      setSettingsWorldId(null);
+    }
+  }, [worlds, selectedId, settingsWorldId]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -57,17 +75,18 @@ export const WorldSelectionScreen: React.FC<WorldSelectionScreenProps> = ({
         e.preventDefault();
         if (confirmDeleteId) {
           setConfirmDeleteId(null);
-        } else {
+        } else if (!settingsWorldId) {
           onBack();
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [confirmDeleteId, onBack]);
+  }, [confirmDeleteId, onBack, settingsWorldId]);
 
   const selectedWorld = worlds.find((w) => w.slotId === selectedId) ?? null;
   const deletingWorld = worlds.find((w) => w.slotId === confirmDeleteId) ?? null;
+  const settingsWorld = worlds.find((w) => w.slotId === settingsWorldId) ?? null;
 
   return (
     <div
@@ -137,6 +156,7 @@ export const WorldSelectionScreen: React.FC<WorldSelectionScreenProps> = ({
                 selected={selectedId === world.slotId}
                 lang={lang}
                 onSelect={() => setSelectedId(world.slotId)}
+                onOpenSettings={() => setSettingsWorldId(world.slotId)}
                 onDeleteRequest={() => setConfirmDeleteId(world.slotId)}
               />
             ))
@@ -246,6 +266,16 @@ export const WorldSelectionScreen: React.FC<WorldSelectionScreenProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {/* Per-World Settings Modal */}
+      {settingsWorld && (
+        <WorldSettingsModal
+          world={settingsWorld}
+          lang={lang}
+          onLoadSettings={onLoadWorldSettings}
+          onSaveSettings={onSaveWorldSettings}
+          onClose={() => setSettingsWorldId(null)}
+        />
       )}
     </div>
   );

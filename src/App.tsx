@@ -41,6 +41,12 @@ import {
   hydratePersistentWorldStorage,
 } from './game/save/LocalWorldStorage';
 import {
+  loadPerWorldSettings,
+  savePerWorldSettings,
+  type PerWorldSettings,
+  type SaveWorldSettingsResult,
+} from './game/save/worldSettings';
+import {
   UI_TEXT,
   loadSavedLanguage,
   saveLanguage,
@@ -1470,6 +1476,22 @@ export default function App() {
     [playUiClick, refreshSaveSlots, showNotice],
   );
 
+  const handleSaveWorldSettings = useCallback(
+    async (
+      slotId: SaveSlotId,
+      nextSettings: PerWorldSettings,
+    ): Promise<SaveWorldSettingsResult> => {
+      const res = await savePerWorldSettings(slotId, nextSettings);
+      if (res.ok) {
+        playUiClick();
+        refreshSaveSlots();
+        showNotice(UI_TEXT[languageRef.current].worldSettingsSavedNotice(res.meta.worldName));
+      }
+      return res;
+    },
+    [playUiClick, refreshSaveSlots, showNotice],
+  );
+
   const handleResume = useCallback(() => {
     setActiveModal('none');
     engineRef.current?.resumeGame();
@@ -1938,26 +1960,6 @@ export default function App() {
   const worldLoadFailed = startupDiagnostics.worldLoadFailed?.failed
     ? startupDiagnostics.worldLoadFailed
     : null;
-  const isHealthyPlaying =
-    (phase === 'playing' || phase === 'paused') &&
-    startupDiagnostics.coreWorldReady &&
-    startupDiagnostics.gameLoop === 'RUNNING' &&
-    startupDiagnostics.rafRunning &&
-    startupDiagnostics.frameCount >= 1 &&
-    startupDiagnostics.actualRenderCalls >= 1 &&
-    startupDiagnostics.webglContextValid &&
-    startupDiagnostics.canvasWidth > 0 &&
-    startupDiagnostics.canvasHeight > 0 &&
-    startupDiagnostics.worldRootAttached &&
-    startupDiagnostics.visibleTerrainCount >= 1 &&
-    startupDiagnostics.renderer === 'READY' &&
-    startupDiagnostics.scene === 'READY' &&
-    startupDiagnostics.camera === 'READY' &&
-    startupDiagnostics.world === 'READY' &&
-    startupDiagnostics.player === 'READY' &&
-    startupDiagnostics.chunks === 'READY' &&
-    !startupDiagnostics.worldLoadFailed?.failed &&
-    !startupDiagnostics.webglContextLost;
 
   return (
     <main className="relative w-full h-full overflow-hidden bg-[#0d1712]">
@@ -2014,6 +2016,8 @@ export default function App() {
             setInitialLanHostSlotId(slotId);
             setTitleSubScreen('multiplayer');
           }}
+          onLoadWorldSettings={loadPerWorldSettings}
+          onSaveWorldSettings={handleSaveWorldSettings}
           onDeleteWorld={handleDeleteSlot}
           onApplySettings={handleApplyExtendedSettings}
           onPreviewAudio={handlePreviewAudio}
@@ -2685,10 +2689,11 @@ export default function App() {
           </div>
         )}
 
-      {startupDiagnostics.active &&
+      {isDeveloperToolsEnabled() &&
+        debugOverlayOpen &&
+        startupDiagnostics.active &&
         !worldLoadFailed &&
-        !diagDismissedByUser &&
-        (!isHealthyPlaying || debugOverlayOpen) && (
+        !diagDismissedByUser && (
           <StartupDiagnosticsOverlay
             diagnostics={startupDiagnostics}
             lang={language}

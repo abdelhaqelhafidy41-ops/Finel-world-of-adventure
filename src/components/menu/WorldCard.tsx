@@ -1,5 +1,5 @@
 import React from 'react';
-import { Trash2 } from 'lucide-react';
+import { Settings, Trash2 } from 'lucide-react';
 import {
   BIOME_LABELS,
   UI_TEXT,
@@ -13,6 +13,7 @@ interface WorldCardProps {
   selected: boolean;
   lang: Language;
   onSelect: () => void;
+  onOpenSettings: () => void;
   onDeleteRequest: () => void;
 }
 
@@ -136,6 +137,7 @@ export const WorldCard: React.FC<WorldCardProps> = ({
   selected,
   lang,
   onSelect,
+  onOpenSettings,
   onDeleteRequest,
 }) => {
   const t = UI_TEXT[lang];
@@ -206,20 +208,37 @@ export const WorldCard: React.FC<WorldCardProps> = ({
           </div>
         </button>
 
-        {/* Delete Trigger */}
-        <button
-          type="button"
-          data-testid={`world-delete-icon-${world.slotId}`}
-          aria-label={`${t.deleteWorldBtn}: ${world.worldName}`}
-          title={t.deleteWorldBtn}
-          onClick={(e) => {
-            e.stopPropagation();
-            onDeleteRequest();
-          }}
-          className="min-w-[44px] min-h-[44px] self-center rounded-xl bg-[#18241e] hover:bg-[#3a1a1c] border border-white/10 hover:border-[#e05a47]/60 text-[#9db1a1] hover:text-[#f28b7d] inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
-        >
-          <Trash2 className="w-4 h-4" />
-        </button>
+        {/* Per-World Actions */}
+        <div className="flex items-center gap-1.5 self-center shrink-0">
+          <button
+            type="button"
+            data-testid={`world-settings-icon-${world.slotId}`}
+            aria-label={`${t.worldSettingsBtn}: ${world.worldName}`}
+            title={t.worldSettingsBtn}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenSettings();
+            }}
+            className="min-w-[44px] min-h-[44px] rounded-xl bg-[#18241e] hover:bg-[#213429] border border-white/10 hover:border-[#e5a93c]/60 text-[#9db1a1] hover:text-[#e5a93c] inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+
+          {/* Delete Trigger */}
+          <button
+            type="button"
+            data-testid={`world-delete-icon-${world.slotId}`}
+            aria-label={`${t.deleteWorldBtn}: ${world.worldName}`}
+            title={t.deleteWorldBtn}
+            onClick={(e) => {
+              e.stopPropagation();
+              onDeleteRequest();
+            }}
+            className="min-w-[44px] min-h-[44px] rounded-xl bg-[#18241e] hover:bg-[#3a1a1c] border border-white/10 hover:border-[#e05a47]/60 text-[#9db1a1] hover:text-[#f28b7d] inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </div>
       </div>
     </div>
   );

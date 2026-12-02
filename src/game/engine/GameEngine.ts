@@ -9533,7 +9533,9 @@ export class GameEngine {
       this.updateInteractionIndicatorScreenPos();
     }
 
-    this.activeDifficulty = ext.gameplay.difficulty;
+    if (this.phase === 'title') {
+      this.activeDifficulty = ext.gameplay.difficulty;
+    }
     this.showBowTrajectory = ext.gameplay.showBowTrajectory;
     if (!this.showBowTrajectory) {
       this.combat?.hideBowTrajectoryPreview();
