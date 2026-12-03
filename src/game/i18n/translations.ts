@@ -723,7 +723,7 @@ export interface UiStrings {
   seedLabel: string;
   playTimeLabel: string;
   saveSlotsFooterHint: string;
-  // Optional AI NPC Dialogue
+  // Optional AI NPC Dialogue & BYOK Settings
   aiTabStory: string;
   aiTabChat: string;
   aiToggleOn: string;
@@ -731,8 +731,10 @@ export interface UiStrings {
   aiStatusAvailable: string;
   aiStatusOffline: string;
   aiStatusDisabled: string;
+  aiStatusConnectedProvider: (providerName: string) => string;
   aiInputPlaceholder: (npcName: string) => string;
   aiSendBtn: string;
+  aiCancelBtn: string;
   aiThinking: (npcName: string) => string;
   aiClearHistoryBtn: string;
   aiEmptyGreeting: (npcName: string, location: string) => string;
@@ -740,6 +742,83 @@ export interface UiStrings {
   aiDisabledNote: string;
   aiLocationLabel: string;
   aiFallbackTag: string;
+  aiFallbackErrorNote: (reasonLabel: string) => string;
+  aiSettingsTitle: string;
+  aiSettingsSubtitle: string;
+  aiEnableSectionLabel: string;
+  aiEnableSectionDesc: string;
+  aiByokDisclaimer: string;
+  aiOfflineFallbackBadge: string;
+  aiProviderLabel: string;
+  aiProviderCustomEndpointLabel: string;
+  aiProviderCustomEndpointPlaceholder: string;
+  aiProviderCustomEndpointHint: string;
+  aiProviderCustomKeyUrlLabel: string;
+  aiProviderCustomKeyUrlPlaceholder: string;
+  aiOpenKeyUrlBtn: string;
+  aiGeminiServerBadge: string;
+  aiGeminiServerSectionTitle: string;
+  aiGeminiServerReadyDesc: string;
+  aiGeminiServerUnavailableDesc: string;
+  aiGeminiServerHint: string;
+  aiKeySectionTitle: string;
+  aiKeyStorageAndroid: string;
+  aiKeyStorageWindows: string;
+  aiKeyStorageWeb: string;
+  aiWebKeyCaveat: string;
+  aiKeyConfiguredLabel: (maskedHint: string) => string;
+  aiKeyNotConfiguredLabel: string;
+  aiKeyInputPlaceholder: string;
+  aiKeyReplacePlaceholder: string;
+  aiKeySaveBtn: string;
+  aiKeyReplaceBtn: string;
+  aiKeyDeleteBtn: string;
+  aiKeyShowLabel: string;
+  aiKeyHideLabel: string;
+  aiKeyEmptyError: string;
+  aiKeySavedNotice: string;
+  aiKeyDeletedNotice: string;
+  aiKeyNeverShownHint: string;
+  aiModelLabel: string;
+  aiFetchModelsBtn: string;
+  aiFetchingModelsLabel: string;
+  aiManualModelLabel: string;
+  aiManualModelPlaceholder: string;
+  aiModelsLoadedNotice: (count: number) => string;
+  aiTestConnectionBtn: string;
+  aiTestingConnectionLabel: string;
+  aiTestSuccessNotice: (model: string, ms: number) => string;
+  aiPreferencesTitle: string;
+  aiResponseLanguageLabel: string;
+  aiLangAuto: string;
+  aiLangEnglish: string;
+  aiLangArabic: string;
+  aiTemperatureLabel: string;
+  aiTemperatureUnsupportedNote: string;
+  aiMaxLengthLabel: string;
+  aiLengthShort: string;
+  aiLengthMedium: string;
+  aiLengthDetailed: string;
+  aiTimeoutLabel: string;
+  aiHistoryEnabledLabel: string;
+  aiMaxHistoryTurnsLabel: string;
+  aiClearAllHistoriesBtn: string;
+  aiAllHistoriesClearedNotice: string;
+  aiResetPrefsBtn: string;
+  aiPrefsResetNotice: string;
+  aiServerProxyLabel: string;
+  aiServerProxyHint: string;
+  aiErrorMissingKey: string;
+  aiErrorInvalidKey: string;
+  aiErrorQuotaExceeded: string;
+  aiErrorRateLimited: string;
+  aiErrorModelNotFound: string;
+  aiErrorInvalidEndpoint: string;
+  aiErrorCorsBlocked: string;
+  aiErrorNetworkOffline: string;
+  aiErrorTimeout: string;
+  aiErrorMalformedResponse: string;
+  aiErrorProviderGeneric: string;
   // Load stages
   loadInitWebgl: string;
   loadTextures: string;
@@ -865,6 +944,7 @@ export interface UiStrings {
   tabControls: string;
   tabGameplay: string;
   tabCharacters: string;
+  tabAi: string;
   tabAccessibility: string;
   charactersSectionTitle: string;
   charactersSectionSubtitle: string;
@@ -1937,21 +2017,107 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     aiTabChat: 'Ask Freely',
     aiToggleOn: 'AI Chat: On',
     aiToggleOff: 'AI Chat: Off',
-    aiStatusAvailable: 'Gemini Live',
+    aiStatusAvailable: 'AI Connected',
     aiStatusOffline: 'Offline Character Mode',
     aiStatusDisabled: 'AI Off',
+    aiStatusConnectedProvider: (providerName) => `AI Live · ${providerName}`,
     aiInputPlaceholder: (npcName) => `Ask ${npcName} anything...`,
     aiSendBtn: 'Send',
+    aiCancelBtn: 'Cancel',
     aiThinking: (npcName) => `${npcName} is thinking...`,
     aiClearHistoryBtn: 'Clear Chat',
     aiEmptyGreeting: (npcName, location) =>
-      `Start a dynamic conversation with ${npcName} here at ${location}. They'll remember what you talk about this session.`,
+      `Start a dynamic conversation with ${npcName} here at ${location}. Conversation memory is kept privately on this device.`,
     aiOfflineNote:
-      'Gemini AI is currently unavailable — in-character local responses are active, and all Story & Quest dialogues work normally.',
+      'Online AI is unavailable — in-character local responses are active, and all Story & Quest dialogues work normally.',
     aiDisabledNote:
-      'Optional AI dialogue is turned off. Enable it above for Gemini-powered conversations or keep using Story & Quests.',
+      'Optional AI dialogue is turned off. Enable it above or configure a provider in Settings → Artificial Intelligence.',
     aiLocationLabel: 'Location',
     aiFallbackTag: 'Local',
+    aiFallbackErrorNote: (reasonLabel) =>
+      `Using local character dialogue (${reasonLabel}). Story & Quests continue normally.`,
+    aiSettingsTitle: 'Artificial Intelligence (Optional)',
+    aiSettingsSubtitle:
+      'Enjoy dynamic online NPC dialogue powered automatically by server-side Gemini, or connect your own AI provider, with automatic offline fallback.',
+    aiEnableSectionLabel: 'Enable AI NPC Conversations',
+    aiEnableSectionDesc:
+      'Optional feature. Uses server-side Gemini automatically when online (or your selected provider); the game works fully offline without AI.',
+    aiByokDisclaimer:
+      'Server-side Gemini works automatically without entering a key. If you connect OpenAI, Anthropic, or a Custom provider, those keys stay encrypted only on this device (never synced to worlds, backups, or multiplayer).',
+    aiOfflineFallbackBadge: 'Offline fallback active whenever disconnected',
+    aiProviderLabel: 'AI Provider',
+    aiProviderCustomEndpointLabel: 'Custom OpenAI-Compatible Endpoint URL',
+    aiProviderCustomEndpointPlaceholder: 'https://api.example.com/v1',
+    aiProviderCustomEndpointHint:
+      'Must use HTTPS (local http://localhost or LAN server allowed for local models). Never put API keys in URLs.',
+    aiProviderCustomKeyUrlLabel: 'Optional Key Management URL (HTTPS)',
+    aiProviderCustomKeyUrlPlaceholder: 'https://provider.example.com/api-keys',
+    aiOpenKeyUrlBtn: 'Get API Key',
+    aiGeminiServerBadge: 'Server',
+    aiGeminiServerSectionTitle: 'Server-Side Gemini Connection',
+    aiGeminiServerReadyDesc: 'Google Gemini is active on the server and ready for all players automatically.',
+    aiGeminiServerUnavailableDesc: 'Server Gemini service is currently unconfigured or offline; local dialogue fallback remains active.',
+    aiGeminiServerHint: 'Gemini requests run through the application server using its configured secret — no personal key is needed here.',
+    aiKeySectionTitle: 'API Key Security & Storage',
+    aiKeyStorageAndroid: 'Android Keystore (AES-256-GCM App-Private)',
+    aiKeyStorageWindows: 'Windows DPAPI (OS-Encrypted App Storage)',
+    aiKeyStorageWeb: 'Browser Web Crypto Local Store',
+    aiWebKeyCaveat:
+      'Web browser note: while stored encrypted in local storage, pure client-side web apps accessing third-party AI APIs directly can read the key at runtime. Never share device access.',
+    aiKeyConfiguredLabel: (maskedHint) => `Key configured (${maskedHint})`,
+    aiKeyNotConfiguredLabel: 'No personal API key configured for this provider',
+    aiKeyInputPlaceholder: 'Paste your API key...',
+    aiKeyReplacePlaceholder: 'Enter a new API key to replace the saved key...',
+    aiKeySaveBtn: 'Save Key',
+    aiKeyReplaceBtn: 'Replace Key',
+    aiKeyDeleteBtn: 'Delete Key',
+    aiKeyShowLabel: 'Show',
+    aiKeyHideLabel: 'Hide',
+    aiKeyEmptyError: 'Please enter a valid non-empty API key.',
+    aiKeySavedNotice: 'API key encrypted and stored locally.',
+    aiKeyDeletedNotice: 'Saved API key deleted.',
+    aiKeyNeverShownHint:
+      'For security, saved keys cannot be viewed again after saving — only replaced or deleted.',
+    aiModelLabel: 'Model Selection',
+    aiFetchModelsBtn: 'Fetch Models',
+    aiFetchingModelsLabel: 'Fetching...',
+    aiManualModelLabel: 'Model ID (or manual override)',
+    aiManualModelPlaceholder: 'Enter exact model ID (e.g. gpt-4o-mini)',
+    aiModelsLoadedNotice: (count) => `Loaded ${count} models from provider.`,
+    aiTestConnectionBtn: 'Test Connection',
+    aiTestingConnectionLabel: 'Testing...',
+    aiTestSuccessNotice: (model, ms) => `Connection succeeded (${model} · ${ms}ms).`,
+    aiPreferencesTitle: 'Conversation & Safety Preferences',
+    aiResponseLanguageLabel: 'AI Reply Language',
+    aiLangAuto: 'Auto (Game Language)',
+    aiLangEnglish: 'English',
+    aiLangArabic: 'Arabic',
+    aiTemperatureLabel: 'Creativity (Temperature)',
+    aiTemperatureUnsupportedNote: 'This selected model manages temperature automatically.',
+    aiMaxLengthLabel: 'Maximum Reply Length',
+    aiLengthShort: 'Short',
+    aiLengthMedium: 'Medium',
+    aiLengthDetailed: 'Detailed',
+    aiTimeoutLabel: 'Request Timeout',
+    aiHistoryEnabledLabel: 'Keep Per-NPC Conversation Memory',
+    aiMaxHistoryTurnsLabel: 'Max Saved Turns per NPC',
+    aiClearAllHistoriesBtn: 'Clear All NPC Chat Histories',
+    aiAllHistoriesClearedNotice: 'Cleared all saved NPC conversation histories.',
+    aiResetPrefsBtn: 'Reset AI Preferences',
+    aiPrefsResetNotice: 'AI preferences reset to defaults (saved keys kept intact).',
+    aiServerProxyLabel: 'Use Host Server AI Proxy When Key Unset (Web)',
+    aiServerProxyHint: 'Uses the web host server AI configuration if you have not saved your own key.',
+    aiErrorMissingKey: 'No API key configured for this provider.',
+    aiErrorInvalidKey: 'Invalid API key or unauthorized credentials.',
+    aiErrorQuotaExceeded: 'Provider quota or billing limit reached.',
+    aiErrorRateLimited: 'Too many requests (rate limited). Please wait briefly.',
+    aiErrorModelNotFound: 'Selected model ID was not found by this provider.',
+    aiErrorInvalidEndpoint: 'Invalid or insecure custom endpoint URL.',
+    aiErrorCorsBlocked: 'Browser blocked direct request (CORS). Try Gemini, Desktop/Android, or a CORS-enabled proxy.',
+    aiErrorNetworkOffline: 'Internet connection unavailable.',
+    aiErrorTimeout: 'Request timed out before the provider replied.',
+    aiErrorMalformedResponse: 'Received an unexpected or empty response from the provider.',
+    aiErrorProviderGeneric: 'AI provider request failed.',
     loadInitWebgl: 'Initializing WebGL renderer...',
     loadTextures: 'Synthesizing terrain textures & sky...',
     loadBiomes: 'Generating seeded open-world biomes...',
@@ -2072,6 +2238,7 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     tabControls: 'CONTROLS',
     tabGameplay: 'GAMEPLAY',
     tabCharacters: 'CHARACTERS',
+    tabAi: 'ARTIFICIAL INTELLIGENCE',
     tabAccessibility: 'ACCESSIBILITY',
     charactersSectionTitle: 'Choose Your Adventurer',
     charactersSectionSubtitle: 'Browse all 22 explorers and preview them live in 3D.',
@@ -3236,21 +3403,107 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     aiTabChat: 'محادثة حرة',
     aiToggleOn: 'الذكاء الاصطناعي: مفعل',
     aiToggleOff: 'الذكاء الاصطناعي: معطل',
-    aiStatusAvailable: 'Gemini متصل',
+    aiStatusAvailable: 'الذكاء متصل',
     aiStatusOffline: 'وضع الشخصية المحلي',
     aiStatusDisabled: 'الذكاء معطل',
+    aiStatusConnectedProvider: (providerName) => `متصل · ${providerName}`,
     aiInputPlaceholder: (npcName) => `اسأل ${npcName} عن أي شيء...`,
     aiSendBtn: 'إرسال',
+    aiCancelBtn: 'إلغاء',
     aiThinking: (npcName) => `${npcName} يفكر...`,
     aiClearHistoryBtn: 'مسح المحادثة',
     aiEmptyGreeting: (npcName, location) =>
-      `ابدأ محادثة حرة مع ${npcName} هنا في ${location}. سيتذكر تفاصيل حديثكما خلال هذه الجلسة.`,
+      `ابدأ محادثة حرة مع ${npcName} هنا في ${location}. يُحفظ سجل كل شخصية محليًا وبشكل مستقل على جهازك.`,
     aiOfflineNote:
-      'خدمة Gemini غير متاحة حاليًا — الردود المحلية المتوافقة مع الشخصية نشطة، وجميع مهام القصة تعمل كالمعتاد.',
+      'الذكاء الاصطناعي عبر الإنترنت غير متاح حاليًا — الردود المحلية المتوافقة مع الشخصية نشطة، وجميع مهام القصة تعمل كالمعتاد.',
     aiDisabledNote:
-      'المحادثة بالذكاء الاصطناعي متوقفة اختياريًا. يمكنك تفعيلها من الأعلى أو متابعة القصة والمهام.',
+      'المحادثة بالذكاء الاصطناعي متوقفة اختياريًا. يمكنك تفعيلها من الأعلى أو ضبط مزود الخدمة في الإعدادات ← الذكاء الاصطناعي.',
     aiLocationLabel: 'الموقع',
     aiFallbackTag: 'محلي',
+    aiFallbackErrorNote: (reasonLabel) =>
+      `تم التحويل إلى الحوار المحلي للشخصية (${reasonLabel}). القصة والمهام تعمل بشكل طبيعي.`,
+    aiSettingsTitle: 'الذكاء الاصطناعي (اختياري)',
+    aiSettingsSubtitle:
+      'استمتع بحوارات ذكاء اصطناعي ديناميكية للشخصيات عبر خادم Gemini تلقائيًا، أو اربط مزودك الخاص، مع رجوع تلقائي للحوار المحلي عند عدم الاتصال.',
+    aiEnableSectionLabel: 'تفعيل محادثات الشخصيات بالذكاء الاصطناعي',
+    aiEnableSectionDesc:
+      'ميزة اختيارية تستخدم Gemini عبر الخادم تلقائيًا عند توفر الإنترنت (أو مزودك المختار)؛ وتعمل اللعبة بالكامل دون إنترنت ودون ذكاء اصطناعي.',
+    aiByokDisclaimer:
+      'يعمل Gemini عبر الخادم تلقائيًا دون إدخال مفتاح. وفي حال اختيار OpenAI أو Anthropic أو مزود مخصص، تبقى مفاتيحك مشفرة محليًا على جهازك فقط (ولا تُرسل في العوالم أو النسخ الاحتياطية أو اللعب الجماعي).',
+    aiOfflineFallbackBadge: 'يعود تلقائيًا للحوار المحلي عند انقطاع الشبكة',
+    aiProviderLabel: 'مزود الذكاء الاصطناعي',
+    aiProviderCustomEndpointLabel: 'رابط نقطة النهاية المخصصة (متوافق مع OpenAI)',
+    aiProviderCustomEndpointPlaceholder: 'https://api.example.com/v1',
+    aiProviderCustomEndpointHint:
+      'يجب استخدام HTTPS (يُسمح بـ http://localhost أو الشبكة المحلية فقط للخوادم المحلية). لا تضع مفاتيح داخل الرابط.',
+    aiProviderCustomKeyUrlLabel: 'رابط صفحة إدارة المفاتيح (HTTPS اختياري)',
+    aiProviderCustomKeyUrlPlaceholder: 'https://provider.example.com/api-keys',
+    aiOpenKeyUrlBtn: 'فتح صفحة مفتاح API',
+    aiGeminiServerBadge: 'خادم',
+    aiGeminiServerSectionTitle: 'اتصال Gemini عبر الخادم',
+    aiGeminiServerReadyDesc: 'خدمة Google Gemini مفعّلة على الخادم وجاهزة تلقائيًا لجميع اللاعبين.',
+    aiGeminiServerUnavailableDesc: 'خدمة Gemini على الخادم غير مفعّلة حاليًا أو غير متصلة؛ يستمر الحوار المحلي تلقائيًا.',
+    aiGeminiServerHint: 'تتم معالجة طلبات Gemini عبر خادم اللعبة تلقائيًا — لا تحتاج لإدخال مفتاح شخصي هنا.',
+    aiKeySectionTitle: 'أمان وتخزين مفتاح API',
+    aiKeyStorageAndroid: 'Android Keystore (تشفير AES-256-GCM خاص بالتطبيق)',
+    aiKeyStorageWindows: 'Windows DPAPI (تخزين مشفر خاص بنظام التشغيل)',
+    aiKeyStorageWeb: 'تخزين المتصفح المشفر محليًا (Web Crypto)',
+    aiWebKeyCaveat:
+      'تنبيه لنسخة الويب: يتم تشفير المفتاح محليًا، لكن تطبيقات المتصفح التي تتصل مباشرة بالخوادم الخارجية تتيح للجلسة قراءة المفتاح أثناء التشغيل. لا تشارك جهازك مع غيرك.',
+    aiKeyConfiguredLabel: (maskedHint) => `تم إعداد المفتاح (${maskedHint})`,
+    aiKeyNotConfiguredLabel: 'لا يوجد مفتاح API محفوظ لهذا المزود بعد',
+    aiKeyInputPlaceholder: 'ألصق مفتاح API هنا...',
+    aiKeyReplacePlaceholder: 'أدخل مفتاحًا جديدًا لاستبدال المفتاح المحفوظ...',
+    aiKeySaveBtn: 'حفظ المفتاح',
+    aiKeyReplaceBtn: 'تغيير المفتاح',
+    aiKeyDeleteBtn: 'حذف المفتاح',
+    aiKeyShowLabel: 'إظهار',
+    aiKeyHideLabel: 'إخفاء',
+    aiKeyEmptyError: 'يرجى إدخال مفتاح API صالح وغير فارغ.',
+    aiKeySavedNotice: 'تم تشفير مفتاح API وحفظه محليًا.',
+    aiKeyDeletedNotice: 'تم حذف مفتاح API المحفوظ.',
+    aiKeyNeverShownHint:
+      'لأمانك، لا يمكن عرض المفتاح الكامل مرة أخرى بعد حفظه — يمكنك فقط استبداله أو حذفه.',
+    aiModelLabel: 'اختيار النموذج (Model)',
+    aiFetchModelsBtn: 'جلب النماذج',
+    aiFetchingModelsLabel: 'جارٍ الجلب...',
+    aiManualModelLabel: 'معرّف النموذج (أو إدخال يدوي)',
+    aiManualModelPlaceholder: 'أدخل اسم النموذج بدقة (مثال: gpt-4o-mini)',
+    aiModelsLoadedNotice: (count) => `تم تحميل ${count} نموذج من المزود.`,
+    aiTestConnectionBtn: 'اختبار الاتصال',
+    aiTestingConnectionLabel: 'جارٍ الاختبار...',
+    aiTestSuccessNotice: (model, ms) => `نجح الاتصال (${model} · ${ms} مللي ثانية).`,
+    aiPreferencesTitle: 'إعدادات المحادثة والأمان',
+    aiResponseLanguageLabel: 'لغة ردود الذكاء الاصطناعي',
+    aiLangAuto: 'تلقائي (لغة اللعبة)',
+    aiLangEnglish: 'الإنجليزية',
+    aiLangArabic: 'العربية',
+    aiTemperatureLabel: 'مستوى الإبداع (Temperature)',
+    aiTemperatureUnsupportedNote: 'النموذج المحدد يضبط هذا الخيار تلقائيًا.',
+    aiMaxLengthLabel: 'طول الرد الأقصى',
+    aiLengthShort: 'قصير',
+    aiLengthMedium: 'متوسط',
+    aiLengthDetailed: 'مفصّل',
+    aiTimeoutLabel: 'مهلة انتهاء الطلب',
+    aiHistoryEnabledLabel: 'حفظ ذاكرة محادثة مستقلة لكل شخصية',
+    aiMaxHistoryTurnsLabel: 'الحد الأقصى للرسائل المحفوظة لكل شخصية',
+    aiClearAllHistoriesBtn: 'مسح جميع سجلات محادثات الشخصيات',
+    aiAllHistoriesClearedNotice: 'تم مسح جميع سجلات محادثات الشخصيات المحفوظة.',
+    aiResetPrefsBtn: 'إعادة ضبط تفضيلات الذكاء',
+    aiPrefsResetNotice: 'تمت إعادة ضبط التفضيلات الافتراضية مع الإبقاء على المفاتيح المحفوظة.',
+    aiServerProxyLabel: 'استخدام وسيط الخادم على الويب عند عدم وجود مفتاح شخصي',
+    aiServerProxyHint: 'يستفيد من إعداد الخادم المستضيف تلقائيًا إذا لم تضف مفتاحك الخاص.',
+    aiErrorMissingKey: 'لم يتم إدخال مفتاح API لهذا المزود.',
+    aiErrorInvalidKey: 'مفتاح API غير صالح أو غير مصرح به.',
+    aiErrorQuotaExceeded: 'تم استنفاد الرصيد أو الحصة لدى مزود الخدمة.',
+    aiErrorRateLimited: 'عدد الطلبات مرتفع مؤقتًا. انتظر لحظة ثم حاول مجددًا.',
+    aiErrorModelNotFound: 'النموذج المختار غير متوفر لدى هذا المزود.',
+    aiErrorInvalidEndpoint: 'رابط نقطة النهاية المخصصة غير صالح أو غير آمن.',
+    aiErrorCorsBlocked: 'حظر المتصفح الطلب المباشر (CORS). جرّب Gemini أو تطبيق Android/Windows أو خادمًا داعمًا لـ CORS.',
+    aiErrorNetworkOffline: 'لا يوجد اتصال بالإنترنت حاليًا.',
+    aiErrorTimeout: 'انتهت مهلة الطلب قبل استجابة المزود.',
+    aiErrorMalformedResponse: 'استلم النظام ردًا غير متوقع أو فارغًا من المزود.',
+    aiErrorProviderGeneric: 'تعذر إتمام الطلب لدى مزود الذكاء الاصطناعي.',
     loadInitWebgl: 'جارٍ تهيئة محرّك الرسوم WebGL...',
     loadTextures: 'جارٍ توليد خامات التضاريس والسماء...',
     loadBiomes: 'جارٍ إنشاء أقاليم العالم المفتوح...',
@@ -3371,6 +3624,7 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     tabControls: 'التحكم',
     tabGameplay: 'اللعب',
     tabCharacters: 'الشخصيات',
+    tabAi: 'الذكاء الاصطناعي',
     tabAccessibility: 'سهولة الوصول',
     charactersSectionTitle: 'اختر شخصيتك',
     charactersSectionSubtitle: 'تصفح جميع الشخصيات الاثنتين والعشرين وعاينها ثلاثية الأبعاد.',

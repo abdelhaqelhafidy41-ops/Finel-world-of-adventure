@@ -5,6 +5,7 @@ const {
   ipcMain,
   net,
   protocol,
+  safeStorage,
   session,
   shell,
 } = require('electron');
@@ -18,12 +19,17 @@ const {
   DEFAULT_LAN_PORT,
 } = require('./lanServer.cjs');
 const { createDesktopStorageManager } = require('./windowsStorage.cjs');
+const { createSecureAiKeyStore } = require('./secureKeyStore.cjs');
 
 const lanServer = new OfflineLanServer();
 const desktopStorage = createDesktopStorageManager({
   getDocumentsPath: () => app.getPath('documents'),
   getUserDataPath: () => app.getPath('userData'),
   platform: process.platform,
+});
+const secureAiKeyStore = createSecureAiKeyStore({
+  getUserDataPath: () => app.getPath('userData'),
+  safeStorage,
 });
 
 const APP_NAME = 'World of Adventure';
@@ -360,6 +366,42 @@ ipcMain.handle('settingsStorage:writeProfile', async (_event, payload) => {
 
 ipcMain.handle('lan:discover', async (_event, timeoutMs = 1500) => {
   return discoverLanHosts(timeoutMs);
+});
+
+ipcMain.handle('desktop:open-external-url', async (_event, rawUrl) => {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    return { ok: false, error: 'INVALID_URL' };
+  }
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return { ok: false, error: 'UNSUPPORTED_SCHEME' };
+    }
+    await shell.openExternal(parsed.toString());
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'OPEN_FAILED' };
+  }
+});
+
+ipcMain.handle('aiCredentials:status', () => {
+  return secureAiKeyStore.getStatus();
+});
+
+ipcMain.handle('aiCredentials:save', (_event, providerId, apiKey) => {
+  return secureAiKeyStore.saveKey(providerId, apiKey);
+});
+
+ipcMain.handle('aiCredentials:delete', (_event, providerId) => {
+  return secureAiKeyStore.deleteKey(providerId);
+});
+
+ipcMain.handle('aiCredentials:clearAll', () => {
+  return secureAiKeyStore.clearAll();
+});
+
+ipcMain.handle('aiProvider:httpRequest', async (_event, spec) => {
+  return secureAiKeyStore.performAuthorizedHttpRequest(spec);
 });
 
 app.on('second-instance', () => {

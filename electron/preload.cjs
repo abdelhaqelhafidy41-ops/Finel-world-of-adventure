@@ -28,4 +28,14 @@ contextBridge.exposeInMainWorld('desktopApp', {
     readProfile: () => ipcRenderer.invoke('settingsStorage:readProfile'),
     writeProfile: (payload) => ipcRenderer.invoke('settingsStorage:writeProfile', payload),
   },
+  openExternalUrl: (url) => ipcRenderer.invoke('desktop:open-external-url', url),
+  aiCredentials: {
+    getStatus: () => ipcRenderer.invoke('aiCredentials:status'),
+    saveKey: (providerId, apiKey) => ipcRenderer.invoke('aiCredentials:save', providerId, apiKey),
+    deleteKey: (providerId) => ipcRenderer.invoke('aiCredentials:delete', providerId),
+    clearAll: () => ipcRenderer.invoke('aiCredentials:clearAll'),
+  },
+  aiProvider: {
+    httpRequest: (spec) => ipcRenderer.invoke('aiProvider:httpRequest', spec),
+  },
 });

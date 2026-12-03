@@ -47,6 +47,8 @@ public class MainActivity extends BridgeActivity implements InputManager.InputDe
 
     private LanMultiplayerServer lanServer;
     private AndroidExternalStorageManager storageManager;
+    private AndroidSecureKeyStore aiKeyStore;
+    private final ExecutorService aiHttpExecutor = Executors.newCachedThreadPool();
     private InputManager inputManager;
     private final Map<Integer, NativeGamepadState> nativeGamepads = new ConcurrentHashMap<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -335,6 +337,95 @@ public class MainActivity extends BridgeActivity implements InputManager.InputDe
         public void vibrateController(int deviceId, int durationMs, double strong, double weak) {
             triggerDeviceVibration(deviceId, durationMs, strong, weak);
         }
+
+        @JavascriptInterface
+        public boolean openExternalUrl(String rawUrl) {
+            if (rawUrl == null || rawUrl.trim().isEmpty()) {
+                return false;
+            }
+            try {
+                Uri uri = Uri.parse(rawUrl.trim());
+                String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.ROOT) : "";
+                if (!"https".equals(scheme) || uri.getHost() == null || uri.getHost().isEmpty()) {
+                    return false;
+                }
+                if (uri.getUserInfo() != null && !uri.getUserInfo().isEmpty()) {
+                    return false;
+                }
+                runOnUiThread(() -> {
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                        intent.addCategory(Intent.CATEGORY_BROWSABLE);
+                        startActivity(intent);
+                    } catch (Exception ignored) {
+                    }
+                });
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public String getAiSecretStatus() {
+            if (aiKeyStore == null) {
+                aiKeyStore = new AndroidSecureKeyStore(MainActivity.this);
+            }
+            return aiKeyStore.getStatusJson();
+        }
+
+        @JavascriptInterface
+        public String saveAiSecret(String providerId, String apiKey) {
+            if (aiKeyStore == null) {
+                aiKeyStore = new AndroidSecureKeyStore(MainActivity.this);
+            }
+            return aiKeyStore.saveKeyJson(providerId, apiKey);
+        }
+
+        @JavascriptInterface
+        public String deleteAiSecret(String providerId) {
+            if (aiKeyStore == null) {
+                aiKeyStore = new AndroidSecureKeyStore(MainActivity.this);
+            }
+            return aiKeyStore.deleteKeyJson(providerId);
+        }
+
+        @JavascriptInterface
+        public String clearAllAiSecrets() {
+            if (aiKeyStore == null) {
+                aiKeyStore = new AndroidSecureKeyStore(MainActivity.this);
+            }
+            return aiKeyStore.clearAllJson();
+        }
+
+        @JavascriptInterface
+        public void performAiHttpRequestAsync(String requestId, String specJson) {
+            if (aiKeyStore == null) {
+                aiKeyStore = new AndroidSecureKeyStore(MainActivity.this);
+            }
+            aiHttpExecutor.execute(() -> {
+                String resJson = aiKeyStore.performAuthorizedHttpRequestJson(requestId, specJson);
+                runOnUiThread(() -> {
+                    if (getBridge() != null) {
+                        getBridge().eval(
+                            "window.__onAndroidAiHttpResponse && window.__onAndroidAiHttpResponse(" +
+                            JSONObject.quote(requestId != null ? requestId : "") +
+                            ", " +
+                            JSONObject.quote(resJson) +
+                            ");",
+                            null
+                        );
+                    }
+                });
+            });
+        }
+
+        @JavascriptInterface
+        public void abortAiHttpRequest(String requestId) {
+            if (aiKeyStore != null) {
+                aiHttpExecutor.execute(() -> aiKeyStore.abortRequest(requestId));
+            }
+        }
     }
 
     @Override
@@ -390,6 +481,7 @@ public class MainActivity extends BridgeActivity implements InputManager.InputDe
         lanServer = new LanMultiplayerServer(this);
         storageManager = new AndroidExternalStorageManager(this);
         storageManager.ensureInitialized();
+        aiKeyStore = new AndroidSecureKeyStore(this);
 
         configureFullscreen();
         configureWebView();
@@ -443,6 +535,7 @@ public class MainActivity extends BridgeActivity implements InputManager.InputDe
         if (lanServer != null) {
             lanServer.stopHostJson();
         }
+        aiHttpExecutor.shutdownNow();
         super.onDestroy();
     }
 

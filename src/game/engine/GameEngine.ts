@@ -136,8 +136,8 @@ import {
   DEFAULT_CHARACTER_ID,
   resolveSafeCharacterId,
 } from '../../../shared/characters';
-import { AIService } from '../ai/AIService';
-import type { AIWorldContext } from '../ai/aiTypes';
+import { AIService, getSharedAIService } from '../ai/AIService';
+import type { AINpcContext, AIWorldContext } from '../ai/aiTypes';
 import { PerformanceMonitor } from './PerformanceMonitor';
 import {
   GraphicsQualityManager,
@@ -296,7 +296,7 @@ export class GameEngine {
   public readonly mapManager = new MapManager();
   public readonly saveManager = new SaveManager();
   public readonly loadManager = new LoadManager();
-  public readonly aiService = new AIService();
+  public readonly aiService: AIService = getSharedAIService();
   public readonly timeManager = new TimeManager({
     initialHour: 8.5,
     fullDayDurationSeconds: 360,
@@ -9733,6 +9733,37 @@ export class GameEngine {
       playerLevel: this.playerLevel,
       activeQuests,
       completedQuests,
+      settlementName:
+        this.language === 'ar' ? 'وادي أوكهولو' : 'Oakhollow Valley',
+    };
+  }
+
+  public getAiNpcContext(
+    npcId: string,
+    npcRole: string,
+  ): Partial<AINpcContext> {
+    const isMerchant = isMerchantDialogueNpc(npcId, npcRole);
+    const isAr = this.language === 'ar';
+    const merchantOffers = isMerchant
+      ? MERCHANT_BUY_CATALOG.slice(0, 10).map((offer) =>
+          isAr
+            ? `${offer.nameAr} (${offer.basePriceCoins} عملة)`
+            : `${offer.nameEn} (${offer.basePriceCoins} coins)`,
+        )
+      : undefined;
+
+    const activeQuests = this.dialogueEngine.quests.getActiveQuests(
+      this.dialogueBridge,
+    );
+    const npcQuests = activeQuests
+      .slice(0, 4)
+      .map((q) => q.title);
+
+    return {
+      settlementName: isAr ? 'أوكهولو' : 'Oakhollow',
+      isMerchant,
+      merchantOffers,
+      npcQuests: npcQuests.length > 0 ? npcQuests : undefined,
     };
   }
 
@@ -12763,6 +12794,7 @@ export class GameEngine {
 
   public dispose(): void {
     this.disposed = true;
+    this.aiService.cancelActiveRequest();
     this.teardownMultiplayerSync();
     this.sound.stopWorldAmbienceSmooth(0.08);
     getAudioManager().setSceneMode('menu');

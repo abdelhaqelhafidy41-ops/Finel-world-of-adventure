@@ -2387,6 +2387,9 @@ export default function App() {
                   completedQuests: [],
                 }
               }
+              getAiNpcContext={(npcId, role) =>
+                engineRef.current?.getAiNpcContext(npcId, role) ?? {}
+              }
               canTrade={isMerchantDialogueNpc(
                 dialogueSnapshot.npcId,
                 dialogueSnapshot.npcRole,

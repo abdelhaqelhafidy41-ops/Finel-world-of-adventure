@@ -70,6 +70,16 @@ interface DesktopAppApi {
   lan?: DesktopLanBridgeApi;
   worldStorage?: DesktopWorldStorageApi;
   settingsStorage?: DesktopSettingsStorageApi;
+  openExternalUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
+  aiCredentials?: {
+    getStatus: () => Promise<Record<string, unknown>>;
+    saveKey: (providerId: string, apiKey: string) => Promise<Record<string, unknown>>;
+    deleteKey: (providerId: string) => Promise<Record<string, unknown>>;
+    clearAll: () => Promise<Record<string, unknown>>;
+  };
+  aiProvider?: {
+    httpRequest: (spec: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  };
 }
 
 export type AndroidStorageState =
@@ -121,6 +131,13 @@ interface AndroidNativeBridgeApi {
     strongMagnitude: number,
     weakMagnitude: number,
   ) => boolean;
+  openExternalUrl?: (url: string) => boolean;
+  getAiSecretStatus?: () => string;
+  saveAiSecret?: (providerId: string, apiKey: string) => string;
+  deleteAiSecret?: (providerId: string) => string;
+  clearAllAiSecrets?: () => string;
+  performAiHttpRequestAsync?: (requestId: string, specJson: string) => void;
+  abortAiHttpRequest?: (requestId: string) => void;
 }
 
 interface CapacitorGlobal {
@@ -135,6 +152,7 @@ declare global {
     Capacitor?: CapacitorGlobal;
     __onAndroidStorageStatusChanged?: (statusJson: string) => void;
     __onAndroidControllerUpdate?: (payloadJson: string) => void;
+    __onAndroidAiHttpResponse?: (requestId: string, responseJson: string) => void;
   }
 }
 
@@ -180,4 +198,51 @@ export async function performPlatformExit(): Promise<{
   // Web browsers cannot safely close arbitrary tabs via script;
   // callers should show an informational notice instead of window.close().
   return { exited: false, platform: 'web' };
+}
+
+/**
+ * Opens an external provider URL safely without using window.open or appending secrets.
+ * Validates strictly HTTPS URLs with no embedded credentials.
+ */
+export async function openSafeExternalUrl(rawUrl: string): Promise<boolean> {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  let safeUrl = '';
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return false;
+    }
+    safeUrl = parsed.toString();
+  } catch {
+    return false;
+  }
+
+  const platform = detectRuntimePlatform();
+  if (platform === 'electron' && window.desktopApp?.openExternalUrl) {
+    try {
+      const res = await window.desktopApp.openExternalUrl(safeUrl);
+      return Boolean(res?.ok);
+    } catch {
+      return false;
+    }
+  }
+  if (platform === 'android' && window.AndroidNativeBridge?.openExternalUrl) {
+    try {
+      return Boolean(window.AndroidNativeBridge.openExternalUrl(safeUrl));
+    } catch {
+      return false;
+    }
+  }
+  if (typeof document !== 'undefined') {
+    const anchor = document.createElement('a');
+    anchor.href = safeUrl;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    return true;
+  }
+  return false;
 }

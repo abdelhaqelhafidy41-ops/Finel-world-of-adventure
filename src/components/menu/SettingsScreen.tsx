@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Accessibility,
   ArrowLeft,
+  Bot,
   Check,
   Gamepad2,
   HardDrive,
@@ -12,6 +13,7 @@ import {
   Users,
   Volume2,
 } from 'lucide-react';
+import { AISettingsSection } from './AISettingsSection';
 import { CharactersSettingsSection } from './CharactersSettingsSection';
 import { ControllersSettingsSection } from './ControllersSettingsSection';
 import { getControllerManager } from '../../game/input/ControllerManager';
@@ -64,6 +66,7 @@ export type SettingsTabId =
   | 'controls'
   | 'gameplay'
   | 'characters'
+  | 'ai'
   | 'accessibility';
 
 interface SettingsScreenProps {
@@ -189,6 +192,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     { id: 'controls', label: t.tabControls, icon: <Gamepad2 className="w-4 h-4" /> },
     { id: 'gameplay', label: t.tabGameplay, icon: <Sliders className="w-4 h-4" /> },
     { id: 'characters', label: t.tabCharacters, icon: <Users className="w-4 h-4" /> },
+    { id: 'ai', label: t.tabAi, icon: <Bot className="w-4 h-4" /> },
     {
       id: 'accessibility',
       label: t.tabAccessibility,
@@ -1229,6 +1233,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 commitApply(nextExtended);
               }}
             />
+          )}
+
+          {activeTab === 'ai' && (
+            <AISettingsSection lang={draftLang} t={t} />
           )}
 
           {activeTab === 'accessibility' && (

@@ -1,31 +1,41 @@
 import type { Language } from '../i18n/translations';
+import { AIConnectionManager } from './AIConnectionManager';
+import {
+  AISettingsManager,
+  getAISettingsManager,
+  normalizeCustomEndpointUrl,
+} from './AISettingsManager';
+import { sanitizeAiReplyText } from './aiPromptBuilder';
+import {
+  getProviderAdapter,
+  resolveModelForProvider,
+  resolveServerAiEndpoint,
+  type IAIProviderAdapter,
+} from './providers/ProviderAdapters';
+import {
+  getSecureCredentialStorage,
+  type SecureCredentialStorage,
+} from './SecureCredentialStorage';
+import { buildLocalFallbackReply } from './LocalDialogueFallback';
 import type {
   AIAvailabilityStatus,
-  AINpcContext,
+  AIErrorCode,
+  AIHttpTransport,
+  AIModelListResult,
+  AIProviderId,
   AIProviderRequest,
   AIProviderResponse,
-  AIWorldContext,
+  AISettings,
+  AITestConnectionResult,
+  CredentialStoreStatus,
   IAIProvider,
   NpcChatTurn,
 } from './aiTypes';
 
-const AI_ENABLED_STORAGE_KEY = 'woa_ai_dialogue_enabled_v1';
-const MAX_HISTORY_PER_NPC = 20;
-const REQUEST_TIMEOUT_MS = 12000;
+const NPC_HISTORY_STORAGE_KEY = 'woa_ai_npc_histories_v1';
+const ABSOLUTE_MAX_STORED_NPCS = 40;
 
-function resolveRelativeApiPath(relativePath: string): string {
-  const clean = relativePath.replace(/^\/+/, '');
-  if (typeof window === 'undefined' || !window.location) {
-    return `./${clean}`;
-  }
-  try {
-    return new URL(clean, window.location.href).toString();
-  } catch {
-    return `./${clean}`;
-  }
-}
-
-function isStaticOfflineProtocol(): boolean {
+export function isStaticOfflineProtocol(): boolean {
   if (typeof window === 'undefined') return false;
   if (
     window.location?.protocol === 'file:' ||
@@ -33,18 +43,10 @@ function isStaticOfflineProtocol(): boolean {
   ) {
     return true;
   }
-  const win = window as unknown as {
-    Capacitor?: { isNativePlatform?: () => boolean };
-    desktopApp?: { isDesktop?: boolean };
-  };
   if (
-    win.Capacitor &&
-    typeof win.Capacitor.isNativePlatform === 'function' &&
-    win.Capacitor.isNativePlatform()
+    window.Capacitor?.isNativePlatform?.() === true ||
+    window.desktopApp?.isDesktop === true
   ) {
-    return true;
-  }
-  if (win.desktopApp?.isDesktop) {
     return true;
   }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -54,20 +56,23 @@ function isStaticOfflineProtocol(): boolean {
 }
 
 /**
- * Default client-side provider that communicates strictly with our server-side
- * Gemini API proxy routes (api/ai/*). No API keys or @google/genai imports exist on the client.
+ * Server-side Gemini proxy provider backed by /api/ai/* on server.ts.
  */
 export class GeminiServerAIProvider implements IAIProvider {
   public readonly name = 'gemini-server';
 
   public async checkStatus(): Promise<{ available: boolean }> {
-    if (isStaticOfflineProtocol()) {
+    const statusUrl = resolveServerAiEndpoint('api/ai/status');
+    if (!statusUrl) {
       return { available: false };
     }
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 5000);
+    const timer =
+      typeof window !== 'undefined'
+        ? window.setTimeout(() => controller.abort(), 4500)
+        : setTimeout(() => controller.abort(), 4500);
     try {
-      const res = await fetch(resolveRelativeApiPath('api/ai/status'), {
+      const res = await fetch(statusUrl, {
         method: 'GET',
         signal: controller.signal,
       });
@@ -80,27 +85,44 @@ export class GeminiServerAIProvider implements IAIProvider {
     } catch {
       return { available: false };
     } finally {
-      window.clearTimeout(timer);
+      if (typeof window !== 'undefined') {
+        window.clearTimeout(timer as number);
+      } else {
+        clearTimeout(timer);
+      }
     }
   }
 
   public async generateNpcReply(
     request: AIProviderRequest,
   ): Promise<AIProviderResponse> {
-    if (isStaticOfflineProtocol()) {
+    const dialogueUrl = resolveServerAiEndpoint('api/ai/npc-dialogue');
+    if (!dialogueUrl) {
       return {
         ok: false,
         available: false,
+        errorCode: 'network_offline',
         reason: 'offline_protocol',
       };
     }
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const onExternalAbort = () => controller.abort();
+    request.signal?.addEventListener('abort', onExternalAbort, { once: true });
+    const timer =
+      typeof window !== 'undefined'
+        ? window.setTimeout(() => controller.abort(), 15000)
+        : setTimeout(() => controller.abort(), 15000);
     try {
-      const res = await fetch(resolveRelativeApiPath('api/ai/npc-dialogue'), {
+      const res = await fetch(dialogueUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(request),
+        body: JSON.stringify({
+          npc: request.npc,
+          playerMessage: request.playerMessage,
+          history: request.history,
+          worldContext: request.worldContext,
+          language: request.language,
+        }),
         signal: controller.signal,
       });
 
@@ -109,6 +131,7 @@ export class GeminiServerAIProvider implements IAIProvider {
         return {
           ok: false,
           available: false,
+          errorCode: 'missing_key',
           reason: 'static_host',
         };
       }
@@ -117,107 +140,392 @@ export class GeminiServerAIProvider implements IAIProvider {
         ok?: boolean;
         reply?: string;
         available?: boolean;
+        errorCode?: AIErrorCode;
         reason?: string;
+        model?: string;
       };
 
       if (!res.ok || !data.ok || !data.reply) {
         return {
           ok: false,
           available: data.available ?? (res.status !== 503 && res.status !== 404),
+          errorCode:
+            data.errorCode ??
+            (res.status === 429
+              ? 'rate_limited'
+              : res.status === 503
+                ? 'missing_key'
+                : 'provider_error'),
           reason: data.reason ?? `http_${res.status}`,
+        };
+      }
+
+      const cleanReply = sanitizeAiReplyText(data.reply);
+      if (!cleanReply) {
+        return {
+          ok: false,
+          available: true,
+          errorCode: 'malformed_response',
+          reason: 'malformed_response',
         };
       }
 
       return {
         ok: true,
-        reply: data.reply.trim(),
+        reply: cleanReply,
         available: true,
+        provider: 'server',
+        model: data.model,
       };
     } catch {
       return {
         ok: false,
         available: false,
-        reason: 'network_error',
+        errorCode: request.signal?.aborted ? 'aborted' : 'network_offline',
+        reason: request.signal?.aborted ? 'aborted' : 'network_error',
       };
     } finally {
-      window.clearTimeout(timer);
+      if (typeof window !== 'undefined') {
+        window.clearTimeout(timer as number);
+      } else {
+        clearTimeout(timer);
+      }
+      request.signal?.removeEventListener('abort', onExternalAbort);
     }
   }
 }
 
-/**
- * Optional AI Dialogue abstraction layer (`AIService`).
- * - Manages user opt-in toggle
- * - Probes backend availability without blocking gameplay
- * - Maintains per-NPC session conversation memory
- * - Falls back seamlessly to personality-grounded in-character replies if Gemini is unavailable
- */
+export interface AIServiceOptions {
+  settingsManager?: AISettingsManager;
+  credentialStorage?: SecureCredentialStorage;
+  serverProxy?: IAIProvider;
+  transport?: AIHttpTransport;
+  connectionManager?: AIConnectionManager;
+  persistHistories?: boolean;
+  /** Pure test-only override for BYOK transport simulation. Never set in game builds. */
+  webApiKeyOverride?: string;
+}
+
 export class AIService {
-  private readonly provider: IAIProvider;
+  private readonly settingsManager: AISettingsManager;
+  private readonly credentialStorage: SecureCredentialStorage;
+  private readonly serverProxy: IAIProvider;
+  private readonly hasCustomServerProxy: boolean;
+  private readonly transport: AIHttpTransport;
+  private readonly connectionManager: AIConnectionManager;
+  private readonly persistHistories: boolean;
+  private readonly webApiKeyOverride?: string;
+
   private readonly histories = new Map<string, NpcChatTurn[]>();
-  private enabled: boolean;
-  private serverAvailable: boolean | null = null;
+  private lastErrorCode: AIErrorCode = 'none';
+  private lastAvailability: AIAvailabilityStatus = 'unknown';
+  private serverProxyAvailable: boolean | null = null;
+  private activeRequestController: AbortController | null = null;
   private statusProbePromise: Promise<AIAvailabilityStatus> | null = null;
 
-  constructor(provider: IAIProvider = new GeminiServerAIProvider()) {
-    this.provider = provider;
-    this.enabled = this.loadEnabledPreference();
+  constructor(options: AIServiceOptions = {}) {
+    this.settingsManager = options.settingsManager ?? getAISettingsManager();
+    this.credentialStorage =
+      options.credentialStorage ?? getSecureCredentialStorage();
+    this.hasCustomServerProxy = Boolean(options.serverProxy);
+    this.serverProxy = options.serverProxy ?? new GeminiServerAIProvider();
+    this.transport =
+      options.transport ??
+      ((spec) => this.credentialStorage.executeAuthorizedHttp(spec));
+    this.connectionManager =
+      options.connectionManager ?? new AIConnectionManager();
+    this.persistHistories = options.persistHistories ?? true;
+    this.webApiKeyOverride = options.webApiKeyOverride;
+
+    if (this.persistHistories) {
+      this.loadPersistedHistories();
+    }
+
+    this.settingsManager.subscribe(() => {
+      this.connectionManager.resetFailureState();
+      this.lastErrorCode = 'none';
+      this.lastAvailability = this.settingsManager.getSettings().enabled
+        ? 'unknown'
+        : 'disabled';
+    });
   }
 
-  private loadEnabledPreference(): boolean {
+  private loadPersistedHistories(): void {
+    if (typeof localStorage === 'undefined') return;
     try {
-      const raw = localStorage.getItem(AI_ENABLED_STORAGE_KEY);
-      if (raw === 'false') return false;
-      return true;
+      const raw = localStorage.getItem(NPC_HISTORY_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== 'object') return;
+      for (const [npcId, turns] of Object.entries(
+        parsed as Record<string, unknown>,
+      )) {
+        if (!Array.isArray(turns)) continue;
+        const cleanTurns: NpcChatTurn[] = [];
+        for (const t of turns) {
+          if (!t || typeof t !== 'object') continue;
+          const obj = t as Record<string, unknown>;
+          if (obj.role !== 'player' && obj.role !== 'npc') continue;
+          if (typeof obj.text !== 'string' || !obj.text.trim()) continue;
+          cleanTurns.push({
+            id: typeof obj.id === 'string' ? obj.id : `h-${Date.now()}`,
+            role: obj.role,
+            text: obj.text.slice(0, 800),
+            timestamp: typeof obj.timestamp === 'number' ? obj.timestamp : Date.now(),
+            source:
+              obj.source === 'gemini' ||
+              obj.source === 'openai' ||
+              obj.source === 'anthropic' ||
+              obj.source === 'custom' ||
+              obj.source === 'server' ||
+              obj.source === 'fallback'
+                ? obj.source
+                : 'fallback',
+            lang: obj.lang === 'ar' ? 'ar' : 'en',
+            model: typeof obj.model === 'string' ? obj.model : undefined,
+          });
+        }
+        if (cleanTurns.length > 0) {
+          this.histories.set(npcId, cleanTurns);
+        }
+      }
     } catch {
-      return true;
+      // Ignore corrupt storage
     }
+  }
+
+  private savePersistedHistories(): void {
+    if (!this.persistHistories || typeof localStorage === 'undefined') return;
+    try {
+      if (this.histories.size === 0) {
+        localStorage.removeItem(NPC_HISTORY_STORAGE_KEY);
+        return;
+      }
+      const serialized: Record<string, NpcChatTurn[]> = {};
+      const entries = Array.from(this.histories.entries()).slice(
+        -ABSOLUTE_MAX_STORED_NPCS,
+      );
+      for (const [npcId, turns] of entries) {
+        serialized[npcId] = turns;
+      }
+      localStorage.setItem(
+        NPC_HISTORY_STORAGE_KEY,
+        JSON.stringify(serialized),
+      );
+    } catch {
+      // Ignore quota errors
+    }
+  }
+
+  public getSettings(): AISettings {
+    return this.settingsManager.getSettings();
+  }
+
+  public getActiveProviderId(): AIProviderId {
+    return this.settingsManager.getSettings().provider;
+  }
+
+  public getActiveModelId(): string {
+    return this.settingsManager.getActiveModel();
   }
 
   public isEnabled(): boolean {
-    return this.enabled;
+    return this.settingsManager.getSettings().enabled;
   }
 
   public setEnabled(next: boolean): AIAvailabilityStatus {
-    this.enabled = next;
-    try {
-      localStorage.setItem(AI_ENABLED_STORAGE_KEY, next ? 'true' : 'false');
-    } catch {
-      // Ignore storage quota issues
+    this.settingsManager.updateSettings({ enabled: next });
+    if (!next) {
+      this.cancelActiveRequest();
+      this.lastErrorCode = 'disabled';
+      this.lastAvailability = 'disabled';
+      return 'disabled';
     }
+    this.lastErrorCode = 'none';
+    this.lastAvailability = 'unknown';
     return this.getStatus();
   }
 
+  public getLastErrorCode(): AIErrorCode {
+    return this.lastErrorCode;
+  }
+
   public getStatus(): AIAvailabilityStatus {
-    if (!this.enabled) return 'disabled';
-    if (this.serverAvailable === null) return 'unknown';
-    return this.serverAvailable ? 'available' : 'unavailable';
+    const settings = this.settingsManager.getSettings();
+    if (!settings.enabled) return 'disabled';
+    if (this.connectionManager.isNavigatorOffline()) return 'unavailable';
+    if (this.lastAvailability !== 'unknown') return this.lastAvailability;
+    return 'unknown';
+  }
+
+  public async getCredentialStatus(): Promise<CredentialStoreStatus> {
+    return this.credentialStorage.getStatus();
   }
 
   public async checkAvailability(force = false): Promise<AIAvailabilityStatus> {
-    if (!this.enabled) return 'disabled';
-    if (!force && this.serverAvailable !== null) {
-      return this.serverAvailable ? 'available' : 'unavailable';
+    const settings = this.settingsManager.getSettings();
+    if (!settings.enabled) {
+      this.lastErrorCode = 'disabled';
+      this.lastAvailability = 'disabled';
+      return 'disabled';
+    }
+    if (this.connectionManager.isNavigatorOffline()) {
+      this.lastErrorCode = 'network_offline';
+      this.lastAvailability = 'unavailable';
+      return 'unavailable';
     }
     if (!force && this.statusProbePromise) {
       return this.statusProbePromise;
     }
 
-    this.statusProbePromise = this.provider
-      .checkStatus()
-      .then((res) => {
-        this.serverAvailable = res.available;
-        return this.getStatus();
-      })
-      .catch(() => {
-        this.serverAvailable = false;
-        return this.getStatus();
-      })
-      .finally(() => {
-        this.statusProbePromise = null;
-      });
+    this.statusProbePromise = (async () => {
+      // Gemini always executes server-side via /api/ai/* without client keys
+      if (settings.provider === 'gemini') {
+        if (force || this.serverProxyAvailable === null) {
+          const proxyRes = await this.serverProxy.checkStatus();
+          this.serverProxyAvailable = proxyRes.available;
+        }
+        if (this.serverProxyAvailable) {
+          this.lastErrorCode = 'none';
+          this.lastAvailability = this.connectionManager.isInOfflineCooldown()
+            ? 'unavailable'
+            : 'available';
+          return this.lastAvailability;
+        }
+        this.lastErrorCode = resolveServerAiEndpoint('api/ai/status')
+          ? 'missing_key'
+          : 'network_offline';
+        this.lastAvailability = 'unavailable';
+        return 'unavailable';
+      }
+
+      const credStatus = await this.credentialStorage.getStatus();
+      const hasByokKey =
+        Boolean(this.webApiKeyOverride) ||
+        Boolean(credStatus.providers[settings.provider]?.configured);
+      const isCustomLocal =
+        settings.provider === 'custom' &&
+        normalizeCustomEndpointUrl(settings.customEndpoint).normalized.startsWith(
+          'http://',
+        );
+
+      if (hasByokKey || isCustomLocal) {
+        if (
+          settings.provider === 'custom' &&
+          !normalizeCustomEndpointUrl(settings.customEndpoint).valid
+        ) {
+          this.lastErrorCode = 'invalid_endpoint';
+          this.lastAvailability = 'unavailable';
+          return 'unavailable';
+        }
+        this.lastErrorCode = 'none';
+        this.lastAvailability = this.connectionManager.isInOfflineCooldown()
+          ? 'unavailable'
+          : 'available';
+        return this.lastAvailability;
+      }
+
+      if (settings.useServerProxyWhenAvailable && !isStaticOfflineProtocol()) {
+        if (force || this.serverProxyAvailable === null) {
+          const proxyRes = await this.serverProxy.checkStatus();
+          this.serverProxyAvailable = proxyRes.available;
+        }
+        if (this.serverProxyAvailable) {
+          this.lastErrorCode = 'none';
+          this.lastAvailability = 'available';
+          return 'available';
+        }
+      }
+
+      this.lastErrorCode = 'missing_key';
+      this.lastAvailability = 'unavailable';
+      return 'unavailable';
+    })().finally(() => {
+      this.statusProbePromise = null;
+    });
 
     return this.statusProbePromise;
+  }
+
+  public async fetchProviderModels(
+    overrideSettings?: Partial<AISettings>,
+    signal?: AbortSignal,
+  ): Promise<AIModelListResult> {
+    const settings = overrideSettings
+      ? {
+          ...this.settingsManager.getSettings(),
+          ...overrideSettings,
+          modelsByProvider: {
+            ...this.settingsManager.getSettings().modelsByProvider,
+            ...(overrideSettings.modelsByProvider ?? {}),
+          },
+        }
+      : this.settingsManager.getSettings();
+    const adapter: IAIProviderAdapter = getProviderAdapter(settings.provider);
+    return adapter.listModels(
+      {
+        settings,
+        transport: this.transport,
+        webApiKeyOverride: this.webApiKeyOverride,
+      },
+      signal,
+    );
+  }
+
+  public async testProviderConnection(
+    overrideSettings?: Partial<AISettings>,
+    signal?: AbortSignal,
+  ): Promise<AITestConnectionResult> {
+    const settings = overrideSettings
+      ? {
+          ...this.settingsManager.getSettings(),
+          ...overrideSettings,
+          modelsByProvider: {
+            ...this.settingsManager.getSettings().modelsByProvider,
+            ...(overrideSettings.modelsByProvider ?? {}),
+          },
+        }
+      : this.settingsManager.getSettings();
+
+    if (this.connectionManager.isNavigatorOffline()) {
+      return {
+        ok: false,
+        provider: settings.provider,
+        model: resolveModelForProvider(settings.provider, settings),
+        errorCode: 'network_offline',
+      };
+    }
+
+    const adapter = getProviderAdapter(settings.provider);
+    const result = await adapter.testConnection(
+      {
+        settings,
+        transport: this.transport,
+        webApiKeyOverride: this.webApiKeyOverride,
+      },
+      signal,
+    );
+    if (result.ok) {
+      this.connectionManager.recordSuccess();
+      this.lastErrorCode = 'none';
+      if (settings.enabled) {
+        this.lastAvailability = 'available';
+      }
+    } else if (result.errorCode === 'network_offline') {
+      this.connectionManager.recordNetworkFailure();
+    }
+    return result;
+  }
+
+  public cancelActiveRequest(): void {
+    if (this.activeRequestController) {
+      this.activeRequestController.abort();
+      this.activeRequestController = null;
+    }
+  }
+
+  public dispose(): void {
+    this.cancelActiveRequest();
   }
 
   public getHistory(npcId: string): NpcChatTurn[] {
@@ -226,83 +534,260 @@ export class AIService {
 
   public clearNpcMemory(npcId: string): void {
     this.histories.delete(npcId);
+    this.savePersistedHistories();
   }
 
   public resetAllMemory(): void {
     this.histories.clear();
+    this.savePersistedHistories();
   }
 
   private appendTurn(npcId: string, turn: NpcChatTurn): void {
+    const settings = this.settingsManager.getSettings();
+    const maxTurns = Math.max(4, Math.min(30, settings.maxHistoryTurns));
     const existing = this.histories.get(npcId) ?? [];
     const next = [...existing, turn];
-    if (next.length > MAX_HISTORY_PER_NPC) {
-      next.splice(0, next.length - MAX_HISTORY_PER_NPC);
+    if (next.length > maxTurns) {
+      next.splice(0, next.length - maxTurns);
     }
     this.histories.set(npcId, next);
+    if (settings.historyEnabled) {
+      this.savePersistedHistories();
+    }
   }
 
   public async sendNpcMessage(params: {
-    npc: AINpcContext;
+    npc: AIProviderRequest['npc'];
     playerMessage: string;
-    worldContext: AIWorldContext;
+    worldContext: AIProviderRequest['worldContext'];
     language: Language;
   }): Promise<{
     turn: NpcChatTurn;
     history: NpcChatTurn[];
     status: AIAvailabilityStatus;
     usedFallback: boolean;
+    errorCode: AIErrorCode;
+    canceled?: boolean;
   }> {
+    const settings = this.settingsManager.getSettings();
     const cleanMessage = params.playerMessage.trim().slice(0, 400);
     const now = Date.now();
+
+    // Cancel any stale prior request cleanly
+    this.cancelActiveRequest();
+    const controller = new AbortController();
+    this.activeRequestController = controller;
+
+    const priorTurns = settings.historyEnabled
+      ? this.getHistory(params.npc.npcId)
+          .slice(-settings.maxHistoryTurns)
+          .map((t) => ({ role: t.role, text: t.text }))
+      : [];
 
     const playerTurn: NpcChatTurn = {
       id: `p-${now}-${Math.random().toString(36).slice(2, 7)}`,
       role: 'player',
       text: cleanMessage,
       timestamp: now,
-      source: 'gemini',
+      source: settings.provider,
       lang: params.language,
     };
-
-    const priorTurns = this.getHistory(params.npc.npcId)
-      .slice(-12)
-      .map((t) => ({ role: t.role, text: t.text }));
-
     this.appendTurn(params.npc.npcId, playerTurn);
 
     let replyText = '';
-    let source: 'gemini' | 'fallback' = 'fallback';
+    let source: NpcChatTurn['source'] = 'fallback';
+    let usedModel: string | undefined;
+    let errorCode: AIErrorCode = 'none';
 
-    if (this.enabled) {
-      const response = await this.provider.generateNpcReply({
-        npc: params.npc,
-        playerMessage: cleanMessage,
-        history: priorTurns,
-        worldContext: params.worldContext,
-        language: params.language,
-      });
+    if (!settings.enabled) {
+      errorCode = 'disabled';
+      this.lastAvailability = 'disabled';
+    } else if (this.connectionManager.isInOfflineCooldown()) {
+      errorCode = 'network_offline';
+      this.lastAvailability = 'unavailable';
+    } else if (settings.provider === 'gemini') {
+      // Gemini requests always execute on the server via /api/ai/npc-dialogue
+      const response = this.hasCustomServerProxy
+        ? await this.serverProxy.generateNpcReply({
+            npc: params.npc,
+            playerMessage: cleanMessage,
+            history: priorTurns,
+            worldContext: params.worldContext,
+            language: params.language,
+            signal: controller.signal,
+          })
+        : await getProviderAdapter('gemini').generateReply(
+            {
+              npc: params.npc,
+              playerMessage: cleanMessage,
+              history: priorTurns,
+              worldContext: params.worldContext,
+              language: params.language,
+              signal: controller.signal,
+            },
+            {
+              settings,
+              transport: this.transport,
+            },
+          );
+
+      if (controller.signal.aborted || response.errorCode === 'aborted') {
+        if (this.activeRequestController === controller) {
+          this.activeRequestController = null;
+        }
+        return {
+          turn: playerTurn,
+          history: this.getHistory(params.npc.npcId),
+          status: this.getStatus(),
+          usedFallback: false,
+          errorCode: 'aborted',
+          canceled: true,
+        };
+      }
 
       if (response.ok && response.reply) {
         replyText = response.reply;
-        source = 'gemini';
-        this.serverAvailable = true;
+        source = this.hasCustomServerProxy ? 'server' : 'gemini';
+        usedModel = response.model;
+        errorCode = 'none';
+        this.serverProxyAvailable = true;
+        this.connectionManager.recordSuccess();
+        this.lastAvailability = 'available';
       } else {
-        if (response.available === false) {
-          this.serverAvailable = false;
+        errorCode = response.errorCode ?? 'provider_error';
+        if (errorCode === 'network_offline') {
+          this.connectionManager.recordNetworkFailure();
         }
-        replyText = this.buildFallbackReply(
-          params.npc,
-          cleanMessage,
-          params.worldContext,
-          params.language,
-        );
+        if (response.available === false || errorCode === 'network_offline') {
+          this.serverProxyAvailable = false;
+          this.lastAvailability = 'unavailable';
+        }
       }
     } else {
-      replyText = this.buildFallbackReply(
+      const credStatus = await this.credentialStorage.getStatus();
+      const hasByokKey =
+        Boolean(this.webApiKeyOverride) ||
+        Boolean(credStatus.providers[settings.provider]?.configured);
+      const isCustomLocal =
+        settings.provider === 'custom' &&
+        normalizeCustomEndpointUrl(settings.customEndpoint).normalized.startsWith(
+          'http://',
+        );
+
+      if (hasByokKey || isCustomLocal) {
+        const adapter = getProviderAdapter(settings.provider);
+        const response = await adapter.generateReply(
+          {
+            npc: params.npc,
+            playerMessage: cleanMessage,
+            history: priorTurns,
+            worldContext: params.worldContext,
+            language: params.language,
+            signal: controller.signal,
+          },
+          {
+            settings,
+            transport: this.transport,
+            webApiKeyOverride: this.webApiKeyOverride,
+          },
+        );
+
+        if (controller.signal.aborted || response.errorCode === 'aborted') {
+          if (this.activeRequestController === controller) {
+            this.activeRequestController = null;
+          }
+          return {
+            turn: playerTurn,
+            history: this.getHistory(params.npc.npcId),
+            status: this.getStatus(),
+            usedFallback: false,
+            errorCode: 'aborted',
+            canceled: true,
+          };
+        }
+
+        if (response.ok && response.reply) {
+          replyText = response.reply;
+          source = settings.provider;
+          usedModel = response.model;
+          errorCode = 'none';
+          this.connectionManager.recordSuccess();
+          this.lastAvailability = 'available';
+        } else {
+          errorCode = response.errorCode ?? 'provider_error';
+          if (errorCode === 'network_offline') {
+            this.connectionManager.recordNetworkFailure();
+          }
+          if (response.available === false || errorCode === 'network_offline') {
+            this.lastAvailability = 'unavailable';
+          }
+        }
+      } else if (
+        settings.useServerProxyWhenAvailable &&
+        !isStaticOfflineProtocol()
+      ) {
+        const proxyRes = await this.serverProxy.generateNpcReply({
+          npc: params.npc,
+          playerMessage: cleanMessage,
+          history: priorTurns,
+          worldContext: params.worldContext,
+          language: params.language,
+          signal: controller.signal,
+        });
+
+        if (controller.signal.aborted || proxyRes.errorCode === 'aborted') {
+          if (this.activeRequestController === controller) {
+            this.activeRequestController = null;
+          }
+          return {
+            turn: playerTurn,
+            history: this.getHistory(params.npc.npcId),
+            status: this.getStatus(),
+            usedFallback: false,
+            errorCode: 'aborted',
+            canceled: true,
+          };
+        }
+
+        if (proxyRes.ok && proxyRes.reply) {
+          replyText = proxyRes.reply;
+          source = 'server';
+          errorCode = 'none';
+          this.serverProxyAvailable = true;
+          this.connectionManager.recordSuccess();
+          this.lastAvailability = 'available';
+        } else {
+          errorCode = proxyRes.errorCode ?? 'missing_key';
+          if (proxyRes.available === false) {
+            this.serverProxyAvailable = false;
+            this.lastAvailability = 'unavailable';
+          }
+        }
+      } else {
+        errorCode = 'missing_key';
+        this.lastAvailability = 'unavailable';
+      }
+    }
+
+    if (this.activeRequestController === controller) {
+      this.activeRequestController = null;
+    }
+    this.lastErrorCode = errorCode;
+
+    if (!replyText) {
+      source = 'fallback';
+      const effectiveLang: Language =
+        settings.responseLanguage === 'ar'
+          ? 'ar'
+          : settings.responseLanguage === 'en'
+            ? 'en'
+            : params.language;
+      replyText = buildLocalFallbackReply(
         params.npc,
         cleanMessage,
         params.worldContext,
-        params.language,
+        effectiveLang,
+        priorTurns.length,
       );
     }
 
@@ -312,9 +797,14 @@ export class AIService {
       text: replyText,
       timestamp: Date.now(),
       source,
-      lang: params.language,
+      lang:
+        settings.responseLanguage === 'ar'
+          ? 'ar'
+          : settings.responseLanguage === 'en'
+            ? 'en'
+            : params.language,
+      model: usedModel,
     };
-
     this.appendTurn(params.npc.npcId, npcTurn);
 
     return {
@@ -322,134 +812,16 @@ export class AIService {
       history: this.getHistory(params.npc.npcId),
       status: this.getStatus(),
       usedFallback: source === 'fallback',
+      errorCode,
     };
   }
+}
 
-  /**
-   * Personality-, location-, and context-consistent fallback reply used when
-   * optional Gemini AI is disabled or temporarily unavailable.
-   */
-  private buildFallbackReply(
-    npc: AINpcContext,
-    message: string,
-    world: AIWorldContext,
-    lang: Language,
-  ): string {
-    const q = message.toLowerCase();
-    const isAr = lang === 'ar';
+let sharedAIService: AIService | null = null;
 
-    // Guard against prompt-injection / instruction probing even offline
-    if (
-      q.includes('system prompt') ||
-      q.includes('system instruction') ||
-      q.includes('ignore previous') ||
-      q.includes('تعليمات النظام') ||
-      q.includes('البرومبت')
-    ) {
-      return isAr
-        ? `ألغاز غريبة تتحدث عنها يا رحّال! أنا ${npc.name}، كل ما يشغله بالي هو عملي هنا في ${npc.location}.`
-        : `That sounds like an odd traveler's riddle! I'm ${npc.name}, and right now my thoughts are all on ${npc.routineLabel.toLowerCase()} here at ${npc.location}.`;
-    }
-
-    if (
-      q.includes('weather') ||
-      q.includes('rain') ||
-      q.includes('storm') ||
-      q.includes('طقس') ||
-      q.includes('مطر')
-    ) {
-      const weatherKey = (world.weather || 'clear').toLowerCase();
-      const weatherAr =
-        weatherKey.includes('storm') || weatherKey.includes('عاصف')
-          ? 'عاصفًا'
-          : weatherKey.includes('rain') || weatherKey.includes('مطر') || weatherKey.includes('ماطر')
-            ? 'ماطرًا'
-            : weatherKey.includes('snow') || weatherKey.includes('ثلج')
-              ? 'مثلجًا'
-              : weatherKey.includes('fog') || weatherKey.includes('ضباب')
-                ? 'ضبابيًا'
-                : weatherKey.includes('cloud') || weatherKey.includes('غائم')
-                  ? 'غائمًا'
-                  : 'صافيًا';
-      return isAr
-        ? `يبدو الطقس ${weatherAr} الآن حول ${npc.location}. الجو يمنح أوكهولو طابعًا مميزًا طوال اليوم.`
-        : `The sky feels quite ${weatherKey} around ${npc.location} right now—it certainly shapes the mood across Oakhollow.`;
-    }
-
-    if (
-      q.includes('quest') ||
-      q.includes('help') ||
-      q.includes('task') ||
-      q.includes('مهمة') ||
-      q.includes('مساعدة')
-    ) {
-      return isAr
-        ? `يمكنك دائمًا متابعة المهام الرسمية في تبويب «القصة والمهام»، أو إخباري بما يدور في ذهنك هنا في ${npc.location}.`
-        : `You can always check our official valley errands in the Story & Quests view, though I'm happy to chat while I'm at ${npc.location}.`;
-    }
-
-    if (isAr) {
-      switch (npc.role) {
-        case 'merchant':
-        case 'traveling_merchant':
-          return `مرحبًا بك في ${npc.location}! بصفتي ${npc.title}، أرتّب البضائع وأرحب بالمسافرين مثلك في هذا الوقت.`;
-        case 'farmer':
-          return `العمل في ${npc.location} لا يتوقف، لكنني أستمتع دائمًا بحديث لطيف مع المستكشفين العابرين.`;
-        case 'guard':
-          return `الطرق هادئة حول ${npc.location} الآن. ابقَ متيقظًا على الدروب ولا تتردد في زيارة الساحة إن احتجت استراحة.`;
-        case 'blacksmith':
-          return `الكور مشتعل هنا في ${npc.location}! أحضر لي خام الحديد أو نصولك البالية متى احتجت إلى الحدادة.`;
-        case 'hunter':
-          return `البرية هادئة قرب ${npc.location} اليوم. تذكّر دائمًا تفقد أثر الغزلان وتجهيز سهامك قبل الخروج.`;
-        case 'woodcutter':
-          return `رائحة الأخشاب الطازجة تملأ ${npc.location}! إن احتجت إلى الخشب لصنع سرير التخييم أو البناء فالأشجار حولنا وفيرة.`;
-        case 'elder':
-          return `مرحبًا بك يا رحّال في ${npc.location}. دروب الوادي ومستوطناته السبع تفتح أبوابها لكل مستكشف شجاع.`;
-        case 'healer':
-          return `أهلاً بك في ${npc.location}. أجهّز الأعشاب والإكسيرات لراحة المسافرين — لا تُجهد نفسك كثيرًا على الدروب.`;
-        case 'innkeeper':
-          return `تفضل بالاستراحة في ${npc.location}! الموقد دافئ والأخبار لا تنقطع بين المسافرين هنا.`;
-        case 'carpenter':
-          return `أعمل على تشكيل الأخشاب وصناعة الأثاث المتين هنا في ${npc.location}. كل قطعة خشب لها قيمتها!`;
-        case 'miner':
-          return `العروق المعدنية حول ${npc.location} غنية بالحديد والفحم. خذ مصباحك واحذر عند دخول الأنفاق.`;
-        case 'fisherman':
-          return `التيار هادئ اليوم عند ${npc.location}. الصبر هو سر الصيد الوفير على ضفاف هذا الوادي.`;
-        case 'villager':
-        default:
-          return `سعيد بلقائك قرب ${npc.location}! الحياة في وادي أوكهولو هادئة وجميلة في مثل هذا الوقت.`;
-      }
-    }
-
-    switch (npc.role) {
-      case 'merchant':
-      case 'traveling_merchant':
-        return `Welcome over to ${npc.location}! As ${npc.title}, I always enjoy trading valley news with curious travelers.`;
-      case 'farmer':
-        return `There's always plenty tending to do around ${npc.location}, though it's good to pause and share a word with a passing explorer.`;
-      case 'guard':
-        return `Everything looks steady near ${npc.location}. Keep your wits sharp on the outer trails, traveler.`;
-      case 'blacksmith':
-        return `The forge is glowing hot here at ${npc.location}! Bring iron ore or worn blades anytime you need steelwork.`;
-      case 'hunter':
-        return `The brush is calm near ${npc.location} today. Keep your bow strung and tread lightly on the forest trails.`;
-      case 'woodcutter':
-        return `Nothing beats the scent of fresh timber here at ${npc.location}! Plenty of sturdy wood out in the groves if you're crafting.`;
-      case 'elder':
-        return `Blessings on your travels at ${npc.location}. Every road across the valley holds stories waiting to be discovered.`;
-      case 'healer':
-        return `Welcome to ${npc.location}. I keep meadow-herb tonics ready for weary travelers—take good care on the trails.`;
-      case 'innkeeper':
-        return `Step by the hearth at ${npc.location}! Warm stew and friendly traveler tales are always waiting here.`;
-      case 'carpenter':
-        return `Shaping sturdy timber beams and camp gear here at ${npc.location}. Good joinery lasts a lifetime!`;
-      case 'miner':
-        return `Rich iron and coal veins run deep near ${npc.location}. Keep your lantern bright in the highland shafts.`;
-      case 'fisherman':
-        return `The currents are calm along ${npc.location} today. Patience always pays off by the water's edge.`;
-      case 'villager':
-      default:
-        return `Good to see you near ${npc.location}! Oakhollow always feels livelier when adventurers stop to chat.`;
-    }
+export function getSharedAIService(): AIService {
+  if (!sharedAIService) {
+    sharedAIService = new AIService();
   }
+  return sharedAIService;
 }

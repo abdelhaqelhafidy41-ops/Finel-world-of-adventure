@@ -27,8 +27,12 @@ import {
   type Language,
 } from '../game/i18n/translations';
 import type { AIService } from '../game/ai/AIService';
+import { AI_PROVIDER_CATALOG } from '../game/ai/AISettingsManager';
+import { getLocalizedAIErrorLabel } from '../game/ai/aiErrorLabels';
 import type {
   AIAvailabilityStatus,
+  AIErrorCode,
+  AINpcContext,
   AIWorldContext,
   NpcChatTurn,
 } from '../game/ai/aiTypes';
@@ -38,6 +42,7 @@ interface DialogueModalProps {
   lang: Language;
   aiService?: AIService | null;
   getAiWorldContext?: () => AIWorldContext;
+  getAiNpcContext?: (npcId: string, role: string) => Partial<AINpcContext>;
   canTrade?: boolean;
   canManageVillageDev?: boolean;
   onOpenTrade?: () => void;
@@ -76,6 +81,7 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
   lang,
   aiService = null,
   getAiWorldContext,
+  getAiNpcContext,
   canTrade = false,
   canManageVillageDev = false,
   onOpenTrade,
@@ -98,6 +104,7 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
   const [aiStatus, setAiStatus] = useState<AIAvailabilityStatus>(
     () => aiService?.getStatus() ?? 'disabled',
   );
+  const [lastAiErrorCode, setLastAiErrorCode] = useState<AIErrorCode>('none');
   const [chatHistory, setChatHistory] = useState<NpcChatTurn[]>(
     () => aiService?.getHistory(snapshot.npcId) ?? [],
   );
@@ -106,6 +113,7 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
 
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const sendingLockRef = useRef(false);
 
   useEffect(() => {
     setSelectedChoiceIdx(0);
@@ -113,12 +121,23 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
 
   useEffect(() => {
     if (!aiService) return;
+    let active = true;
+    aiService.cancelActiveRequest();
+    sendingLockRef.current = false;
+    setIsSending(false);
     setAiEnabled(aiService.isEnabled());
     setChatHistory(aiService.getHistory(snapshot.npcId));
     setAiStatus(aiService.getStatus());
+    setLastAiErrorCode(aiService.getLastErrorCode());
     void aiService.checkAvailability().then((status) => {
+      if (!active) return;
       setAiStatus(status);
+      setLastAiErrorCode(aiService.getLastErrorCode());
     });
+    return () => {
+      active = false;
+      aiService.cancelActiveRequest();
+    };
   }, [aiService, snapshot.npcId]);
 
   useEffect(() => {
@@ -210,24 +229,39 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
     setAiEnabled(next);
     const nextStatus = aiService.setEnabled(next);
     setAiStatus(nextStatus);
-    if (next) {
+    if (!next) {
+      setLastAiErrorCode('disabled');
+    } else {
+      setLastAiErrorCode('none');
       void aiService.checkAvailability(true).then((status) => {
         setAiStatus(status);
+        setLastAiErrorCode(aiService.getLastErrorCode());
       });
     }
   };
 
   const handleClearChat = () => {
     if (!aiService) return;
+    aiService.cancelActiveRequest();
+    sendingLockRef.current = false;
+    setIsSending(false);
     aiService.clearNpcMemory(snapshot.npcId);
     setChatHistory([]);
   };
 
+  const handleCancelAiSend = () => {
+    if (!aiService) return;
+    aiService.cancelActiveRequest();
+    sendingLockRef.current = false;
+    setIsSending(false);
+  };
+
   const handleSendAiMessage = async (overrideMessage?: string) => {
-    if (!aiService || isSending) return;
+    if (!aiService || sendingLockRef.current || isSending) return;
     const text = (overrideMessage ?? chatInput).trim();
     if (!text) return;
 
+    sendingLockRef.current = true;
     if (!overrideMessage) {
       setChatInput('');
     }
@@ -244,6 +278,10 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
           completedQuests: [],
         };
 
+    const extraNpc = getAiNpcContext
+      ? getAiNpcContext(snapshot.npcId, snapshot.npcRole)
+      : {};
+
     try {
       const result = await aiService.sendNpcMessage({
         npc: {
@@ -255,14 +293,19 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
           personality: snapshot.npcPersonality,
           routineLabel: snapshot.routineLabel,
           routinePeriod: snapshot.routinePeriod,
+          ...extraNpc,
         },
         playerMessage: text,
         worldContext,
         language: lang,
       });
-      setChatHistory(result.history);
-      setAiStatus(result.status);
+      if (!result.canceled) {
+        setChatHistory(result.history);
+        setAiStatus(result.status);
+        setLastAiErrorCode(result.errorCode);
+      }
     } finally {
+      sendingLockRef.current = false;
       setIsSending(false);
       window.setTimeout(() => inputRef.current?.focus(), 20);
     }
@@ -283,11 +326,17 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
           : t.questCompletedBadge
     : '';
 
+  const activeProviderId = aiService?.getActiveProviderId() ?? 'gemini';
+  const providerDisplayName =
+    lang === 'ar'
+      ? AI_PROVIDER_CATALOG[activeProviderId].nameAr.split('(')[0].trim()
+      : AI_PROVIDER_CATALOG[activeProviderId].nameEn;
+
   const aiStatusLabel =
     !aiEnabled || aiStatus === 'disabled'
       ? t.aiStatusDisabled
       : aiStatus === 'available'
-        ? t.aiStatusAvailable
+        ? t.aiStatusConnectedProvider(providerDisplayName)
         : t.aiStatusOffline;
 
   return (
@@ -575,7 +624,9 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
             )}
             {aiEnabled && aiStatus === 'unavailable' && (
               <div className="mb-2.5 px-3 py-2 rounded-lg bg-[#24291b] border border-[#4e5834] text-[11px] text-[#e5cf8b]">
-                {t.aiOfflineNote}
+                {lastAiErrorCode !== 'none'
+                  ? t.aiFallbackErrorNote(getLocalizedAIErrorLabel(lastAiErrorCode, t))
+                  : t.aiOfflineNote}
               </div>
             )}
 
@@ -602,6 +653,7 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
                       }`}
                     >
                       <div
+                        dir="auto"
                         className={`max-w-[88%] rounded-xl px-3 py-2 text-xs sm:text-sm leading-relaxed ${
                           isPlayer
                             ? 'bg-[#2a3f2f] border border-[#3e5e46] text-[#f5f8f2]'
@@ -626,9 +678,18 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
               )}
 
               {isSending && (
-                <div className="flex items-center gap-2 text-xs text-[#9eb4a2] px-1">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#7fe094]" />
-                  <span>{t.aiThinking(snapshot.npcName)}</span>
+                <div className="flex items-center justify-between gap-2 text-xs text-[#9eb4a2] px-1">
+                  <span className="inline-flex items-center gap-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#7fe094]" />
+                    <span>{t.aiThinking(snapshot.npcName)}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCancelAiSend}
+                    className="px-2 py-0.5 rounded bg-[#2a1a1a] hover:bg-[#3a2323] border border-[#5f3437] text-[10px] text-[#f2b3ae] cursor-pointer"
+                  >
+                    {t.aiCancelBtn}
+                  </button>
                 </div>
               )}
             </div>
