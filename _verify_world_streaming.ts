@@ -39,6 +39,7 @@ const mockCtx2d = {
   measureText: () => ({ width: 40 }),
   save: noop,
   restore: noop,
+  clip: noop,
   translate: noop,
   rotate: noop,
   scale: noop,

@@ -5,6 +5,18 @@ import { isWater } from '../world/WorldPlacementValidator';
 import type { VillageSiteRecord } from '../world/VillageManager';
 import type { PlayerBuiltStructure } from '../building/buildingTypes';
 import { getBlueprintById } from '../building/buildingCatalog';
+import {
+  buildChickenGeometries,
+  buildCowGeometries,
+  buildGoatGeometries,
+  buildSheepGeometries,
+  createAnimalCoatBumpTexture,
+  createCowCoatPatternTexture,
+  type ChickenGeometries,
+  type CowGeometries,
+  type GoatGeometries,
+  type SheepGeometries,
+} from '../wildlife/AnimalGeometrySculptor';
 import type {
   FarmAnimalRecord,
   FarmAnimalSpecies,
@@ -15,6 +27,8 @@ import { FARM_ANIMAL_SPECS } from './cropCatalog';
 interface MountedAnimalVisual {
   group: THREE.Group;
   headPivot: THREE.Group;
+  tailPivot: THREE.Group;
+  legPivots: THREE.Group[];
   phase: number;
   wanderAngle: number;
   wanderTimer: number;
@@ -26,6 +40,15 @@ interface FarmAnimalEntry {
   visual: MountedAnimalVisual | null;
 }
 
+function hashFarmId(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
 export class FarmAnimalManager {
   private readonly scene: THREE.Scene;
   private readonly rootGroup = new THREE.Group();
@@ -33,17 +56,22 @@ export class FarmAnimalManager {
   private readonly animals = new Map<string, FarmAnimalEntry>();
   private shadowsEnabled = true;
 
-  // Shared geometries & materials (disposed cleanly in dispose())
+  // Shared geometries, textures & materials (disposed cleanly in dispose())
   private readonly disposables: Array<{ dispose: () => void }> = [];
-  private readonly geoCache = new Map<string, THREE.BufferGeometry>();
 
-  private readonly matCowHide: THREE.MeshStandardMaterial;
-  private readonly matCowPatch: THREE.MeshStandardMaterial;
-  private readonly matSheepWool: THREE.MeshStandardMaterial;
+  private readonly chickenGeos: ChickenGeometries;
+  private readonly sheepGeos: SheepGeometries;
+  private readonly goatGeos: GoatGeometries;
+  private readonly cowGeos: CowGeometries;
+
+  private readonly cowHideMats: THREE.MeshStandardMaterial[];
+  private readonly cowHeadMats: THREE.MeshStandardMaterial[];
+  private readonly matSheepWool: THREE.MeshStandardMaterial[];
+  private readonly matSheepFace: THREE.MeshStandardMaterial[];
   private readonly matDarkHoof: THREE.MeshStandardMaterial;
-  private readonly matGoatCoat: THREE.MeshStandardMaterial;
+  private readonly matGoatCoat: THREE.MeshStandardMaterial[];
   private readonly matGoatBeard: THREE.MeshStandardMaterial;
-  private readonly matChickenBody: THREE.MeshStandardMaterial;
+  private readonly matChickenBody: THREE.MeshStandardMaterial[];
   private readonly matChickenComb: THREE.MeshStandardMaterial;
   private readonly matBeakHorn: THREE.MeshStandardMaterial;
   private readonly matUdder: THREE.MeshStandardMaterial;
@@ -54,28 +82,72 @@ export class FarmAnimalManager {
     this.rootGroup.name = 'DomesticFarmAnimals';
     this.scene.add(this.rootGroup);
 
-    this.matCowHide = new THREE.MeshStandardMaterial({ color: 0xf1ede4, roughness: 0.86 });
-    this.matCowPatch = new THREE.MeshStandardMaterial({ color: 0x3a2d24, roughness: 0.85 });
-    this.matSheepWool = new THREE.MeshStandardMaterial({ color: 0xf7f3e9, roughness: 0.96 });
-    this.matDarkHoof = new THREE.MeshStandardMaterial({ color: 0x35312c, roughness: 0.72 });
-    this.matGoatCoat = new THREE.MeshStandardMaterial({ color: 0xb99d7a, roughness: 0.88 });
+    const furBump = createAnimalCoatBumpTexture('fur');
+    const woolBump = createAnimalCoatBumpTexture('wool');
+    const featherBump = createAnimalCoatBumpTexture('feather');
+    const hideBump = createAnimalCoatBumpTexture('hide');
+    const cowTex0 = createCowCoatPatternTexture(0xf2eee6, 0x302620, 411, 'holstein');
+    const cowTex1 = createCowCoatPatternTexture(0xf2ebe0, 0x995838, 522, 'dappled');
+    const cowTex2 = createCowCoatPatternTexture(0x4b3527, 0xede6d8, 633, 'belted');
+    this.disposables.push(furBump, woolBump, featherBump, hideBump, cowTex0, cowTex1, cowTex2);
+
+    this.cowHideMats = [
+      new THREE.MeshStandardMaterial({ color: 0xffffff, map: cowTex0, bumpMap: hideBump, bumpScale: 0.008, roughness: 0.84 }),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, map: cowTex1, bumpMap: hideBump, bumpScale: 0.008, roughness: 0.84 }),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, map: cowTex2, bumpMap: hideBump, bumpScale: 0.008, roughness: 0.84 }),
+    ];
+    this.cowHeadMats = [
+      new THREE.MeshStandardMaterial({ color: 0xede7dc, bumpMap: hideBump, bumpScale: 0.007, roughness: 0.84 }),
+      new THREE.MeshStandardMaterial({ color: 0x995838, bumpMap: hideBump, bumpScale: 0.007, roughness: 0.84 }),
+      new THREE.MeshStandardMaterial({ color: 0x4b3527, bumpMap: hideBump, bumpScale: 0.007, roughness: 0.84 }),
+    ];
+    this.matSheepWool = [
+      new THREE.MeshStandardMaterial({ color: 0xf7f3e9, bumpMap: woolBump, bumpScale: 0.022, roughness: 0.96 }),
+      new THREE.MeshStandardMaterial({ color: 0xe6dfd1, bumpMap: woolBump, bumpScale: 0.022, roughness: 0.96 }),
+      new THREE.MeshStandardMaterial({ color: 0xd5ccc0, bumpMap: woolBump, bumpScale: 0.022, roughness: 0.96 }),
+    ];
+    this.matSheepFace = [
+      new THREE.MeshStandardMaterial({ color: 0x3f3a34, roughness: 0.82 }),
+      new THREE.MeshStandardMaterial({ color: 0x5c4a3c, roughness: 0.82 }),
+      new THREE.MeshStandardMaterial({ color: 0x35312c, roughness: 0.82 }),
+    ];
+    this.matDarkHoof = new THREE.MeshStandardMaterial({ color: 0x26221f, roughness: 0.42, metalness: 0.08 });
+    this.matGoatCoat = [
+      new THREE.MeshStandardMaterial({ color: 0xb99d7a, bumpMap: furBump, bumpScale: 0.012, roughness: 0.88 }),
+      new THREE.MeshStandardMaterial({ color: 0xddd4c6, bumpMap: furBump, bumpScale: 0.012, roughness: 0.88 }),
+      new THREE.MeshStandardMaterial({ color: 0x866d54, bumpMap: furBump, bumpScale: 0.012, roughness: 0.88 }),
+    ];
     this.matGoatBeard = new THREE.MeshStandardMaterial({ color: 0x5d4b3b, roughness: 0.9 });
-    this.matChickenBody = new THREE.MeshStandardMaterial({ color: 0xeadfce, roughness: 0.86 });
+    this.matChickenBody = [
+      new THREE.MeshStandardMaterial({ color: 0xeadfce, bumpMap: featherBump, bumpScale: 0.012, roughness: 0.86 }),
+      new THREE.MeshStandardMaterial({ color: 0xb86c3e, bumpMap: featherBump, bumpScale: 0.012, roughness: 0.85 }),
+      new THREE.MeshStandardMaterial({ color: 0x504b47, bumpMap: featherBump, bumpScale: 0.012, roughness: 0.85 }),
+    ];
     this.matChickenComb = new THREE.MeshStandardMaterial({ color: 0xc93832, roughness: 0.56 });
     this.matBeakHorn = new THREE.MeshStandardMaterial({ color: 0xdfb15b, roughness: 0.5 });
     this.matUdder = new THREE.MeshStandardMaterial({ color: 0xe3b1b1, roughness: 0.78 });
 
+    this.chickenGeos = buildChickenGeometries();
+    this.sheepGeos = buildSheepGeometries();
+    this.goatGeos = buildGoatGeometries();
+    this.cowGeos = buildCowGeometries();
+
     this.disposables.push(
-      this.matCowHide,
-      this.matCowPatch,
-      this.matSheepWool,
+      ...this.cowHideMats,
+      ...this.cowHeadMats,
+      ...this.matSheepWool,
+      ...this.matSheepFace,
       this.matDarkHoof,
-      this.matGoatCoat,
+      ...this.matGoatCoat,
       this.matGoatBeard,
-      this.matChickenBody,
+      ...this.matChickenBody,
       this.matChickenComb,
       this.matBeakHorn,
       this.matUdder,
+      ...Object.values(this.chickenGeos),
+      ...Object.values(this.sheepGeos),
+      ...Object.values(this.goatGeos),
+      ...Object.values(this.cowGeos),
     );
   }
 
@@ -309,7 +381,6 @@ export class FarmAnimalManager {
       entry.record.fedUntilWorldHours,
       totalWorldHours,
     ) + 8;
-    // Also nudge production slightly forward when fed
     entry.record.lastProducedWorldHours -= 1.25;
     this.syncInteractable(entry, totalWorldHours);
     return true;
@@ -363,7 +434,6 @@ export class FarmAnimalManager {
         const offZ = nz - rec.homeZ;
         const offDist = Math.hypot(offX, offZ);
         if (offDist > rec.penRadius) {
-          // Gently steer back toward pen center
           vis.wanderAngle = Math.atan2(rec.homeZ - rec.z, rec.homeX - rec.x);
           nx = rec.x + Math.cos(vis.wanderAngle) * speed * safeDt;
           nz = rec.z + Math.sin(vis.wanderAngle) * speed * safeDt;
@@ -374,10 +444,20 @@ export class FarmAnimalManager {
           rec.y = groundHeightAt(nx, nz);
           rec.yaw = Math.atan2(Math.cos(vis.wanderAngle), Math.sin(vis.wanderAngle));
         }
-        vis.headPivot.rotation.x = Math.sin(vis.phase * 1.4) * 0.18 + 0.1;
+
+        const stride = Math.sin(vis.phase * 1.9) * 0.34;
+        for (let l = 0; l < vis.legPivots.length; l++) {
+          const sign = l === 0 || l === 3 ? 1 : -1;
+          vis.legPivots[l].rotation.x = stride * sign;
+        }
+        vis.headPivot.rotation.x = Math.sin(vis.phase * 1.4) * 0.2 + 0.14;
+        vis.tailPivot.rotation.y = Math.sin(vis.phase * 2.4) * 0.16;
       } else {
-        // Gentle resting head pose at night
-        vis.headPivot.rotation.x = 0.25;
+        for (let l = 0; l < vis.legPivots.length; l++) {
+          vis.legPivots[l].rotation.x = 0;
+        }
+        vis.headPivot.rotation.x = 0.28;
+        vis.tailPivot.rotation.y = 0;
       }
 
       vis.group.position.set(rec.x, rec.y, rec.z);
@@ -389,7 +469,6 @@ export class FarmAnimalManager {
         inter.y = rec.y;
         inter.z = rec.z;
       }
-      // Refresh ready state text periodically (~every 2 seconds based on phase check)
       if (Math.floor(vis.phase) !== Math.floor(vis.phase - safeDt * 3.2)) {
         this.syncInteractable(entry, totalWorldHours);
       }
@@ -462,56 +541,18 @@ export class FarmAnimalManager {
     this.rootGroup.removeFromParent();
     this.disposables.forEach((d) => d.dispose());
     this.disposables.length = 0;
-    this.geoCache.clear();
   }
 
   // -------------------------------------------------------------------------
-  // Internal Visual Builders & Interactable Sync
+  // Internal Sculpted Visual Builders & Interactable Sync
   // -------------------------------------------------------------------------
-  private boxGeo(w: number, h: number, d: number): THREE.BufferGeometry {
-    const key = `b:${w.toFixed(2)}:${h.toFixed(2)}:${d.toFixed(2)}`;
-    let g = this.geoCache.get(key);
-    if (!g) {
-      g = new THREE.BoxGeometry(w, h, d);
-      this.geoCache.set(key, g);
-      this.disposables.push(g);
-    }
-    return g;
-  }
-
-  private cylGeo(rt: number, rb: number, h: number): THREE.BufferGeometry {
-    const key = `c:${rt.toFixed(2)}:${rb.toFixed(2)}:${h.toFixed(2)}`;
-    let g = this.geoCache.get(key);
-    if (!g) {
-      g = new THREE.CylinderGeometry(rt, rb, h, 7);
-      this.geoCache.set(key, g);
-      this.disposables.push(g);
-    }
-    return g;
-  }
-
-  private sphereGeo(r: number): THREE.BufferGeometry {
-    const key = `s:${r.toFixed(2)}`;
-    let g = this.geoCache.get(key);
-    if (!g) {
-      g = new THREE.SphereGeometry(r, 8, 7);
-      this.geoCache.set(key, g);
-      this.disposables.push(g);
-    }
-    return g;
-  }
-
-  private addPart(
+  private addMesh(
     parent: THREE.Object3D,
     geo: THREE.BufferGeometry,
     mat: THREE.Material,
-    x: number,
-    y: number,
-    z: number,
     castShadow = true,
   ): THREE.Mesh {
     const m = new THREE.Mesh(geo, mat);
-    m.position.set(x, y, z);
     m.userData.__origCastShadow = castShadow;
     m.userData.__origReceiveShadow = true;
     m.castShadow = castShadow && this.shadowsEnabled;
@@ -522,71 +563,128 @@ export class FarmAnimalManager {
 
   private mountAnimalVisual(entry: FarmAnimalEntry, totalWorldHours: number): void {
     const rec = entry.record;
+    const variant = hashFarmId(rec.id) % 3;
     const group = new THREE.Group();
     const headPivot = new THREE.Group();
+    const tailPivot = new THREE.Group();
+    const legPivots: THREE.Group[] = [];
 
     if (rec.species === 'chicken') {
-      const body = this.addPart(group, this.sphereGeo(0.18), this.matChickenBody, 0, 0.28, 0);
-      body.scale.set(0.85, 0.88, 1.25);
-      this.addPart(group, this.cylGeo(0.018, 0.018, 0.16), this.matBeakHorn, -0.06, 0.08, 0, false);
-      this.addPart(group, this.cylGeo(0.018, 0.018, 0.16), this.matBeakHorn, 0.06, 0.08, 0, false);
-      this.addPart(group, this.boxGeo(0.04, 0.12, 0.18), this.matChickenBody, -0.15, 0.3, 0);
-      this.addPart(group, this.boxGeo(0.04, 0.12, 0.18), this.matChickenBody, 0.15, 0.3, 0);
-      headPivot.position.set(0, 0.38, 0.18);
-      this.addPart(headPivot, this.sphereGeo(0.1), this.matChickenBody, 0, 0.06, 0);
-      this.addPart(headPivot, this.boxGeo(0.035, 0.07, 0.11), this.matChickenComb, 0, 0.16, 0, false);
-      this.addPart(headPivot, this.boxGeo(0.04, 0.04, 0.09), this.matBeakHorn, 0, 0.05, 0.1, false);
-      group.add(headPivot);
+      const featherMat = this.matChickenBody[variant];
+      this.addMesh(group, this.chickenGeos.body, featherMat);
+
+      const wingL = this.addMesh(group, this.chickenGeos.wingL, featherMat);
+      wingL.position.set(-0.135, 0.26, -0.01);
+      const wingR = this.addMesh(group, this.chickenGeos.wingR, featherMat);
+      wingR.position.set(0.135, 0.26, -0.01);
+
+      headPivot.position.set(0, 0.34, 0.15);
+      this.addMesh(headPivot, this.chickenGeos.head, featherMat);
+      this.addMesh(headPivot, this.chickenGeos.combAndWattles, this.matChickenComb, false);
+      this.addMesh(headPivot, this.chickenGeos.beak, this.matBeakHorn, false);
+      this.addMesh(headPivot, this.chickenGeos.eyes, this.matDarkHoof, false);
+
+      tailPivot.position.set(0, 0.31, -0.18);
+      this.addMesh(tailPivot, this.chickenGeos.tail, featherMat);
+
+      for (const lx of [-0.055, 0.055]) {
+        const legGrp = new THREE.Group();
+        legGrp.position.set(lx, 0.14, 0.01);
+        this.addMesh(legGrp, this.chickenGeos.thigh, featherMat);
+        this.addMesh(legGrp, this.chickenGeos.leg, this.matBeakHorn, false);
+        group.add(legGrp);
+        legPivots.push(legGrp);
+      }
+
+      group.add(headPivot, tailPivot);
     } else if (rec.species === 'sheep') {
-      const wool = this.addPart(group, this.sphereGeo(0.38), this.matSheepWool, 0, 0.55, 0);
-      wool.scale.set(0.92, 0.85, 1.32);
+      const woolMat = this.matSheepWool[variant];
+      const faceMat = this.matSheepFace[variant];
+      this.addMesh(group, this.sheepGeos.fleece, woolMat);
+
+      headPivot.position.set(0, 0.73, 0.47);
+      this.addMesh(headPivot, this.sheepGeos.head, faceMat);
+      this.addMesh(headPivot, this.sheepGeos.woolCap, woolMat);
+      this.addMesh(headPivot, this.sheepGeos.eyes, this.matDarkHoof, false);
+
+      tailPivot.position.set(0, 0.6, -0.5);
+      this.addMesh(tailPivot, this.sheepGeos.tail, woolMat);
+
       for (const [lx, lz] of [
-        [-0.17, 0.24],
-        [0.17, 0.24],
-        [-0.17, -0.24],
-        [0.17, -0.24],
+        [-0.14, 0.27],
+        [0.14, 0.27],
+        [-0.14, -0.27],
+        [0.14, -0.27],
       ]) {
-        this.addPart(group, this.cylGeo(0.045, 0.038, 0.36), this.matDarkHoof, lx, 0.18, lz);
+        const legGrp = new THREE.Group();
+        legGrp.position.set(lx, 0.42, lz);
+        this.addMesh(legGrp, this.sheepGeos.leg, faceMat);
+        this.addMesh(legGrp, this.sheepGeos.hoof, this.matDarkHoof, false);
+        group.add(legGrp);
+        legPivots.push(legGrp);
       }
-      headPivot.position.set(0, 0.62, 0.44);
-      this.addPart(headPivot, this.sphereGeo(0.15), this.matDarkHoof, 0, 0, 0.06);
-      this.addPart(headPivot, this.boxGeo(0.24, 0.06, 0.08), this.matDarkHoof, 0, 0.06, 0, false);
-      group.add(headPivot);
+
+      group.add(headPivot, tailPivot);
     } else if (rec.species === 'goat') {
-      this.addPart(group, this.boxGeo(0.42, 0.42, 0.92), this.matGoatCoat, 0, 0.56, 0);
+      const coatMat = this.matGoatCoat[variant];
+      this.addMesh(group, this.goatGeos.torso, coatMat);
+
+      headPivot.position.set(0, 0.72, 0.36);
+      this.addMesh(headPivot, this.goatGeos.head, coatMat);
+      this.addMesh(headPivot, this.goatGeos.beard, this.matGoatBeard, false);
+      this.addMesh(headPivot, this.goatGeos.horns, this.matBeakHorn, false);
+      this.addMesh(headPivot, this.goatGeos.eyes, this.matDarkHoof, false);
+
+      tailPivot.position.set(0, 0.65, -0.44);
+      this.addMesh(tailPivot, this.goatGeos.tail, coatMat);
+
       for (const [lx, lz] of [
-        [-0.15, 0.3],
-        [0.15, 0.3],
-        [-0.15, -0.3],
-        [0.15, -0.3],
+        [-0.12, 0.28],
+        [0.12, 0.28],
+        [-0.12, -0.28],
+        [0.12, -0.28],
       ]) {
-        this.addPart(group, this.cylGeo(0.048, 0.04, 0.4), this.matDarkHoof, lx, 0.2, lz);
+        const legGrp = new THREE.Group();
+        legGrp.position.set(lx, 0.44, lz);
+        this.addMesh(legGrp, this.goatGeos.leg, coatMat);
+        this.addMesh(legGrp, this.goatGeos.hoof, this.matDarkHoof, false);
+        group.add(legGrp);
+        legPivots.push(legGrp);
       }
-      headPivot.position.set(0, 0.72, 0.45);
-      this.addPart(headPivot, this.boxGeo(0.2, 0.22, 0.28), this.matGoatCoat, 0, 0.05, 0.08);
-      this.addPart(headPivot, this.boxGeo(0.06, 0.1, 0.08), this.matGoatBeard, 0, -0.09, 0.16, false);
-      this.addPart(headPivot, this.cylGeo(0.02, 0.035, 0.2), this.matBeakHorn, -0.07, 0.2, 0, false);
-      this.addPart(headPivot, this.cylGeo(0.02, 0.035, 0.2), this.matBeakHorn, 0.07, 0.2, 0, false);
-      group.add(headPivot);
+
+      group.add(headPivot, tailPivot);
     } else {
       // Cow
-      this.addPart(group, this.boxGeo(0.68, 0.64, 1.34), this.matCowHide, 0, 0.82, 0);
-      this.addPart(group, this.boxGeo(0.32, 0.36, 0.5), this.matCowPatch, -0.2, 0.88, -0.1, false);
-      this.addPart(group, this.boxGeo(0.28, 0.32, 0.4), this.matCowPatch, 0.22, 0.78, 0.24, false);
-      this.addPart(group, this.sphereGeo(0.14), this.matUdder, 0, 0.48, -0.24, false);
-      for (const [lx, lz] of [
-        [-0.22, 0.46],
-        [0.22, 0.46],
-        [-0.22, -0.46],
-        [0.22, -0.46],
-      ]) {
-        this.addPart(group, this.cylGeo(0.075, 0.06, 0.58), this.matDarkHoof, lx, 0.29, lz);
+      const hideMat = this.cowHideMats[variant];
+      const headMat = this.cowHeadMats[variant];
+      this.addMesh(group, this.cowGeos.torso, hideMat);
+      this.addMesh(group, this.cowGeos.udder, this.matUdder, false);
+
+      headPivot.position.set(0, 1.02, 0.58);
+      this.addMesh(headPivot, this.cowGeos.head, headMat);
+      this.addMesh(headPivot, this.cowGeos.muzzle, this.matUdder, false);
+      this.addMesh(headPivot, this.cowGeos.horns, this.matBeakHorn, false);
+      this.addMesh(headPivot, this.cowGeos.eyes, this.matDarkHoof, false);
+
+      tailPivot.position.set(0, 1.04, -0.66);
+      this.addMesh(tailPivot, this.cowGeos.tail, headMat);
+      this.addMesh(tailPivot, this.cowGeos.tailSwitch, this.matDarkHoof, false);
+
+      for (const [lx, lz, isFront] of [
+        [-0.19, 0.44, true],
+        [0.19, 0.44, true],
+        [-0.19, -0.44, false],
+        [0.19, -0.44, false],
+      ] as Array<[number, number, boolean]>) {
+        const legGrp = new THREE.Group();
+        legGrp.position.set(lx, 0.64, lz);
+        this.addMesh(legGrp, isFront ? this.cowGeos.frontLeg : this.cowGeos.hindLeg, headMat);
+        this.addMesh(legGrp, this.cowGeos.hoof, this.matDarkHoof, false);
+        group.add(legGrp);
+        legPivots.push(legGrp);
       }
-      headPivot.position.set(0, 0.94, 0.7);
-      this.addPart(headPivot, this.boxGeo(0.34, 0.34, 0.42), this.matCowHide, 0, 0, 0.1);
-      this.addPart(headPivot, this.cylGeo(0.02, 0.04, 0.2), this.matBeakHorn, -0.16, 0.22, 0.05, false);
-      this.addPart(headPivot, this.cylGeo(0.02, 0.04, 0.2), this.matBeakHorn, 0.16, 0.22, 0.05, false);
-      group.add(headPivot);
+
+      group.add(headPivot, tailPivot);
     }
 
     group.position.set(rec.x, rec.y, rec.z);
@@ -597,6 +695,8 @@ export class FarmAnimalManager {
     entry.visual = {
       group,
       headPivot,
+      tailPivot,
+      legPivots,
       phase: Math.random() * Math.PI * 2,
       wanderAngle: Math.random() * Math.PI * 2,
       wanderTimer: 1 + Math.random() * 2,

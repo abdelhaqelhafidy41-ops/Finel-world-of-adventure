@@ -732,6 +732,7 @@ export abstract class NPCBase {
       config.role,
       assets,
       this.rand() * Math.PI * 2,
+      config.id,
     );
     this.rig.root.position.copy(this.position);
     this.rig.root.rotation.y = this.yaw;
