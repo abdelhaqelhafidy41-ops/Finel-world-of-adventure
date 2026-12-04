@@ -286,7 +286,7 @@ export function createCowCoatPatternTexture(
  * Helper to create a sculpted tapered quadruped leg oriented from hip socket (y = 0)
  * straight down to ground contact (y = -height), with optional back-leg hock curve.
  */
-function buildSculptedQuadrupedLeg(options: {
+export function buildSculptedQuadrupedLeg(options: {
   height: number;
   upperRx: number;
   upperRz: number;
@@ -330,7 +330,7 @@ function buildSculptedQuadrupedLeg(options: {
 /**
  * Sculpted dark cloven hoof or paw tip sitting flush at y = -legHeight.
  */
-function buildSculptedHoofOrPaw(
+export function buildSculptedHoofOrPaw(
   rx: number,
   height: number,
   rzFront: number,
@@ -882,7 +882,7 @@ export interface BirdGeometries {
   leg: THREE.BufferGeometry;
 }
 
-function buildAvianWing(side: -1 | 1): THREE.BufferGeometry {
+export function buildAvianWing(side: -1 | 1): THREE.BufferGeometry {
   // Cambered airfoil wing extending outward along side * X from shoulder (0,0,0) to tip
   const wingSpanPts = [
     new THREE.Vector3(0, 0, 0),
@@ -1407,6 +1407,7 @@ export interface GoatGeometries {
   head: THREE.BufferGeometry;
   beard: THREE.BufferGeometry;
   horns: THREE.BufferGeometry;
+  ibexHorns: THREE.BufferGeometry;
   eyes: THREE.BufferGeometry;
   tail: THREE.BufferGeometry;
   leg: THREE.BufferGeometry;
@@ -1539,7 +1540,27 @@ export function buildGoatGeometries(): GoatGeometries {
   });
   const hoof = buildSculptedHoofOrPaw(0.032, 0.045, 0.042, 0.032, -0.44);
 
-  return { torso, head, beard, horns, eyes, tail, leg, hoof };
+  const ibexParts: THREE.BufferGeometry[] = [];
+  for (const s of [-1, 1]) {
+    ibexParts.push(
+      buildSweptLockGeometry(
+        [
+          new THREE.Vector3(s * 0.052, 0.295, 0.135),
+          new THREE.Vector3(s * 0.095, 0.44, 0.11),
+          new THREE.Vector3(s * 0.135, 0.56, -0.02),
+          new THREE.Vector3(s * 0.145, 0.54, -0.18),
+          new THREE.Vector3(s * 0.125, 0.43, -0.26),
+        ],
+        [0.028, 0.024, 0.02, 0.014, 0.006],
+        [0.032, 0.028, 0.024, 0.016, 0.007],
+        8,
+        8,
+      ),
+    );
+  }
+  const ibexHorns = mergeSubGeometries(ibexParts);
+
+  return { torso, head, beard, horns, ibexHorns, eyes, tail, leg, hoof };
 }
 
 /**

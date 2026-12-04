@@ -5996,6 +5996,9 @@ export class GameEngine {
           this.emitHud();
         }
       },
+      onAnimalVocalize: (_animalId, species, behaviorState, x, y, z) => {
+        this.sound.playAnimalVocalize(species, behaviorState, { x, y, z });
+      },
     });
   }
 

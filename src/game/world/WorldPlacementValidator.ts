@@ -720,22 +720,43 @@ export function isValidNPCSpawnLocation(
 }
 
 /**
- * Validates wildlife home coordinates (non-bird terrestrial species stay strictly on land).
+ * Validates wildlife home coordinates:
+ * - Avians (`bird`, `eagle`) fly over land & steeper mountain cliffs
+ * - Aquatic (`fish`) require submerged water (`WATER_LEVEL - h >= 0.65`)
+ * - Amphibious (`duck`, `frog`, `turtle`, `crocodile`) allow shorelines and shallow water edges
+ * - Terrestrial wildlife stays strictly on walkable dry land
  */
 export function isValidAnimalSpawnLocation(
   x: number,
   z: number,
   species: AnimalSpecies | string,
 ): boolean {
-  if (Math.hypot(x, z) > PLAYABLE_RADIUS - 35) return false;
-  if (species === 'bird') {
-    const h = groundHeightAt(x, z);
-    return h >= WATER_LEVEL + 0.5 && groundSlopeAt(x, z, h) <= 0.55;
-  }
+  if (Math.hypot(x, z) > PLAYABLE_RADIUS - 30) return false;
   const h = groundHeightAt(x, z);
+  if (species === 'bird' || species === 'eagle') {
+    const maxSlope = species === 'eagle' ? 0.72 : 0.55;
+    return h >= WATER_LEVEL + 0.4 && groundSlopeAt(x, z, h) <= maxSlope;
+  }
+  if (species === 'fish') {
+    return h <= WATER_LEVEL - 0.65 && (isWater(x, z, h) || h < WATER_LEVEL - 0.65);
+  }
+  if (
+    species === 'duck' ||
+    species === 'frog' ||
+    species === 'turtle' ||
+    species === 'crocodile'
+  ) {
+    return (
+      h >= WATER_LEVEL - 0.85 &&
+      h <= WATER_LEVEL + 2.4 &&
+      groundSlopeAt(x, z, h) <= 0.4
+    );
+  }
   if (!isLand(x, z, 0.75, h)) return false;
-  if (getHydrologyClearance(x, z) < 3.5) return false;
-  if (groundSlopeAt(x, z, h) > 0.38) return false;
+  if (getHydrologyClearance(x, z) < 3.0) return false;
+  const maxSlope =
+    species === 'goat' || species === 'reindeer' || species === 'polar_bear' ? 0.54 : 0.38;
+  if (groundSlopeAt(x, z, h) > maxSlope) return false;
   return true;
 }
 

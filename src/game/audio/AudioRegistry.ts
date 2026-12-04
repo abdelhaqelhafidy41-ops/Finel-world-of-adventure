@@ -146,7 +146,22 @@ export type AudioCueId =
   | 'env_water'
   | 'env_rain'
   | 'env_storm'
-  | 'env_night';
+  | 'env_night'
+  // 11. Spatial Wildlife Vocalizations
+  | 'wildlife_wolf_howl'
+  | 'wildlife_bear_growl'
+  | 'wildlife_bird_chirp'
+  | 'wildlife_eagle_cry'
+  | 'wildlife_duck_quack'
+  | 'wildlife_frog_ribbit'
+  | 'wildlife_deer_call'
+  | 'wildlife_boar_grunt'
+  | 'wildlife_goat_bleat'
+  | 'wildlife_camel_grunt'
+  | 'wildlife_croc_hiss'
+  | 'wildlife_cow_moo'
+  | 'wildlife_sheep_baa'
+  | 'wildlife_chicken_cluck';
 
 export interface AudioCueDefinition {
   id: AudioCueId;
@@ -303,6 +318,22 @@ export const AUDIO_CUE_REGISTRY: Record<AudioCueId, AudioCueDefinition> = {
   env_rain: def('env_rain', 'environment', 'LOW', { variantCount: 1, baseGain: 0.22, bus: 'ambient', looping: true, minIntervalMs: 0, maxDistance: 120 }),
   env_storm: def('env_storm', 'environment', 'LOW', { variantCount: 1, baseGain: 0.25, bus: 'ambient', looping: true, minIntervalMs: 0, maxDistance: 120 }),
   env_night: def('env_night', 'environment', 'LOW', { variantCount: 1, baseGain: 0.10, bus: 'ambient', looping: true, minIntervalMs: 0, maxDistance: 120 }),
+
+  // 11. Spatial Wildlife Vocalizations
+  wildlife_wolf_howl: def('wildlife_wolf_howl', 'environment', 'MEDIUM', { variantCount: 4, baseGain: 0.13, bus: 'ambient', minIntervalMs: 5500, refDistance: 5, maxDistance: 72, rolloff: 0.08 }),
+  wildlife_bear_growl: def('wildlife_bear_growl', 'combat', 'MEDIUM', { variantCount: 4, baseGain: 0.16, bus: 'effects', minIntervalMs: 3800, refDistance: 4.5, maxDistance: 54, rolloff: 0.10 }),
+  wildlife_bird_chirp: def('wildlife_bird_chirp', 'environment', 'LOW', { variantCount: 5, baseGain: 0.09, bus: 'ambient', minIntervalMs: 2400, refDistance: 3.5, maxDistance: 44, rolloff: 0.12 }),
+  wildlife_eagle_cry: def('wildlife_eagle_cry', 'environment', 'MEDIUM', { variantCount: 3, baseGain: 0.13, bus: 'ambient', minIntervalMs: 5500, refDistance: 6, maxDistance: 78, rolloff: 0.07 }),
+  wildlife_duck_quack: def('wildlife_duck_quack', 'environment', 'LOW', { variantCount: 4, baseGain: 0.10, bus: 'ambient', minIntervalMs: 3200, refDistance: 3.5, maxDistance: 42, rolloff: 0.12 }),
+  wildlife_frog_ribbit: def('wildlife_frog_ribbit', 'environment', 'LOW', { variantCount: 4, baseGain: 0.09, bus: 'ambient', minIntervalMs: 3000, refDistance: 3.0, maxDistance: 36, rolloff: 0.14 }),
+  wildlife_deer_call: def('wildlife_deer_call', 'environment', 'LOW', { variantCount: 3, baseGain: 0.10, bus: 'ambient', minIntervalMs: 5000, refDistance: 4.0, maxDistance: 46, rolloff: 0.12 }),
+  wildlife_boar_grunt: def('wildlife_boar_grunt', 'environment', 'LOW', { variantCount: 4, baseGain: 0.12, bus: 'effects', minIntervalMs: 3600, refDistance: 3.5, maxDistance: 40, rolloff: 0.12 }),
+  wildlife_goat_bleat: def('wildlife_goat_bleat', 'environment', 'LOW', { variantCount: 3, baseGain: 0.11, bus: 'ambient', minIntervalMs: 4500, refDistance: 4.0, maxDistance: 48, rolloff: 0.11 }),
+  wildlife_camel_grunt: def('wildlife_camel_grunt', 'environment', 'LOW', { variantCount: 3, baseGain: 0.12, bus: 'ambient', minIntervalMs: 4800, refDistance: 4.0, maxDistance: 48, rolloff: 0.11 }),
+  wildlife_croc_hiss: def('wildlife_croc_hiss', 'combat', 'MEDIUM', { variantCount: 3, baseGain: 0.14, bus: 'effects', minIntervalMs: 3600, refDistance: 3.5, maxDistance: 42, rolloff: 0.12 }),
+  wildlife_cow_moo: def('wildlife_cow_moo', 'environment', 'LOW', { variantCount: 3, baseGain: 0.12, bus: 'ambient', minIntervalMs: 5200, refDistance: 4.0, maxDistance: 48, rolloff: 0.11 }),
+  wildlife_sheep_baa: def('wildlife_sheep_baa', 'environment', 'LOW', { variantCount: 3, baseGain: 0.11, bus: 'ambient', minIntervalMs: 4500, refDistance: 3.5, maxDistance: 44, rolloff: 0.12 }),
+  wildlife_chicken_cluck: def('wildlife_chicken_cluck', 'environment', 'LOW', { variantCount: 4, baseGain: 0.10, bus: 'ambient', minIntervalMs: 3400, refDistance: 3.0, maxDistance: 34, rolloff: 0.14 }),
 };
 
 const missingCueWarnings = new Set<string>();

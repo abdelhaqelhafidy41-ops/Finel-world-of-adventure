@@ -1,4 +1,5 @@
 import type * as THREE from 'three';
+import type { AnimalBehaviorState, AnimalSpecies } from '../wildlife/wildlifeTypes';
 import {
   type AudioCueDefinition,
   type AudioCueId,
@@ -1111,6 +1112,7 @@ export class SoundEngine {
   private estimateCueDurationMs(cueId: AudioCueId): number {
     if (cueId.startsWith('footstep_')) return 130;
     if (cueId.startsWith('break_')) return 340;
+    if (cueId.startsWith('wildlife_')) return 480;
     if (cueId === 'chest_open' || cueId === 'door_open' || cueId === 'door_close') return 320;
     if (cueId === 'pickup_quest' || cueId === 'enemy_death' || cueId === 'player_death') return 320;
     return 210;
@@ -1491,6 +1493,83 @@ export class SoundEngine {
 
   public playAnimalHappy(pos?: SpatialAudioPosition): void {
     this.playCue('animal_happy', { position: pos });
+  }
+
+  public playAnimalVocalize(
+    species: AnimalSpecies,
+    behaviorState: AnimalBehaviorState,
+    pos: SpatialAudioPosition,
+  ): void {
+    const aggressive = behaviorState === 'chase' || behaviorState === 'alert';
+    const intensity = aggressive ? 1.18 : 0.85;
+    switch (species) {
+      case 'wolf':
+        this.playCue('wildlife_wolf_howl', { position: pos, intensity });
+        break;
+      case 'fox':
+        this.playCue('wildlife_wolf_howl', { position: pos, intensity: intensity * 0.68, pitchScale: 1.52 });
+        break;
+      case 'bear':
+        this.playCue('wildlife_bear_growl', { position: pos, intensity });
+        break;
+      case 'polar_bear':
+        this.playCue('wildlife_bear_growl', { position: pos, intensity: intensity * 1.08, pitchScale: 0.86 });
+        break;
+      case 'boar':
+        this.playCue('wildlife_boar_grunt', { position: pos, intensity });
+        break;
+      case 'bird':
+      case 'squirrel':
+        this.playCue('wildlife_bird_chirp', {
+          position: pos,
+          intensity: species === 'squirrel' ? intensity * 0.72 : intensity,
+          pitchScale: species === 'squirrel' ? 1.28 : 1.0,
+        });
+        break;
+      case 'eagle':
+        this.playCue('wildlife_eagle_cry', { position: pos, intensity });
+        break;
+      case 'duck':
+        this.playCue('wildlife_duck_quack', { position: pos, intensity });
+        break;
+      case 'frog':
+        this.playCue('wildlife_frog_ribbit', { position: pos, intensity });
+        break;
+      case 'deer':
+      case 'reindeer':
+        this.playCue('wildlife_deer_call', {
+          position: pos,
+          intensity,
+          pitchScale: species === 'reindeer' ? 0.82 : 1.0,
+        });
+        break;
+      case 'goat':
+        this.playCue('wildlife_goat_bleat', { position: pos, intensity });
+        break;
+      case 'camel':
+        this.playCue('wildlife_camel_grunt', { position: pos, intensity });
+        break;
+      case 'crocodile':
+      case 'snake':
+      case 'scorpion':
+        this.playCue('wildlife_croc_hiss', {
+          position: pos,
+          intensity: species === 'crocodile' ? intensity : intensity * 0.72,
+          pitchScale: species === 'snake' ? 1.45 : species === 'scorpion' ? 1.7 : 0.92,
+        });
+        break;
+      case 'cow':
+        this.playCue('wildlife_cow_moo', { position: pos, intensity });
+        break;
+      case 'sheep':
+        this.playCue('wildlife_sheep_baa', { position: pos, intensity });
+        break;
+      case 'chicken':
+        this.playCue('wildlife_chicken_cluck', { position: pos, intensity });
+        break;
+      default:
+        break;
+    }
   }
 
   public playVillageUpgrade(pos?: SpatialAudioPosition): void {
@@ -1957,6 +2036,103 @@ export class SoundEngine {
     if (id === 'footstep_water') {
       this.synthNoiseSweep(out, (680 + variant * 40) * pitch, 280 * pitch, 1.0, gScale * 0.95, 0.125, 'lowpass', false);
       this.synthTone(out, 'sine', 310 * pitch, 190 * pitch, gScale * 0.35, 0.07);
+      return;
+    }
+
+    // --- 11. SPATIAL WILDLIFE VOCALIZATIONS ---
+    if (id === 'wildlife_wolf_howl') {
+      const now = this.ctx.currentTime;
+      const base = (310 + variant * 28) * pitch;
+      this.synthTone(out, 'triangle', base, base * 1.48, gScale * 0.78, 0.28, now);
+      this.synthTone(out, 'sine', base * 1.48, base * 1.12, gScale * 0.68, 0.36, now + 0.22);
+      return;
+    }
+    if (id === 'wildlife_bear_growl') {
+      const now = this.ctx.currentTime;
+      const base = (86 + variant * 8) * pitch;
+      this.synthTone(out, 'sawtooth', base, base * 0.68, gScale * 0.72, 0.34, now);
+      this.synthNoiseSweep(out, 320 * pitch, 140 * pitch, 1.8, gScale * 0.52, 0.28, 'bandpass', false);
+      return;
+    }
+    if (id === 'wildlife_bird_chirp') {
+      const now = this.ctx.currentTime;
+      const f = (1950 + variant * 240) * pitch;
+      this.synthTone(out, 'sine', f, f * 1.32, gScale * 0.85, 0.065, now);
+      this.synthTone(out, 'sine', f * 1.15, f * 0.88, gScale * 0.75, 0.08, now + 0.08);
+      return;
+    }
+    if (id === 'wildlife_eagle_cry') {
+      const now = this.ctx.currentTime;
+      const f = (2450 + variant * 180) * pitch;
+      this.synthTone(out, 'triangle', f, f * 0.74, gScale * 0.82, 0.26, now);
+      this.synthNoiseSweep(out, f * 1.05, f * 0.7, 3.2, gScale * 0.28, 0.22, 'bandpass', false);
+      return;
+    }
+    if (id === 'wildlife_duck_quack') {
+      const now = this.ctx.currentTime;
+      const f = (460 + variant * 32) * pitch;
+      this.synthTone(out, 'sawtooth', f, f * 0.78, gScale * 0.68, 0.09, now);
+      this.synthTone(out, 'sawtooth', f * 0.96, f * 0.72, gScale * 0.62, 0.1, now + 0.12);
+      return;
+    }
+    if (id === 'wildlife_frog_ribbit') {
+      const now = this.ctx.currentTime;
+      const f = (210 + variant * 24) * pitch;
+      this.synthTone(out, 'triangle', f * 0.75, f * 1.65, gScale * 0.82, 0.075, now);
+      this.synthTone(out, 'triangle', f * 0.8, f * 1.78, gScale * 0.78, 0.085, now + 0.11);
+      return;
+    }
+    if (id === 'wildlife_deer_call') {
+      const now = this.ctx.currentTime;
+      const f = (380 + variant * 35) * pitch;
+      this.synthTone(out, 'triangle', f, f * 0.82, gScale * 0.72, 0.24, now);
+      return;
+    }
+    if (id === 'wildlife_boar_grunt') {
+      const now = this.ctx.currentTime;
+      const f = (125 + variant * 14) * pitch;
+      this.synthTone(out, 'sawtooth', f, f * 0.72, gScale * 0.68, 0.13, now);
+      this.synthTone(out, 'sawtooth', f * 1.05, f * 0.78, gScale * 0.62, 0.11, now + 0.15);
+      return;
+    }
+    if (id === 'wildlife_goat_bleat') {
+      const now = this.ctx.currentTime;
+      const f = (310 + variant * 26) * pitch;
+      this.synthTone(out, 'sawtooth', f, f * 0.88, gScale * 0.6, 0.22, now);
+      this.synthTone(out, 'triangle', f * 1.02, f * 0.9, gScale * 0.45, 0.22, now + 0.02);
+      return;
+    }
+    if (id === 'wildlife_camel_grunt') {
+      const now = this.ctx.currentTime;
+      const f = (96 + variant * 10) * pitch;
+      this.synthTone(out, 'sawtooth', f * 0.92, f * 1.15, gScale * 0.66, 0.28, now);
+      this.synthNoiseSweep(out, 260 * pitch, 140 * pitch, 1.4, gScale * 0.45, 0.24, 'bandpass', false);
+      return;
+    }
+    if (id === 'wildlife_croc_hiss') {
+      this.synthNoiseSweep(out, (1500 + variant * 220) * pitch, 640 * pitch, 2.2, gScale * 0.95, 0.26, 'bandpass', false);
+      this.synthTone(out, 'sawtooth', 78 * pitch, 56 * pitch, gScale * 0.42, 0.18);
+      return;
+    }
+    if (id === 'wildlife_cow_moo') {
+      const now = this.ctx.currentTime;
+      const f = (138 + variant * 12) * pitch;
+      this.synthTone(out, 'sawtooth', f, f * 0.84, gScale * 0.68, 0.36, now);
+      this.synthTone(out, 'sine', f, f * 0.85, gScale * 0.48, 0.36, now);
+      return;
+    }
+    if (id === 'wildlife_sheep_baa') {
+      const now = this.ctx.currentTime;
+      const f = (255 + variant * 22) * pitch;
+      this.synthTone(out, 'sawtooth', f, f * 0.86, gScale * 0.58, 0.24, now);
+      return;
+    }
+    if (id === 'wildlife_chicken_cluck') {
+      const now = this.ctx.currentTime;
+      const f = (620 + variant * 48) * pitch;
+      this.synthTone(out, 'triangle', f, f * 0.72, gScale * 0.72, 0.055, now);
+      this.synthTone(out, 'triangle', f * 1.06, f * 0.78, gScale * 0.68, 0.06, now + 0.08);
+      this.synthTone(out, 'triangle', f * 0.95, f * 1.12, gScale * 0.64, 0.075, now + 0.17);
       return;
     }
   }

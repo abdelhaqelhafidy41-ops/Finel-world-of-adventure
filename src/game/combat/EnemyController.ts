@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   PLAYABLE_RADIUS,
   WATER_LEVEL,
+  getBiomeAt,
   groundHeightAt,
   groundSlopeAt,
 } from '../math/noise';
@@ -356,6 +357,12 @@ export class EnemyController implements CombatTarget {
       archetype.id,
       assets,
       isSoftwareGl,
+      {
+        seed: config.seed,
+        id: config.id,
+        biome: getBiomeAt(config.x, config.z),
+        archetypeName: archetype.name,
+      },
     );
     this.rig.root.position.copy(this.position);
     this.rig.root.rotation.set(this.initialRotationX, this.yaw, this.initialRotationZ);
@@ -912,7 +919,10 @@ export class EnemyController implements CombatTarget {
               ? 2
               : 1;
         if (animStride === 1 || this.frameTick % animStride === 0) {
-          this.rig.updateAnimation(dt * animStride, elapsed, this.state, horizSpeed, 0);
+          this.rig.updateAnimation(dt * animStride, elapsed, this.state, horizSpeed, 0, {
+            attackState: this.attackState,
+            bossPhase: this.bossPhase,
+          });
           const showBar =
             this.health.getHealthRatio() < 0.999 || distSqToViewer <= 16.5 * 16.5;
           this.rig.updateHealthBar(this.health.getHealthRatio(), showBar, camera);
@@ -1139,6 +1149,10 @@ export class EnemyController implements CombatTarget {
           this.state,
           horizSpeed,
           0,
+          {
+            attackState: this.attackState,
+            bossPhase: this.bossPhase,
+          },
         );
         const showBar =
           this.health.getHealthRatio() < 0.999 || distSqToViewer <= 16.5 * 16.5;
