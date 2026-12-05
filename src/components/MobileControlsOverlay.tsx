@@ -43,6 +43,8 @@ import {
   type MobileButtonVisibility,
   type MobileControlId,
   type MobileControlSettings,
+  type TransportActionKind,
+  type TransportHudActionButton,
 } from '../game/types';
 import {
   UI_TEXT,
@@ -72,6 +74,8 @@ interface MobileControlsOverlayProps {
   nearbyPlayerStructureId?: string | null;
   onToggleBuildMode?: () => void;
   onOpenStructureManage?: () => void;
+  transportActions?: TransportHudActionButton[];
+  onTransportAction?: (action: TransportActionKind) => void;
 }
 
 interface ActiveDragState {
@@ -118,6 +122,8 @@ export const MobileControlsOverlay: React.FC<MobileControlsOverlayProps> = ({
   nearbyPlayerStructureId = null,
   onToggleBuildMode,
   onOpenStructureManage,
+  transportActions = [],
+  onTransportAction,
 }) => {
   const t = UI_TEXT[lang];
   const isRtl = lang === 'ar';
@@ -1758,6 +1764,20 @@ export const MobileControlsOverlay: React.FC<MobileControlsOverlayProps> = ({
               <span className="text-[11px] font-display font-bold">{t.buildManageBtn}</span>
             </button>
           )}
+          {onTransportAction &&
+            transportActions.slice(0, 2).map((act) => (
+              <button
+                key={act.action}
+                type="button"
+                data-testid={`mobile-transport-btn-${act.action}`}
+                onClick={() => onTransportAction(act.action)}
+                className="min-w-[44px] min-h-[44px] px-3 py-2 rounded-xl bg-[#16271d]/92 border border-[#e5a93c]/55 text-[#f6e8c8] inline-flex items-center gap-1.5 shadow-lg cursor-pointer"
+              >
+                <span className="text-[11px] font-display font-bold">
+                  {isRtl ? act.labelAr : act.label}
+                </span>
+              </button>
+            ))}
         </div>
       )}
 

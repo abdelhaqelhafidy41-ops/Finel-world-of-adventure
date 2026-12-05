@@ -11,17 +11,33 @@ import {
 } from '../world/WorldPlacementValidator';
 import { sampleWalkableBridgeHeight } from '../world/BridgeSystem';
 import type { WorldEntitySnapshot } from '../../../shared/multiplayerProtocol';
+import { getAnimalDefinition } from './AnimalDefinitions';
+import {
+  applyFeedingStaminaBoost,
+  createInitialAnimalStamina,
+  stepAnimalStamina,
+  type AnimalStaminaState,
+} from './AnimalStaminaSystem';
 import type { AnimalRig } from './AnimalRig';
 import type {
+  AnimalAgeStage,
   AnimalBehaviorState,
   AnimalBlackboard,
+  AnimalCapability,
   AnimalConfig,
   AnimalDiet,
+  AnimalGender,
+  AnimalOwnershipState,
   AnimalSpecies,
   AnimalTraits,
   NearbyAnimalEntry,
   WildlifeTickContext,
 } from './wildlifeTypes';
+
+export interface AnimalPackSlot {
+  itemId: string;
+  quantity: number;
+}
 
 const _nearbyScratch: NearbyAnimalEntry[] = [];
 
@@ -56,13 +72,15 @@ export abstract class Animal {
 
   public readonly homeX: number;
   public readonly homeZ: number;
-  public readonly scale: number;
+  public readonly baseScale: number;
+  public scale: number;
   public readonly variant: number;
   public readonly seedPhase: number;
 
   public readonly position = new THREE.Vector3();
   public readonly velocity = new THREE.Vector3();
   public yaw: number;
+  public turnRate = 0;
   public behaviorState: AnimalBehaviorState = 'idle';
   public readonly blackboard: AnimalBlackboard;
 
@@ -70,6 +88,24 @@ export abstract class Animal {
   public readonly maxHp: number;
   public isDead = false;
   public deathAge = 0;
+
+  // Unified Transport, Taming, Lifecycle, Gear & Stamina State
+  public ownershipState: AnimalOwnershipState = 'wild';
+  public ownerPlayerId: string | null = null;
+  public riderPlayerId: string | null = null;
+  public leaderPlayerId: string | null = null;
+  public cartId: string | null = null;
+  public ageStage: AnimalAgeStage = 'adult';
+  public gender: AnimalGender = 'male';
+  public maturityProgressHours = 0;
+  public tameProgress = 0;
+  public hasSaddle = false;
+  public hasSaddlebags = false;
+  public hasHalter = false;
+  public hasHarness = false;
+  public staminaState: AnimalStaminaState;
+  public packInventory: Array<AnimalPackSlot | null> = [];
+  public customName?: string;
 
   public rig: AnimalRig | null = null;
   public altitude = 0;
@@ -91,6 +127,7 @@ export abstract class Animal {
   private remoteTargetAltitude = 0;
   private remoteTargetYaw = 0;
   private hasRemoteTarget = false;
+  private lastKnownWorldHours: number | null = null;
 
   protected constructor(config: AnimalConfig, traits: AnimalTraits) {
     this.id = config.id;
@@ -104,6 +141,21 @@ export abstract class Animal {
     this.seedPhase = this.nextRand() * Math.PI * 2;
     this.vocalCooldown = 4 + this.nextRand() * 14;
 
+    const def = getAnimalDefinition(config.species);
+    this.staminaState = createInitialAnimalStamina(config.species);
+    this.ageStage = config.ageStage ?? 'adult';
+    this.gender =
+      config.gender ??
+      (def.supportedGenders.length > 1 && this.nextRand() < 0.5
+        ? def.supportedGenders[1]
+        : def.supportedGenders[0]);
+    if (this.ageStage === 'adult') {
+      this.maturityProgressHours = def.maturityHours;
+    }
+    if (def.cargoSlots > 0) {
+      this.packInventory = new Array<AnimalPackSlot | null>(def.cargoSlots).fill(null);
+    }
+
     const rawH =
       typeof config.y === 'number' && Number.isFinite(config.y)
         ? config.y
@@ -116,7 +168,7 @@ export abstract class Animal {
       const bedY = Math.min(rawH, WATER_LEVEL - 0.6);
       const subY = Math.max(bedY + 0.25, WATER_LEVEL - swimDepth);
       this.position.set(this.homeX, Math.min(WATER_LEVEL - 0.35, subY), this.homeZ);
-    } else if (traits.canSwim) {
+    } else if (traits.canSwim && traits.habitat === 'amphibious') {
       this.homeX = config.home.x;
       this.homeZ = config.home.z;
       const startY = rawH < WATER_LEVEL - 0.06 ? WATER_LEVEL - 0.05 : rawH;
@@ -135,7 +187,8 @@ export abstract class Animal {
       this.position.set(this.homeX, rawH, this.homeZ);
     }
 
-    this.scale = config.scale ?? 1;
+    this.baseScale = (config.scale ?? 1) * def.defaultSize;
+    this.scale = this.ageStage === 'young' ? this.baseScale * def.youngScale : this.baseScale;
     this.variant = config.variant ?? 0;
     this.yaw =
       typeof config.rotationY === 'number' && Number.isFinite(config.rotationY)
@@ -182,6 +235,98 @@ export abstract class Animal {
       this.behaviorState = 'wander';
       this.pickWanderTarget(() => false);
     }
+  }
+
+  public isMature(): boolean {
+    return this.ageStage === 'adult';
+  }
+
+  public hasCapability(cap: AnimalCapability): boolean {
+    const def = getAnimalDefinition(this.species);
+    if (!def.capabilities[cap]) return false;
+    if (
+      this.ageStage === 'young' &&
+      (cap === 'rideable' ||
+        cap === 'cartPulling' ||
+        cap === 'canCarryPlayer' ||
+        cap === 'canCarryCargo' ||
+        cap === 'packAnimal')
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  public getMaxCargoKg(): number {
+    const def = getAnimalDefinition(this.species);
+    if (this.ageStage === 'young') return 0;
+    return this.hasSaddlebags || def.capabilities.packAnimal ? def.cargoCapacityKg : 0;
+  }
+
+  public isTamedOrOwned(): boolean {
+    return this.ownershipState !== 'wild';
+  }
+
+  public syncEquipmentToRig(): void {
+    if (!this.rig) return;
+    this.rig.setEquipmentState({
+      saddled: this.hasSaddle,
+      hasSaddlebags: this.hasSaddlebags,
+      leashed: this.hasHalter || this.leaderPlayerId !== null || this.ownershipState === 'being_led',
+      hitched: this.hasHarness || this.cartId !== null || this.ownershipState === 'pulling_cart',
+    });
+  }
+
+  public feedAndTame(
+    playerId: string,
+    itemId: string,
+  ): { accepted: boolean; tamedNow: boolean; healed: number } {
+    if (this.isDead) return { accepted: false, tamedNow: false, healed: 0 };
+    const def = getAnimalDefinition(this.species);
+    const preferred = def.preferredFood.includes(itemId);
+    if (!preferred && itemId !== 'animal-feed') {
+      return { accepted: false, tamedNow: false, healed: 0 };
+    }
+
+    const boost = itemId === 'animal-feed' ? 0.65 : 0.45;
+    applyFeedingStaminaBoost(this.staminaState, this.species, boost);
+    const oldHp = this.hp;
+    this.hp = Math.min(this.maxHp, this.hp + Math.round(this.maxHp * 0.25));
+    const healed = this.hp - oldHp;
+    this.blackboard.hunger = Math.max(0, this.blackboard.hunger - 0.5);
+    if (this.behaviorState === 'exhausted' && !this.staminaState.exhausted) {
+      this.behaviorState = 'idle';
+    }
+
+    let tamedNow = false;
+    if (this.ownershipState === 'wild' && def.tameable) {
+      this.tameProgress += itemId === 'animal-feed' ? 2 : 1;
+      if (this.tameProgress >= def.tameFeedsRequired) {
+        this.ownershipState = 'tamed';
+        this.ownerPlayerId = playerId;
+        this.tameProgress = def.tameFeedsRequired;
+        tamedNow = true;
+        this.aggroPlayerTimer = 0;
+        if (this.behaviorState === 'flee' || this.behaviorState === 'chase') {
+          this.enterState('idle', 3.0);
+        }
+      }
+    }
+    return { accepted: true, tamedNow, healed };
+  }
+
+  public updateMaturity(worldHoursDelta: number): boolean {
+    if (this.ageStage !== 'young' || worldHoursDelta <= 0) return false;
+    const def = getAnimalDefinition(this.species);
+    this.maturityProgressHours += worldHoursDelta;
+    const frac = Math.max(0, Math.min(1, this.maturityProgressHours / Math.max(1, def.maturityHours)));
+    this.scale = this.baseScale * THREE.MathUtils.lerp(def.youngScale, 1.0, frac);
+    if (frac >= 1) {
+      this.ageStage = 'adult';
+      this.scale = this.baseScale;
+      return true;
+    }
+    return false;
   }
 
   protected nextRand(): number {
@@ -304,6 +449,10 @@ export abstract class Animal {
         'swim',
         'drink',
         'alert',
+        'mounted',
+        'led',
+        'pulling_cart',
+        'exhausted',
       ];
       if (validStates.includes(delta.state as AnimalBehaviorState)) {
         this.behaviorState = delta.state as AnimalBehaviorState;
@@ -358,6 +507,10 @@ export abstract class Animal {
       'swim',
       'drink',
       'alert',
+      'mounted',
+      'led',
+      'pulling_cart',
+      'exhausted',
     ];
     if (validStates.includes(snap.state as AnimalBehaviorState)) {
       this.behaviorState = snap.state as AnimalBehaviorState;
@@ -498,14 +651,18 @@ export abstract class Animal {
     if (this.traits.aquaticOnly) {
       return h <= WATER_LEVEL - 0.55;
     }
-    if (!this.traits.domestic && isVillageClearance(x, z)) {
+    if (!this.traits.domestic && !this.isTamedOrOwned() && isVillageClearance(x, z)) {
       return false;
     }
-    if (this.traits.canSwim) {
+    if (this.traits.canSwim && this.traits.habitat === 'amphibious') {
       if (h < WATER_LEVEL - 1.65 || h > WATER_LEVEL + 3.2) return false;
       return groundSlopeAt(x, z, h) <= 0.42;
     }
     if (h < WATER_LEVEL + 0.45 || isWater(x, z, h)) {
+      if (this.traits.canSwim && this.traits.habitat === 'terrestrial') {
+        // Terrestrial swimmers avoid wandering aimlessly into deep water unless mounted/led
+        return false;
+      }
       return false;
     }
     const slope = groundSlopeAt(x, z, h);
@@ -636,13 +793,54 @@ export abstract class Animal {
       return;
     }
 
+    if (typeof ctx.totalWorldHours === 'number' && Number.isFinite(ctx.totalWorldHours)) {
+      if (this.lastKnownWorldHours !== null && ctx.totalWorldHours > this.lastKnownWorldHours) {
+        this.updateMaturity(ctx.totalWorldHours - this.lastKnownWorldHours);
+      }
+      this.lastKnownWorldHours = ctx.totalWorldHours;
+    }
+
+    if (this.hitFlashTimer > 0) this.hitFlashTimer = Math.max(0, this.hitFlashTimer - stepDt);
+
+    // Pause autonomous wild AI while actively mounted, leashed, or pulling a cart
+    if (
+      this.riderPlayerId !== null ||
+      this.leaderPlayerId !== null ||
+      this.cartId !== null ||
+      this.behaviorState === 'mounted' ||
+      this.behaviorState === 'led' ||
+      this.behaviorState === 'pulling_cart'
+    ) {
+      return;
+    }
+
+    // Regenerate animal stamina gently during idle/wander/rest
+    stepAnimalStamina({
+      species: this.species,
+      staminaState: this.staminaState,
+      dt: stepDt,
+      isMoving: this.behaviorState === 'wander' || this.behaviorState === 'swim',
+      wantsSprint: false,
+      isPullingCart: false,
+      cartLoadFraction: 0,
+      packLoadFraction: 0,
+      hasRider: false,
+      inWater: this.blackboard.inWater,
+      slope: 0,
+      pullSupportCount: 1,
+    });
+    if (this.behaviorState === 'exhausted' && !this.staminaState.exhausted) {
+      this.behaviorState = 'idle';
+    } else if (this.staminaState.exhausted && this.behaviorState !== 'sleep') {
+      this.behaviorState = 'exhausted';
+    }
+
     const bb = this.blackboard;
     bb.stateTimer -= stepDt;
     if (this.activeAlertTimer > 0) this.activeAlertTimer = Math.max(0, this.activeAlertTimer - stepDt);
     if (this.chaseCooldown > 0) this.chaseCooldown = Math.max(0, this.chaseCooldown - stepDt);
     if (this.aggroPlayerTimer > 0) this.aggroPlayerTimer = Math.max(0, this.aggroPlayerTimer - stepDt);
     if (this.playerAttackCooldown > 0) this.playerAttackCooldown = Math.max(0, this.playerAttackCooldown - stepDt);
-    if (this.hitFlashTimer > 0) this.hitFlashTimer = Math.max(0, this.hitFlashTimer - stepDt);
 
     if (ctx.isNearPlayer && ctx.onAnimalVocalize) {
       this.vocalCooldown -= stepDt;
@@ -1035,6 +1233,7 @@ export abstract class Animal {
         this.rig.root.position.copy(this.position);
         this.rig.root.rotation.y = this.yaw;
         this.rig.root.scale.setScalar(this.scale);
+        this.syncEquipmentToRig();
         const actualSpeed = Math.hypot(this.velocity.x, this.velocity.z);
         this.rig.updateAnimation(
           dt,
@@ -1045,6 +1244,36 @@ export abstract class Animal {
           this.altitude,
           this.seedPhase,
           this.blackboard.inWater,
+          this.turnRate,
+        );
+      }
+      return;
+    }
+
+    // Active transport states ('mounted', 'led', 'pulling_cart') are driven externally by their systems;
+    // still keep the rig position, scale, equipment gear, and gait animation updated every frame.
+    if (
+      this.behaviorState === 'mounted' ||
+      this.behaviorState === 'led' ||
+      this.behaviorState === 'pulling_cart' ||
+      this.riderPlayerId !== null
+    ) {
+      if (this.rig) {
+        this.rig.root.position.copy(this.position);
+        this.rig.root.rotation.y = this.yaw;
+        this.rig.root.scale.setScalar(this.scale);
+        this.syncEquipmentToRig();
+        const actualSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+        this.rig.updateAnimation(
+          dt,
+          elapsed,
+          this.behaviorState,
+          actualSpeed,
+          this.blackboard.airborne,
+          this.altitude,
+          this.seedPhase,
+          this.blackboard.inWater,
+          this.turnRate,
         );
       }
       return;
@@ -1259,6 +1488,7 @@ export abstract class Animal {
       this.rig.root.position.copy(this.position);
       this.rig.root.rotation.y = this.yaw;
       this.rig.root.scale.setScalar(this.scale);
+      this.syncEquipmentToRig();
       const actualSpeed = Math.hypot(this.velocity.x, this.velocity.z);
       this.rig.updateAnimation(
         dt,
@@ -1269,6 +1499,7 @@ export abstract class Animal {
         this.altitude,
         this.seedPhase,
         bb.inWater,
+        this.turnRate,
       );
     }
   }
@@ -1512,4 +1743,161 @@ export class ChickenAnimal extends Animal {
     canFly: false, nocturnal: false, domestic: true,
   };
   constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'chicken' }, ChickenAnimal.TRAITS); }
+}
+
+function traitsFromDef(
+  species: AnimalSpecies,
+  opts: {
+    maxHp: number;
+    attackDamage?: number;
+    alertRadius?: number;
+    wanderRadius?: number;
+    bodyRadius: number;
+    territorialRadius?: number;
+    predatorDetectRadius?: number;
+    habitat?: 'terrestrial' | 'avian' | 'aquatic' | 'amphibious';
+  },
+): AnimalTraits {
+  const def = getAnimalDefinition(species);
+  return {
+    species,
+    diet: def.capabilities.flying ? 'avian' : def.temperament === 'predator' ? 'predator' : def.temperament === 'neutral' ? 'neutral' : 'herbivore',
+    temperament: def.temperament,
+    habitat: opts.habitat ?? (def.capabilities.flying ? 'amphibious' : 'terrestrial'),
+    maxHp: opts.maxHp,
+    attackDamage: opts.attackDamage ?? 0,
+    walkSpeed: def.walkSpeed,
+    runSpeed: def.runSpeed,
+    sprintSpeed: def.sprintSpeed,
+    alertRadius: opts.alertRadius ?? 13,
+    predatorDetectRadius: opts.predatorDetectRadius ?? 0,
+    wanderRadius: opts.wanderRadius ?? 28,
+    bodyRadius: opts.bodyRadius,
+    canFly: def.capabilities.flying,
+    canSwim: def.capabilities.swimmable,
+    nocturnal: false,
+    domestic: def.defaultDomestic,
+    maxSlope: def.maxSlope,
+    territorialRadius: opts.territorialRadius,
+  };
+}
+
+export class HorseAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('horse', { maxHp: 135, bodyRadius: 0.72, wanderRadius: 34 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'horse' }, HorseAnimal.TRAITS); }
+}
+
+export class PonyAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('pony', { maxHp: 105, bodyRadius: 0.58, wanderRadius: 26 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'pony' }, PonyAnimal.TRAITS); }
+}
+
+export class DonkeyAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('donkey', { maxHp: 115, bodyRadius: 0.62, wanderRadius: 24 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'donkey' }, DonkeyAnimal.TRAITS); }
+}
+
+export class MuleAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('mule', { maxHp: 130, attackDamage: 6, bodyRadius: 0.66, wanderRadius: 26 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'mule' }, MuleAnimal.TRAITS); }
+}
+
+export class DromedaryAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('dromedary', { maxHp: 145, attackDamage: 10, bodyRadius: 0.76, wanderRadius: 36 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'dromedary' }, DromedaryAnimal.TRAITS); }
+}
+
+export class OxAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('ox', { maxHp: 165, attackDamage: 14, bodyRadius: 0.84, wanderRadius: 24 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'ox' }, OxAnimal.TRAITS); }
+}
+
+export class MuskOxAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('musk_ox', { maxHp: 175, attackDamage: 16, bodyRadius: 0.86, wanderRadius: 26, territorialRadius: 7 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'musk_ox' }, MuskOxAnimal.TRAITS); }
+}
+
+export class BullAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('bull', { maxHp: 170, attackDamage: 18, bodyRadius: 0.82, wanderRadius: 28, territorialRadius: 8.5 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'bull' }, BullAnimal.TRAITS); }
+}
+
+export class WaterBuffaloAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('water_buffalo', { maxHp: 185, attackDamage: 18, bodyRadius: 0.88, wanderRadius: 26, habitat: 'amphibious', territorialRadius: 7.5 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'water_buffalo' }, WaterBuffaloAnimal.TRAITS); }
+}
+
+export class ElkAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('elk', { maxHp: 115, attackDamage: 10, bodyRadius: 0.72, wanderRadius: 34 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'elk' }, ElkAnimal.TRAITS); }
+}
+
+export class MooseAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('moose', { maxHp: 155, attackDamage: 16, bodyRadius: 0.84, wanderRadius: 32, habitat: 'amphibious', territorialRadius: 7 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'moose' }, MooseAnimal.TRAITS); }
+}
+
+export class IbexAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('ibex', { maxHp: 68, attackDamage: 7, bodyRadius: 0.48, wanderRadius: 26 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'ibex' }, IbexAnimal.TRAITS); }
+}
+
+export class AntelopeAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('antelope', { maxHp: 70, bodyRadius: 0.56, wanderRadius: 36 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'antelope' }, AntelopeAnimal.TRAITS); }
+}
+
+export class GazelleAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('gazelle', { maxHp: 52, bodyRadius: 0.46, wanderRadius: 38 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'gazelle' }, GazelleAnimal.TRAITS); }
+}
+
+export class ZebraAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('zebra', { maxHp: 120, attackDamage: 10, bodyRadius: 0.7, wanderRadius: 34 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'zebra' }, ZebraAnimal.TRAITS); }
+}
+
+export class GiraffeAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('giraffe', { maxHp: 185, attackDamage: 14, bodyRadius: 0.82, wanderRadius: 36 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'giraffe' }, GiraffeAnimal.TRAITS); }
+}
+
+export class ElephantAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('elephant', { maxHp: 320, attackDamage: 28, bodyRadius: 1.35, wanderRadius: 38, territorialRadius: 9 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'elephant' }, ElephantAnimal.TRAITS); }
+}
+
+export class RhinocerosAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('rhinoceros', { maxHp: 260, attackDamage: 24, bodyRadius: 1.15, wanderRadius: 30, territorialRadius: 8.5 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'rhinoceros' }, RhinocerosAnimal.TRAITS); }
+}
+
+export class HippopotamusAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('hippopotamus', { maxHp: 250, attackDamage: 24, bodyRadius: 1.12, wanderRadius: 24, habitat: 'amphibious', territorialRadius: 9 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'hippopotamus' }, HippopotamusAnimal.TRAITS); }
+}
+
+export class KangarooAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('kangaroo', { maxHp: 78, attackDamage: 11, bodyRadius: 0.52, wanderRadius: 30 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'kangaroo' }, KangarooAnimal.TRAITS); }
+}
+
+export class HareAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('hare', { maxHp: 24, bodyRadius: 0.3, wanderRadius: 20 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'hare' }, HareAnimal.TRAITS); }
+}
+
+export class PigAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('pig', { maxHp: 46, bodyRadius: 0.44, wanderRadius: 16 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'pig' }, PigAnimal.TRAITS); }
+}
+
+export class GooseAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('goose', { maxHp: 24, attackDamage: 4, bodyRadius: 0.32, wanderRadius: 22, habitat: 'amphibious', territorialRadius: 5 });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'goose' }, GooseAnimal.TRAITS); }
+}
+
+export class SwanAnimal extends Animal {
+  private static readonly TRAITS = traitsFromDef('swan', { maxHp: 28, bodyRadius: 0.34, wanderRadius: 24, habitat: 'amphibious' });
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'swan' }, SwanAnimal.TRAITS); }
 }

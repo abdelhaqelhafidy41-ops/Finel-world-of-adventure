@@ -35,6 +35,7 @@ import {
   DEFAULT_MOBILE_SETTINGS,
   type MobileControlSettings,
   type PlayerHudSnapshot,
+  type TransportActionKind,
   type WeaponSlotHudView,
 } from '../game/types';
 import {
@@ -123,6 +124,7 @@ interface HudOverlayProps {
   canToggleTouchControlsWithController?: boolean;
   hideTouchWithController?: boolean;
   onToggleHideTouchWithController?: () => void;
+  onTransportAction?: (action: TransportActionKind) => void;
 }
 
 function getCardinalDirection(deg: number, lang: Language): string {
@@ -178,6 +180,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   canToggleTouchControlsWithController = false,
   hideTouchWithController = false,
   onToggleHideTouchWithController,
+  onTransportAction,
 }) => {
   const { isPortrait, orientation, width: vpWidth, height: vpHeight } = useOrientation();
   const isPortraitMobile = showMobileControls && isPortrait;
@@ -1831,6 +1834,180 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       })()}
 
 
+
+      {/* Animal Transport / Mount / Cart Status & Quick Actions */}
+      {!hud.buildMode?.active &&
+        hud.transport &&
+        (hud.transport.mountedAnimal ||
+          hud.transport.drivenCart ||
+          hud.transport.leashedAnimal ||
+          hud.transport.actions.length > 0) && (
+          <div
+            dir={isRtl ? 'rtl' : 'ltr'}
+            data-testid="hud-transport-bar"
+            onPointerDown={showMobileControls ? (e) => e.stopPropagation() : undefined}
+            onTouchStart={showMobileControls ? (e) => e.stopPropagation() : undefined}
+            className={`${
+              customizeMode ? 'pointer-events-none' : 'pointer-events-auto'
+            } absolute rounded-xl bg-[#0d1712]/88 border border-[#e5a93c]/38 px-3 py-2 shadow-lg max-w-[min(90vw,22rem)]`}
+            style={
+              isPortraitMobile
+                ? {
+                    top: 'max(166px, calc(env(safe-area-inset-top, 0px) + 158px))',
+                    right: 'max(10px, env(safe-area-inset-right, 0px))',
+                  }
+                : showMobileControls
+                  ? {
+                      bottom: 'max(92px, calc(env(safe-area-inset-bottom, 0px) + 84px))',
+                      left: '50%',
+                      transform: 'translateX(-50%)',
+                    }
+                  : {
+                      bottom: 'max(16px, env(safe-area-inset-bottom, 0px))',
+                      left: 'max(14px, env(safe-area-inset-left, 0px))',
+                    }
+            }
+          >
+            {hud.transport.mountedAnimal && (() => {
+              const m = hud.transport.mountedAnimal;
+              const pct = Math.max(0, Math.min(100, (m.stamina / Math.max(1, m.maxStamina)) * 100));
+              return (
+                <div className="mb-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#f5f8f2]">
+                    <span className="truncate">
+                      {isRtl ? m.labelAr : m.label}
+                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {m.hasSaddle && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#21382a] text-[9px] text-[#9be8b0]">
+                          {t.mountSaddleTag}
+                        </span>
+                      )}
+                      {m.hasSaddlebags && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#21323b] text-[9px] text-[#93d9fa]">
+                          {t.mountBagsTag} {m.cargoUsed}/{m.cargoSlots}
+                        </span>
+                      )}
+                      {m.exhausted && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#4a201b] text-[9px] text-[#fca5a5]">
+                          {t.mountExhaustedTag}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-1 flex items-center gap-2">
+                    <span className="text-[10px] text-[#9cb0a0] shrink-0">
+                      {t.mountStaminaLabel}
+                    </span>
+                    <div className="h-1.5 flex-1 rounded-full bg-[#1a2b22] overflow-hidden">
+                      <div
+                        className={`h-full transition-[width] duration-100 ${
+                          m.exhausted
+                            ? 'bg-[#e05a47]'
+                            : pct < 30
+                              ? 'bg-[#e5a93c]'
+                              : 'bg-[#48b874]'
+                        }`}
+                        style={{ width: `${Math.round(pct)}%` }}
+                      />
+                    </div>
+                    <span dir="ltr" className="font-mono-num text-[10px] text-[#dce5d8] shrink-0">
+                      {Math.round(m.stamina)}/{Math.round(m.maxStamina)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {hud.transport.drivenCart && (() => {
+              const c = hud.transport.drivenCart;
+              return (
+                <div className="mb-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#f5f8f2]">
+                    <span className="truncate">
+                      {t.cartDrivingLabel}: {isRtl ? c.labelAr : c.label}
+                    </span>
+                    <span
+                      dir="ltr"
+                      className={`font-mono-num text-[10px] shrink-0 ${
+                        c.overloaded ? 'text-[#f87171]' : 'text-[#e5a93c]'
+                      }`}
+                    >
+                      {c.cargoWeightKg.toFixed(1)}/{Math.round(c.maxCarryWeightKg)} kg
+                    </span>
+                  </div>
+                  <div className="mt-1 flex items-center gap-2 text-[10px] text-[#9cb0a0]">
+                    <span>
+                      {t.animalCargoTeamLabel}: {c.teamCount}
+                    </span>
+                    <div className="h-1.5 flex-1 rounded-full bg-[#1a2b22] overflow-hidden">
+                      <div
+                        className={`h-full transition-[width] duration-100 ${
+                          c.teamStaminaPct < 25 ? 'bg-[#e05a47]' : 'bg-[#e5a93c]'
+                        }`}
+                        style={{ width: `${Math.round(Math.max(0, Math.min(100, c.teamStaminaPct)))}%` }}
+                      />
+                    </div>
+                    <span dir="ltr" className="font-mono-num text-[#dce5d8]">
+                      {c.usedSlots}/{c.totalSlots}
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {hud.transport.leashedAnimal && (
+              <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-[#dce8dc]">
+                <span className="truncate">
+                  {t.leashedCompanionLabel}:{' '}
+                  <strong className="text-[#f5d388]">
+                    {isRtl ? hud.transport.leashedAnimal.labelAr : hud.transport.leashedAnimal.label}
+                  </strong>
+                </span>
+                <span dir="ltr" className="font-mono-num text-[10px] text-[#9cb0a0] shrink-0">
+                  {Math.round(hud.transport.leashedAnimal.stamina)}/{Math.round(hud.transport.leashedAnimal.maxStamina)}
+                </span>
+              </div>
+            )}
+
+            {hud.transport.nearbyTargetLabel &&
+              !hud.transport.mountedAnimal &&
+              !hud.transport.drivenCart && (
+                <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-[#e6efe7]">
+                  <span className="font-semibold truncate">
+                    {isRtl
+                      ? (hud.transport.nearbyTargetLabelAr ?? hud.transport.nearbyTargetLabel)
+                      : hud.transport.nearbyTargetLabel}
+                  </span>
+                  {hud.transport.nearbyTargetMeta && (
+                    <span className="text-[10px] text-[#9cb0a0] shrink-0">
+                      {hud.transport.nearbyTargetMeta}
+                    </span>
+                  )}
+                </div>
+              )}
+
+            {hud.transport.actions.length > 0 && onTransportAction && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {hud.transport.actions.map((btn) => (
+                  <button
+                    key={btn.action}
+                    type="button"
+                    data-testid={`transport-action-${btn.action}`}
+                    onClick={() => onTransportAction(btn.action)}
+                    className={`min-h-[30px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                      btn.primary
+                        ? 'bg-[#e5a93c] hover:bg-[#eeb750] border-[#ffe394]/60 text-[#111914]'
+                        : 'bg-[#17281e] hover:bg-[#21392b] border-white/14 text-[#e8f0e7]'
+                    }`}
+                  >
+                    {isRtl ? btn.labelAr : btn.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
       {/* Desktop Pointer-Lock / Camera Hint */}
       {!showMobileControls && !pointerLocked && !hud.buildMode?.active && (

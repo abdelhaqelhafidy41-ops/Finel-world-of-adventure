@@ -64,6 +64,7 @@ import { StructureManageModal } from './components/StructureManageModal';
 import { FarmPlotModal } from './components/FarmPlotModal';
 import { VillageDevelopmentModal } from './components/VillageDevelopmentModal';
 import { MerchantTradeModal } from './components/MerchantTradeModal';
+import { AnimalCargoModal } from './components/AnimalCargoModal';
 import {
   isMerchantDialogueNpc,
   isVillageStewardNpc,
@@ -815,6 +816,12 @@ export default function App() {
               setBuildingModalVersion((v) => v + 1);
               setActiveModal((prev) =>
                 prev === 'dialogue' ? prev : 'merchantTrade',
+              );
+            },
+            onOpenAnimalCargo: () => {
+              setBuildingModalVersion((v) => v + 1);
+              setActiveModal((prev) =>
+                prev === 'dialogue' ? prev : 'animalCargo',
               );
             },
             onFarmOrVillageStateChange: () => {
@@ -2122,6 +2129,7 @@ export default function App() {
             canToggleTouchControlsWithController={baseShowMobileControls}
             hideTouchWithController={controllerSettings.hideTouchControlsWhenControllerConnected}
             onToggleHideTouchWithController={handleToggleHideTouchWithController}
+            onTransportAction={(action) => engineRef.current?.triggerTransportAction(action)}
           />
 
           {((showMobileControls && activeModal === 'none') ||
@@ -2138,6 +2146,7 @@ export default function App() {
               cameraPerspective={hud.cameraPerspective}
               buildModeActive={Boolean(hud.buildMode?.active)}
               nearbyPlayerStructureId={hud.nearbyPlayerStructureId ?? null}
+              transportActions={hud.transport?.actions ?? []}
               onUpdateSettings={handleUpdateMobileSettings}
               onExitCustomize={handleExitCustomizeControls}
               onPause={handlePause}
@@ -2149,6 +2158,7 @@ export default function App() {
               }
               onToggleBuildMode={() => engineRef.current?.toggleBuildMode()}
               onOpenStructureManage={() => engineRef.current?.openStructureManageModal()}
+              onTransportAction={(action) => engineRef.current?.triggerTransportAction(action)}
               onCanvasTap={(x, y) => engineRef.current?.handleScreenTap(x, y)}
             />
           )}
@@ -2298,6 +2308,30 @@ export default function App() {
                 }}
                 onSellItem={(itemId, count) => {
                   const ok = engineRef.current?.sellMerchantItem(itemId, count);
+                  if (ok) setBuildingModalVersion((v) => v + 1);
+                }}
+                onClose={() => setActiveModal('none')}
+              />
+            );
+          })()}
+
+          {activeModal === 'animalCargo' && (() => {
+            void buildingModalVersion;
+            const cargoSnap = engineRef.current?.getAnimalCargoSnapshot() ?? null;
+            if (!cargoSnap) return null;
+            return (
+              <AnimalCargoModal
+                snapshot={cargoSnap}
+                inventory={inventorySnapshot}
+                lang={language}
+                onTransfer={(dir, itemId, count) => {
+                  const ok = engineRef.current?.transferAnimalCargoItem(
+                    cargoSnap.kind,
+                    cargoSnap.targetId,
+                    dir,
+                    itemId,
+                    count,
+                  );
                   if (ok) setBuildingModalVersion((v) => v + 1);
                 }}
                 onClose={() => setActiveModal('none')}
@@ -2487,7 +2521,8 @@ export default function App() {
         activeModal !== 'structureManage' &&
         activeModal !== 'farmPlot' &&
         activeModal !== 'villageDev' &&
-        activeModal !== 'merchantTrade' && (
+        activeModal !== 'merchantTrade' &&
+        activeModal !== 'animalCargo' && (
           <PauseMenu
             settings={settings}
             showMobileControls={showMobileControls}

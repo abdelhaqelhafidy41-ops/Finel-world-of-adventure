@@ -1856,5 +1856,107 @@
     "usable": false,
     "droppable": true,
     "valueCoins": 20
+  },
+  {
+    "id": "rope-lead",
+    "name": "Braided Rope Lead",
+    "nameAr": "حبل قيادة مجدول",
+    "description": "Strong braided hemp halter and lead line for guiding tamed animals on foot or from horseback.",
+    "descriptionAr": "حبل قيادة متين من القنب المجدول لقيادة الحيوانات المروّضة سيراً أو أثناء الركوب.",
+    "category": "tool",
+    "icon": "rope_lead",
+    "stackable": true,
+    "maxStack": 8,
+    "usable": true,
+    "droppable": true,
+    "valueCoins": 12,
+    "properties": {
+      "transportGear": "rope_lead"
+    }
+  },
+  {
+    "id": "saddle",
+    "name": "Traveler's Leather Saddle",
+    "nameAr": "سرج رحالة جلدي",
+    "description": "Stitched leather riding saddle with iron stirrups. Equips onto rideable animals to boost speed and conserve stamina.",
+    "descriptionAr": "سرج ركوب جلدي مزوّد بركاب حديدي. يُجهّز على الحيوانات القابلة للركوب لزيادة السرعة وتقليل استهلاك التحمل.",
+    "category": "equipment",
+    "icon": "saddle",
+    "stackable": true,
+    "maxStack": 4,
+    "usable": true,
+    "droppable": true,
+    "valueCoins": 48,
+    "properties": {
+      "transportGear": "saddle"
+    }
+  },
+  {
+    "id": "saddlebags",
+    "name": "Expedition Saddlebags",
+    "nameAr": "أكياس رحلات للركائب",
+    "description": "Twin reinforced leather panniers that attach to pack animals, adding 16 cargo slots and extra hauling weight capacity.",
+    "descriptionAr": "حقيبتان جلديتان متينتان تثبّتان على حيوانات الحمل وتضيفان 16 خانة تخزين وسعة حمل إضافية.",
+    "category": "equipment",
+    "icon": "saddlebags",
+    "stackable": true,
+    "maxStack": 4,
+    "usable": true,
+    "droppable": true,
+    "valueCoins": 44,
+    "properties": {
+      "transportGear": "saddlebags"
+    }
+  },
+  {
+    "id": "small-cart",
+    "name": "Light Hand & Pony Cart",
+    "nameAr": "عربة خفيفة",
+    "description": "Nimble two-wheeled timber cart (12 cargo slots, 140 kg). Deploy near a road and hitch a pony, donkey, goat, or boar.",
+    "descriptionAr": "عربة خشبية خفيفة بعجلتين (12 خانة، 140 كغ). انشرها على الطريق واربط بها مهرًا أو حمارًا أو ماعزًا أو خنزيرًا.",
+    "category": "tool",
+    "icon": "cart",
+    "stackable": false,
+    "maxStack": 1,
+    "usable": true,
+    "droppable": true,
+    "valueCoins": 65,
+    "properties": {
+      "deployCartSize": "small"
+    }
+  },
+  {
+    "id": "medium-cart",
+    "name": "Merchant Timber Cart",
+    "nameAr": "عربة التاجر الخشبية",
+    "description": "Sturdy iron-rimmed merchant cart with driver seat (20 cargo slots, 320 kg). Pulled by horses, oxen, camels, or moose.",
+    "descriptionAr": "عربة تجارية متينة بعجلات مقواة ومقعد سائق (20 خانة، 320 كغ). تجرها الخيول أو الثيران أو الجمال أو الموظ.",
+    "category": "tool",
+    "icon": "cart",
+    "stackable": false,
+    "maxStack": 1,
+    "usable": true,
+    "droppable": true,
+    "valueCoins": 115,
+    "properties": {
+      "deployCartSize": "medium"
+    }
+  },
+  {
+    "id": "large-wagon",
+    "name": "Covered Caravan Wagon",
+    "nameAr": "عربة قافلة مغطاة كبيرة",
+    "description": "Canvas-canopied four-wheel caravan wagon (32 cargo slots, 680 kg). Supports a single heavyweight beast or twin draft team.",
+    "descriptionAr": "عربة قوافل ضخمة بأربع عجلات ومظلة قماشية (32 خانة، 680 كغ). يدعمها حيوان جر قوي أو ثنائي جر متكامل.",
+    "category": "tool",
+    "icon": "cart",
+    "stackable": false,
+    "maxStack": 1,
+    "usable": true,
+    "droppable": true,
+    "valueCoins": 185,
+    "properties": {
+      "deployCartSize": "large"
+    }
   }
 ]

@@ -710,6 +710,15 @@ class OfflineLanServer {
         completedRepairIds: Array.isArray(v.completedRepairIds) ? [...v.completedRepairIds] : [],
         completedProjectIds: Array.isArray(v.completedProjectIds) ? [...v.completedProjectIds] : [],
       })),
+      tamedAnimals: Array.from((this.room.tamedAnimals || new Map()).values()).map((a) => ({
+        ...a,
+        packInventory: Array.isArray(a.packInventory) ? a.packInventory.map((s) => (s ? { ...s } : null)) : [],
+      })),
+      carts: Array.from((this.room.carts || new Map()).values()).map((c) => ({
+        ...c,
+        hitchedAnimalIds: Array.isArray(c.hitchedAnimalIds) ? [...c.hitchedAnimalIds] : [],
+        inventory: Array.isArray(c.inventory) ? c.inventory.map((s) => (s ? { ...s } : null)) : [],
+      })),
       droppedItems,
       quests: [],
       discoveredLandmarks:
@@ -962,9 +971,234 @@ class OfflineLanServer {
         }
         break;
       }
+      case 'ANIMAL_CLAIM':
+      case 'ANIMAL_FEED': {
+        if (typeof data.animalId === 'string' && data.animalId) {
+          this.upsertLanTamedAnimal(data.animalId, data, playerId);
+        }
+        break;
+      }
+      case 'ANIMAL_MOUNT_LOCK': {
+        if (typeof data.animalId === 'string' && data.animalId) {
+          const rec = this.upsertLanTamedAnimal(data.animalId, data, playerId);
+          if (rec) {
+            rec.riderPlayerId = data.locked ? playerId : null;
+          }
+        }
+        break;
+      }
+      case 'ANIMAL_LEASH_LOCK': {
+        if (typeof data.animalId === 'string' && data.animalId) {
+          const rec = this.upsertLanTamedAnimal(data.animalId, data, playerId);
+          if (rec) {
+            rec.leaderPlayerId = data.locked ? playerId : null;
+            if (data.locked) rec.hasHalter = true;
+          }
+        }
+        break;
+      }
+      case 'ANIMAL_EQUIP_GEAR': {
+        if (typeof data.animalId === 'string' && data.animalId) {
+          const rec = this.upsertLanTamedAnimal(data.animalId, data, playerId);
+          if (rec) {
+            if (data.gearType === 'saddle' || data.hasSaddle === true) rec.hasSaddle = true;
+            if (data.gearType === 'saddlebags' || data.hasSaddlebags === true) {
+              rec.hasSaddlebags = true;
+              if (!Array.isArray(rec.packInventory) || rec.packInventory.length === 0) {
+                rec.packInventory = new Array(8).fill(null);
+              }
+            }
+          }
+        }
+        break;
+      }
+      case 'CART_DEPLOY': {
+        const cartId = typeof data.cartId === 'string' ? data.cartId : '';
+        if (cartId) {
+          const sizeClass = data.sizeClass === 'medium' || data.sizeClass === 'large' ? data.sizeClass : 'small';
+          const slotCount = sizeClass === 'large' ? 24 : sizeClass === 'medium' ? 16 : 8;
+          this.room.carts.set(cartId, {
+            id: cartId,
+            sizeClass,
+            x: Number(data.x) || 0,
+            y: Number(data.y) || 0,
+            z: Number(data.z) || 0,
+            yaw: Number(data.yaw) || 0,
+            ownerPlayerId: playerId,
+            driverPlayerId: null,
+            hitchedAnimalIds: [],
+            inventory: new Array(slotCount).fill(null),
+          });
+        }
+        break;
+      }
+      case 'CART_PACK': {
+        const cartId = typeof data.cartId === 'string' ? data.cartId : '';
+        if (cartId) {
+          for (const animal of this.room.tamedAnimals.values()) {
+            if (animal.cartId === cartId) {
+              animal.cartId = null;
+              animal.hasHarness = false;
+            }
+          }
+          this.room.carts.delete(cartId);
+        }
+        break;
+      }
+      case 'CART_HITCH': {
+        const cartId = typeof data.cartId === 'string' ? data.cartId : '';
+        const animalId = typeof data.animalId === 'string' ? data.animalId : '';
+        const cart = cartId ? this.room.carts.get(cartId) : null;
+        if (cart && animalId) {
+          if (data.hitched) {
+            const animal = this.upsertLanTamedAnimal(animalId, data, playerId);
+            if (!cart.hitchedAnimalIds.includes(animalId)) {
+              cart.hitchedAnimalIds.push(animalId);
+            }
+            if (animal) {
+              animal.cartId = cartId;
+              animal.hasHarness = true;
+              animal.leaderPlayerId = null;
+            }
+          } else {
+            cart.hitchedAnimalIds = cart.hitchedAnimalIds.filter((id) => id !== animalId);
+            const animal = this.room.tamedAnimals.get(animalId);
+            if (animal) {
+              animal.cartId = null;
+              animal.hasHarness = false;
+            }
+          }
+          if (typeof data.x === 'number') cart.x = data.x;
+          if (typeof data.y === 'number') cart.y = data.y;
+          if (typeof data.z === 'number') cart.z = data.z;
+          if (typeof data.yaw === 'number') cart.yaw = data.yaw;
+        }
+        break;
+      }
+      case 'CART_DRIVER_LOCK': {
+        const cartId = typeof data.cartId === 'string' ? data.cartId : '';
+        const cart = cartId ? this.room.carts.get(cartId) : null;
+        if (cart) {
+          cart.driverPlayerId = data.locked ? playerId : null;
+          if (typeof data.x === 'number') cart.x = data.x;
+          if (typeof data.y === 'number') cart.y = data.y;
+          if (typeof data.z === 'number') cart.z = data.z;
+          if (typeof data.yaw === 'number') cart.yaw = data.yaw;
+        }
+        break;
+      }
+      case 'TRANSPORT_CARGO_TRANSFER': {
+        const kind = data.kind === 'cart' ? 'cart' : 'pack_animal';
+        const targetId = typeof data.targetId === 'string' ? data.targetId : '';
+        const direction = data.direction === 'withdraw' ? 'withdraw' : 'deposit';
+        const itemId = typeof data.itemId === 'string' ? data.itemId : '';
+        const count = typeof data.count === 'number' && Number.isFinite(data.count)
+          ? Math.max(1, Math.min(200, Math.floor(data.count)))
+          : 1;
+        if (!targetId || !itemId) break;
+        let slots = null;
+        if (kind === 'cart') {
+          const cart = this.room.carts.get(targetId);
+          if (cart) slots = cart.inventory;
+        } else {
+          const animal = this.room.tamedAnimals.get(targetId);
+          if (animal) {
+            if (!Array.isArray(animal.packInventory) || animal.packInventory.length === 0) {
+              animal.packInventory = new Array(8).fill(null);
+            }
+            slots = animal.packInventory;
+          }
+        }
+        if (!slots) break;
+        if (direction === 'deposit') {
+          const existingIdx = slots.findIndex((s) => s && s.itemId === itemId && s.quantity < 99);
+          if (existingIdx !== -1 && slots[existingIdx]) {
+            slots[existingIdx].quantity = Math.min(99, slots[existingIdx].quantity + count);
+          } else {
+            const emptyIdx = slots.findIndex((s) => s === null);
+            if (emptyIdx !== -1) {
+              slots[emptyIdx] = { itemId, quantity: count };
+            } else if (slots.length < 32) {
+              slots.push({ itemId, quantity: count });
+            }
+          }
+        } else {
+          let rem = count;
+          for (let i = 0; i < slots.length && rem > 0; i++) {
+            const slot = slots[i];
+            if (!slot || slot.itemId !== itemId) continue;
+            const take = Math.min(slot.quantity, rem);
+            slot.quantity -= take;
+            if (slot.quantity <= 0) slots[i] = null;
+            rem -= take;
+          }
+        }
+        break;
+      }
       default:
         break;
     }
+  }
+
+  releasePlayerTransportLocks(playerId) {
+    if (!this.room || !playerId) return;
+    if (this.room.tamedAnimals) {
+      for (const animal of this.room.tamedAnimals.values()) {
+        if (animal.riderPlayerId === playerId) animal.riderPlayerId = null;
+        if (animal.leaderPlayerId === playerId) animal.leaderPlayerId = null;
+      }
+    }
+    if (this.room.carts) {
+      for (const cart of this.room.carts.values()) {
+        if (cart.driverPlayerId === playerId) cart.driverPlayerId = null;
+      }
+    }
+  }
+
+  upsertLanTamedAnimal(animalId, data, defaultOwnerId) {
+    if (!this.room || !animalId) return null;
+    if (!this.room.tamedAnimals) this.room.tamedAnimals = new Map();
+    const existing = this.room.tamedAnimals.get(animalId);
+    const species = typeof data.species === 'string' && data.species.trim() ? data.species.trim().slice(0, 48) : existing?.species;
+    if (!species) return null;
+    const rec = existing || {
+      id: animalId,
+      species,
+      x: 0,
+      y: 0,
+      z: 0,
+      yaw: 0,
+      variant: typeof data.variant === 'number' ? data.variant : 0,
+      hp: typeof data.hp === 'number' ? data.hp : 60,
+      ownershipState: typeof data.ownershipState === 'string' ? data.ownershipState : 'tamed',
+      ownerPlayerId: data.ownerPlayerId === null ? null : typeof data.ownerPlayerId === 'string' ? data.ownerPlayerId : defaultOwnerId,
+      riderPlayerId: null,
+      leaderPlayerId: null,
+      cartId: null,
+      ageStage: data.ageStage === 'young' ? 'young' : 'adult',
+      gender: data.gender === 'female' ? 'female' : 'male',
+      maturityProgressHours: typeof data.maturityProgressHours === 'number' ? data.maturityProgressHours : 0,
+      tameProgress: typeof data.tameProgress === 'number' ? data.tameProgress : 0,
+      hasSaddle: Boolean(data.hasSaddle),
+      hasSaddlebags: Boolean(data.hasSaddlebags),
+      hasHalter: Boolean(data.hasHalter),
+      hasHarness: Boolean(data.hasHarness),
+      packInventory: [],
+    };
+    if (typeof data.x === 'number' && Number.isFinite(data.x)) rec.x = data.x;
+    if (typeof data.y === 'number' && Number.isFinite(data.y)) rec.y = data.y;
+    if (typeof data.z === 'number' && Number.isFinite(data.z)) rec.z = data.z;
+    if (typeof data.yaw === 'number' && Number.isFinite(data.yaw)) rec.yaw = data.yaw;
+    if (typeof data.hp === 'number' && Number.isFinite(data.hp)) rec.hp = Math.max(1, Math.round(data.hp));
+    if (typeof data.tameProgress === 'number' && Number.isFinite(data.tameProgress)) rec.tameProgress = data.tameProgress;
+    if (typeof data.ownershipState === 'string' && data.ownershipState) rec.ownershipState = data.ownershipState;
+    if (data.ownerPlayerId === null || typeof data.ownerPlayerId === 'string') rec.ownerPlayerId = data.ownerPlayerId;
+    if (typeof data.hasSaddle === 'boolean') rec.hasSaddle = data.hasSaddle;
+    if (typeof data.hasSaddlebags === 'boolean') rec.hasSaddlebags = data.hasSaddlebags;
+    if (typeof data.hasHalter === 'boolean') rec.hasHalter = data.hasHalter;
+    if (typeof data.hasHarness === 'boolean') rec.hasHarness = data.hasHarness;
+    this.room.tamedAnimals.set(animalId, rec);
+    return rec;
   }
 
   getStatus() {
@@ -1184,6 +1418,8 @@ class OfflineLanServer {
     const discoveredLandmarks = new Set(['spawn-glade']);
     const droppedItems = new Map();
     const entities = new Map();
+    const tamedAnimals = new Map();
+    const carts = new Map();
 
     const savedState =
       options.savedWorldState && typeof options.savedWorldState === 'object'
@@ -1258,6 +1494,39 @@ class OfflineLanServer {
           }
         }
       }
+      if (Array.isArray(savedState.tamedAnimals)) {
+        for (const ta of savedState.tamedAnimals) {
+          if (ta && typeof ta.id === 'string' && ta.id) {
+            tamedAnimals.set(ta.id, {
+              ...ta,
+              riderPlayerId: null,
+              leaderPlayerId: null,
+              cartId: null,
+              packInventory: Array.isArray(ta.packInventory) ? ta.packInventory.map((s) => (s ? { ...s } : null)) : [],
+            });
+          }
+        }
+      }
+      if (Array.isArray(savedState.carts)) {
+        for (const c of savedState.carts) {
+          if (c && typeof c.id === 'string' && c.id) {
+            const hitchedIds = Array.isArray(c.hitchedAnimalIds) ? [...c.hitchedAnimalIds] : [];
+            for (const aid of hitchedIds) {
+              const ta = tamedAnimals.get(aid);
+              if (ta) {
+                ta.cartId = c.id;
+                ta.hasHarness = true;
+              }
+            }
+            carts.set(c.id, {
+              ...c,
+              driverPlayerId: null,
+              hitchedAnimalIds: hitchedIds,
+              inventory: Array.isArray(c.inventory) ? c.inventory.map((s) => (s ? { ...s } : null)) : [],
+            });
+          }
+        }
+      }
       if (Array.isArray(savedState.deadEntities)) {
         for (const de of savedState.deadEntities) {
           if (de && typeof de.id === 'string' && de.id) {
@@ -1310,6 +1579,8 @@ class OfflineLanServer {
       placedStations,
       playerBuildings,
       villagesDev,
+      tamedAnimals,
+      carts,
       discoveredLandmarks,
       perPlayerPickups: new Map(),
       worldTime: {
@@ -1457,6 +1728,7 @@ class OfflineLanServer {
   removePlayer(playerId, reason = 'disconnected') {
     if (!this.room || !this.room.players.has(playerId)) return;
     const isHost = playerId === this.room.hostId;
+    this.releasePlayerTransportLocks(playerId);
     this.removePlayerFromParty(playerId);
     const sess = this.sessions.get(playerId);
     if (sess && sess.ws && sess.ws.isOpen()) {
@@ -1798,6 +2070,7 @@ class OfflineLanServer {
         reviveAtMs: targetPlayer.reviveAtMs,
       });
       if (targetPlayer.isDead) {
+        this.releasePlayerTransportLocks(targetId);
         this.broadcast('GAME_EVENT', attackerId, {
           event: 'PLAYER_DIED',
           data: {
@@ -2157,6 +2430,21 @@ class OfflineLanServer {
         if (typeof payload.seq === 'number' && Number.isInteger(payload.seq) && payload.seq >= 0) {
           flatState.seq = payload.seq;
         }
+        if (payload.mountedAnimalId === null) {
+          flatState.mountedAnimalId = null;
+        } else if (typeof payload.mountedAnimalId === 'string' && payload.mountedAnimalId.length > 0) {
+          flatState.mountedAnimalId = payload.mountedAnimalId.slice(0, 64);
+        }
+        if (payload.mountPose === null) {
+          flatState.mountPose = null;
+        } else if (payload.mountPose === 'riding' || payload.mountPose === 'cart') {
+          flatState.mountPose = payload.mountPose;
+        }
+        if (payload.drivenCartId === null) {
+          flatState.drivenCartId = null;
+        } else if (typeof payload.drivenCartId === 'string' && payload.drivenCartId.length > 0) {
+          flatState.drivenCartId = payload.drivenCartId.slice(0, 64);
+        }
         player.state = flatState;
         // Relay flat PlayerNetworkState directly so parseRelayedPlayerStatePayload accepts it
         this.broadcast('PLAYER_STATE', playerId, flatState, playerId);
@@ -2491,6 +2779,7 @@ class OfflineLanServer {
           reviveAtMs: targetPlayer.reviveAtMs,
         });
         if (targetPlayer.isDead) {
+          this.releasePlayerTransportLocks(targetPlayerId);
           const tPos = targetPlayer.position || { x: 0, y: 0, z: 4, yaw: 0 };
           this.broadcast('GAME_EVENT', playerId, {
             event: 'PLAYER_DIED',
@@ -2578,6 +2867,7 @@ class OfflineLanServer {
             reviveAtMs: player.reviveAtMs,
           });
           if (player.isDead) {
+            this.releasePlayerTransportLocks(playerId);
             const pPos = player.position || { x: 0, y: 0, z: 4 };
             this.broadcast('GAME_EVENT', playerId, {
               event: 'PLAYER_DIED',
@@ -2968,6 +3258,69 @@ class OfflineLanServer {
             now,
           );
           break;
+        }
+
+        if (eventName === 'ANIMAL_MOUNT_LOCK' && eventData.locked) {
+          const aid = typeof eventData.animalId === 'string' ? eventData.animalId : '';
+          const rec = aid ? this.room.tamedAnimals?.get(aid) : null;
+          if (rec && rec.riderPlayerId && rec.riderPlayerId !== playerId) {
+            this.sendTo(playerId, 'ERROR', {
+              code: 'TRANSPORT_LOCKED',
+              message: 'Another explorer is already riding this animal.',
+            });
+            return;
+          }
+        } else if (eventName === 'ANIMAL_LEASH_LOCK' && eventData.locked) {
+          const aid = typeof eventData.animalId === 'string' ? eventData.animalId : '';
+          const rec = aid ? this.room.tamedAnimals?.get(aid) : null;
+          if (rec && rec.leaderPlayerId && rec.leaderPlayerId !== playerId) {
+            this.sendTo(playerId, 'ERROR', {
+              code: 'TRANSPORT_LOCKED',
+              message: 'Another explorer is already leading this animal.',
+            });
+            return;
+          }
+        } else if (eventName === 'CART_DRIVER_LOCK' && eventData.locked) {
+          const cid = typeof eventData.cartId === 'string' ? eventData.cartId : '';
+          const cart = cid ? this.room.carts?.get(cid) : null;
+          if (cart && cart.driverPlayerId && cart.driverPlayerId !== playerId) {
+            this.sendTo(playerId, 'ERROR', {
+              code: 'TRANSPORT_LOCKED',
+              message: 'Another explorer is already driving this cart.',
+            });
+            return;
+          }
+        } else if (eventName === 'CART_PACK') {
+          const cid = typeof eventData.cartId === 'string' ? eventData.cartId : '';
+          const cart = cid ? this.room.carts?.get(cid) : null;
+          if (cart && cart.driverPlayerId && cart.driverPlayerId !== playerId) {
+            this.sendTo(playerId, 'ERROR', {
+              code: 'TRANSPORT_LOCKED',
+              message: 'Another explorer is currently driving this cart.',
+            });
+            return;
+          }
+          if (cart && Array.isArray(cart.inventory) && cart.inventory.some((s) => s && s.quantity > 0)) {
+            this.sendTo(playerId, 'ERROR', {
+              code: 'CART_NOT_EMPTY',
+              message: 'Empty the cart cargo before packing it up.',
+            });
+            return;
+          }
+        } else if (eventName === 'CART_HITCH' && eventData.hitched) {
+          const cid = typeof eventData.cartId === 'string' ? eventData.cartId : '';
+          const aid = typeof eventData.animalId === 'string' ? eventData.animalId : '';
+          const cart = cid ? this.room.carts?.get(cid) : null;
+          if (cart && aid) {
+            const maxPullers = cart.sizeClass === 'large' ? 4 : cart.sizeClass === 'medium' ? 2 : 1;
+            if (!cart.hitchedAnimalIds.includes(aid) && cart.hitchedAnimalIds.length >= maxPullers) {
+              this.sendTo(playerId, 'ERROR', {
+                code: 'CART_FULL',
+                message: 'Cart harness slots are already full.',
+              });
+              return;
+            }
+          }
         }
 
         this.recordWorldStateGameEvent(eventName, eventData, playerId, now);

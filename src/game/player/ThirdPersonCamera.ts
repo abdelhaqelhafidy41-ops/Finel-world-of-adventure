@@ -80,6 +80,10 @@ export class ThirdPersonCamera {
     ...DEFAULT_PORTRAIT_CAMERA_SETTINGS,
   };
   private colliderQuery?: (x: number, z: number) => WorldCollider[];
+  private targetMountEyeLift = 0;
+  private targetMountDistMult = 1;
+  private mountEyeLift = 0;
+  private mountDistMult = 1;
 
   constructor(
     camera: THREE.PerspectiveCamera,
@@ -92,6 +96,11 @@ export class ThirdPersonCamera {
 
   public setColliderQuery(cb?: (x: number, z: number) => WorldCollider[]): void {
     this.colliderQuery = cb;
+  }
+
+  public setMountCameraAdjustment(eyeLift = 0, distanceMultiplier = 1): void {
+    this.targetMountEyeLift = THREE.MathUtils.clamp(eyeLift, -0.5, 2.8);
+    this.targetMountDistMult = THREE.MathUtils.clamp(distanceMultiplier, 0.8, 1.9);
   }
 
   public getPerspective(): CameraPerspective {
@@ -410,14 +419,19 @@ export class ThirdPersonCamera {
       dt,
     );
 
+    this.mountEyeLift = THREE.MathUtils.damp(this.mountEyeLift, this.targetMountEyeLift, 10, dt);
+    this.mountDistMult = THREE.MathUtils.damp(this.mountDistMult, this.targetMountDistMult, 10, dt);
+
     const portraitFactor = this.getPortraitFactor();
     const baseDistance =
       this.config.distance *
+      this.mountDistMult *
       (1 + (this.portraitConfig.distanceMultiplier - 1) * portraitFactor);
     const effectiveDistance = aimingBow ? baseDistance * 0.84 : baseDistance;
 
     if (this.perspective === 'first-person') {
-      const eyeHeight = 1.56 + (this.config.shoulderHeight - 1.55) * 0.45;
+      const eyeHeight =
+        1.56 + (this.config.shoulderHeight - 1.55) * 0.45 + this.mountEyeLift * 0.18;
       const forwardX = -Math.sin(this.yaw);
       const forwardZ = -Math.cos(this.yaw);
       const cosP = Math.cos(this.pitch);
@@ -442,6 +456,7 @@ export class ThirdPersonCamera {
     } else {
       const effectiveShoulderHeight =
         this.config.shoulderHeight +
+        this.mountEyeLift * 0.32 +
         this.portraitConfig.shoulderOffsetY * portraitFactor +
         (aimingBow ? 0.08 : 0);
 

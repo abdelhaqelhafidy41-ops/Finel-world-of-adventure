@@ -18,32 +18,59 @@ import type {
   WorldEntitySnapshot,
 } from '../../../shared/multiplayerProtocol';
 import {
+  AntelopeAnimal,
   BearAnimal,
   BirdAnimal,
   BoarAnimal,
+  BullAnimal,
   CamelAnimal,
   ChickenAnimal,
   CowAnimal,
   CrocodileAnimal,
   DeerAnimal,
+  DonkeyAnimal,
+  DromedaryAnimal,
   DuckAnimal,
   EagleAnimal,
+  ElephantAnimal,
+  ElkAnimal,
   FishAnimal,
   FoxAnimal,
   FrogAnimal,
+  GazelleAnimal,
+  GiraffeAnimal,
   GoatAnimal,
+  GooseAnimal,
+  HareAnimal,
+  HippopotamusAnimal,
+  HorseAnimal,
+  IbexAnimal,
+  KangarooAnimal,
   LizardAnimal,
+  MooseAnimal,
+  MuleAnimal,
+  MuskOxAnimal,
+  OxAnimal,
+  PigAnimal,
   PolarBearAnimal,
+  PonyAnimal,
   RabbitAnimal,
   ReindeerAnimal,
+  RhinocerosAnimal,
   ScorpionAnimal,
   SheepAnimal,
   SnakeAnimal,
   SquirrelAnimal,
+  SwanAnimal,
   TurtleAnimal,
+  WaterBuffaloAnimal,
   WolfAnimal,
+  ZebraAnimal,
   type Animal,
+  type AnimalPackSlot,
 } from './Animal';
+import { getAnimalDefinition } from './AnimalDefinitions';
+import { createInitialAnimalStamina, type AnimalStaminaState } from './AnimalStaminaSystem';
 import {
   AnimalRigPool,
   createWildlifeSharedAssets,
@@ -61,14 +88,43 @@ import {
 } from './WildlifeHabitats';
 import {
   ANIMAL_DROP_TABLES,
+  type AnimalAgeStage,
   type AnimalBehaviorState,
   type AnimalConfig,
+  type AnimalGender,
   type AnimalLootDrop,
+  type AnimalOwnershipState,
   type AnimalSpecies,
   type NearbyAnimalEntry,
   type RemoteWildlifePlayerTarget,
   type WildlifeTickContext,
 } from './wildlifeTypes';
+
+export interface RestorableTamedAnimalSnapshot {
+  id: string;
+  species: AnimalSpecies;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  variant: number;
+  scale?: number;
+  hp: number;
+  ownershipState: AnimalOwnershipState;
+  ownerPlayerId: string | null;
+  ageStage: AnimalAgeStage;
+  gender: AnimalGender;
+  maturityProgressHours: number;
+  tameProgress: number;
+  hasSaddle: boolean;
+  hasSaddlebags: boolean;
+  hasHalter: boolean;
+  hasHarness: boolean;
+  stamina?: number;
+  exhausted?: boolean;
+  packInventory?: Array<AnimalPackSlot | null>;
+  customName?: string;
+}
 
 const CELL_SIZE = 32;
 const NEAR_RIG_DIST = 80;
@@ -98,6 +154,7 @@ const SPECIES_LIST: AnimalSpecies[] = [
   'turtle',
   'crocodile',
   'camel',
+  'dromedary',
   'scorpion',
   'snake',
   'lizard',
@@ -105,7 +162,57 @@ const SPECIES_LIST: AnimalSpecies[] = [
   'cow',
   'sheep',
   'chicken',
+  'horse',
+  'pony',
+  'donkey',
+  'mule',
+  'ox',
+  'musk_ox',
+  'bull',
+  'water_buffalo',
+  'elk',
+  'moose',
+  'ibex',
+  'antelope',
+  'gazelle',
+  'zebra',
+  'giraffe',
+  'elephant',
+  'rhinoceros',
+  'hippopotamus',
+  'kangaroo',
+  'hare',
+  'pig',
+  'goose',
+  'swan',
 ];
+
+const HERD_YOUNG_ELIGIBLE_SPECIES = new Set<AnimalSpecies>([
+  'deer',
+  'reindeer',
+  'cow',
+  'sheep',
+  'goat',
+  'horse',
+  'pony',
+  'donkey',
+  'mule',
+  'ox',
+  'musk_ox',
+  'water_buffalo',
+  'elk',
+  'moose',
+  'ibex',
+  'antelope',
+  'gazelle',
+  'zebra',
+  'giraffe',
+  'elephant',
+  'pig',
+  'camel',
+  'dromedary',
+  'kangaroo',
+]);
 
 const SPECIES_LOD_CAPACITY: Record<AnimalSpecies, number> = {
   deer: 90,
@@ -125,6 +232,7 @@ const SPECIES_LOD_CAPACITY: Record<AnimalSpecies, number> = {
   turtle: 64,
   crocodile: 32,
   camel: 54,
+  dromedary: 48,
   scorpion: 60,
   snake: 52,
   lizard: 64,
@@ -132,6 +240,29 @@ const SPECIES_LOD_CAPACITY: Record<AnimalSpecies, number> = {
   cow: 48,
   sheep: 64,
   chicken: 72,
+  horse: 68,
+  pony: 48,
+  donkey: 48,
+  mule: 36,
+  ox: 42,
+  musk_ox: 36,
+  bull: 32,
+  water_buffalo: 36,
+  elk: 48,
+  moose: 36,
+  ibex: 48,
+  antelope: 64,
+  gazelle: 64,
+  zebra: 56,
+  giraffe: 36,
+  elephant: 28,
+  rhinoceros: 26,
+  hippopotamus: 28,
+  kangaroo: 48,
+  hare: 72,
+  pig: 52,
+  goose: 60,
+  swan: 48,
 };
 
 const SPECIES_COLOR_PALETTES: Record<AnimalSpecies, number[]> = {
@@ -152,6 +283,7 @@ const SPECIES_COLOR_PALETTES: Record<AnimalSpecies, number[]> = {
   turtle: [0x556c3b, 0x7a6539, 0x433f37],
   crocodile: [0x3f5432, 0x525836, 0x695a3d],
   camel: [0xd1ab74, 0xe5cfa5, 0x8e613e],
+  dromedary: [0xd6b47e, 0xead8b5, 0x9c6e44],
   scorpion: [0xb78436, 0x2d2825, 0x7d3f22],
   snake: [0xc79e65, 0xc7774e, 0x6c6b47],
   lizard: [0xb8763e, 0xc4a265, 0x4f8a4b],
@@ -159,6 +291,29 @@ const SPECIES_COLOR_PALETTES: Record<AnimalSpecies, number[]> = {
   cow: [0xebe5da, 0x995838, 0x4b3527],
   sheep: [0xf6f3ea, 0xe6dfd1, 0x7d7872],
   chicken: [0xe8ded1, 0xb86c3e, 0x45413e],
+  horse: [0x6b3a22, 0x1f1e22, 0xebeae6, 0x8c4727, 0xc8b9a6, 0xc7954b],
+  pony: [0x8b522f, 0xd5c5ae, 0x42332a],
+  donkey: [0x807e7a, 0x5c534c, 0xa89f96],
+  mule: [0x6a5140, 0x4a3b31, 0x8a6d56],
+  ox: [0x5e412e, 0x8e6446, 0x3c3430],
+  musk_ox: [0x3d3028, 0x564438, 0x2a221d],
+  bull: [0x292524, 0x633322, 0x48382f],
+  water_buffalo: [0x3c4147, 0x50545b, 0x2d3035],
+  elk: [0x7e5a3e, 0x966e4e, 0x60432d],
+  moose: [0x4c372a, 0x35261e, 0x614838],
+  ibex: [0x927c62, 0xb6a288, 0x6f5c48],
+  antelope: [0xc78d56, 0xa86b3a, 0xd8a878],
+  gazelle: [0xd39c62, 0xe0b580, 0xb97c45],
+  zebra: [0xf0eee9, 0xe2dfd8, 0xf7f6f2],
+  giraffe: [0xdeaa54, 0xcf9442, 0xe7bd70],
+  elephant: [0x787b7f, 0x8d8882, 0x63666a],
+  rhinoceros: [0x6b6d70, 0x807e7b, 0x585a5e],
+  hippopotamus: [0x6e5d66, 0x5b4c54, 0x7d6d74],
+  kangaroo: [0xb4683b, 0x997053, 0xc97b49],
+  hare: [0xa68964, 0xc2aa88, 0xdce0e5],
+  pig: [0xe6a59e, 0xcf8980, 0xb27b73],
+  goose: [0xf4f2ec, 0x9a958d, 0xdedad2],
+  swan: [0xfaf9f5, 0x292a2e, 0xf1efe8],
 };
 
 function createEmptyLodCounts(): Record<AnimalSpecies, number> {
@@ -180,6 +335,7 @@ function createEmptyLodCounts(): Record<AnimalSpecies, number> {
     turtle: 0,
     crocodile: 0,
     camel: 0,
+    dromedary: 0,
     scorpion: 0,
     snake: 0,
     lizard: 0,
@@ -187,6 +343,29 @@ function createEmptyLodCounts(): Record<AnimalSpecies, number> {
     cow: 0,
     sheep: 0,
     chicken: 0,
+    horse: 0,
+    pony: 0,
+    donkey: 0,
+    mule: 0,
+    ox: 0,
+    musk_ox: 0,
+    bull: 0,
+    water_buffalo: 0,
+    elk: 0,
+    moose: 0,
+    ibex: 0,
+    antelope: 0,
+    gazelle: 0,
+    zebra: 0,
+    giraffe: 0,
+    elephant: 0,
+    rhinoceros: 0,
+    hippopotamus: 0,
+    kangaroo: 0,
+    hare: 0,
+    pig: 0,
+    goose: 0,
+    swan: 0,
   };
 }
 
@@ -229,6 +408,8 @@ export function createAnimalBySpecies(
       return new CrocodileAnimal(config);
     case 'camel':
       return new CamelAnimal(config);
+    case 'dromedary':
+      return new DromedaryAnimal(config);
     case 'scorpion':
       return new ScorpionAnimal(config);
     case 'snake':
@@ -243,6 +424,52 @@ export function createAnimalBySpecies(
       return new SheepAnimal(config);
     case 'chicken':
       return new ChickenAnimal(config);
+    case 'horse':
+      return new HorseAnimal(config);
+    case 'pony':
+      return new PonyAnimal(config);
+    case 'donkey':
+      return new DonkeyAnimal(config);
+    case 'mule':
+      return new MuleAnimal(config);
+    case 'ox':
+      return new OxAnimal(config);
+    case 'musk_ox':
+      return new MuskOxAnimal(config);
+    case 'bull':
+      return new BullAnimal(config);
+    case 'water_buffalo':
+      return new WaterBuffaloAnimal(config);
+    case 'elk':
+      return new ElkAnimal(config);
+    case 'moose':
+      return new MooseAnimal(config);
+    case 'ibex':
+      return new IbexAnimal(config);
+    case 'antelope':
+      return new AntelopeAnimal(config);
+    case 'gazelle':
+      return new GazelleAnimal(config);
+    case 'zebra':
+      return new ZebraAnimal(config);
+    case 'giraffe':
+      return new GiraffeAnimal(config);
+    case 'elephant':
+      return new ElephantAnimal(config);
+    case 'rhinoceros':
+      return new RhinocerosAnimal(config);
+    case 'hippopotamus':
+      return new HippopotamusAnimal(config);
+    case 'kangaroo':
+      return new KangarooAnimal(config);
+    case 'hare':
+      return new HareAnimal(config);
+    case 'pig':
+      return new PigAnimal(config);
+    case 'goose':
+      return new GooseAnimal(config);
+    case 'swan':
+      return new SwanAnimal(config);
   }
 }
 
@@ -625,6 +852,73 @@ export class WildlifeManager {
           }),
         );
       }
+
+      // Starter transport & pasture animals near Oakhollow meadows (horses, ponies, donkeys, pigs)
+      for (let i = 0; i < 3; i++) {
+        const idNum = seq++;
+        const horseSpot = findNearestValidLand(
+          pastureAnchorX - 18 + i * 6.5,
+          pastureAnchorZ - 12 + i * 4.5,
+          3.8,
+          0.34,
+          28,
+        );
+        const ageStage: AnimalAgeStage = i === 2 ? 'young' : 'adult';
+        addAnimal(
+          createAnimalBySpecies('horse', {
+            id: `chunk-${chunkKey}-horse-${idNum}`,
+            home: { x: horseSpot.x, z: horseSpot.z },
+            scale: 0.96 + nextR() * 0.12,
+            seed: chunkSeed + idNum * 73 + 841,
+            variant: (chunkSeed + i * 2) % 6,
+            ageStage,
+            gender: i % 2 === 0 ? 'male' : 'female',
+          }),
+        );
+      }
+      {
+        const idNum = seq++;
+        const donkeySpot = findNearestValidLand(pastureAnchorX + 14, pastureAnchorZ + 6, 3.8, 0.34, 28);
+        addAnimal(
+          createAnimalBySpecies('donkey', {
+            id: `chunk-${chunkKey}-donkey-${idNum}`,
+            home: { x: donkeySpot.x, z: donkeySpot.z },
+            scale: 0.95 + nextR() * 0.1,
+            seed: chunkSeed + idNum * 79 + 863,
+            variant: 0,
+            ageStage: 'adult',
+            gender: 'male',
+          }),
+        );
+      }
+      {
+        const idNum = seq++;
+        const ponySpot = findNearestValidLand(pastureAnchorX - 6, pastureAnchorZ - 18, 3.8, 0.34, 28);
+        addAnimal(
+          createAnimalBySpecies('pony', {
+            id: `chunk-${chunkKey}-pony-${idNum}`,
+            home: { x: ponySpot.x, z: ponySpot.z },
+            scale: 0.96 + nextR() * 0.1,
+            seed: chunkSeed + idNum * 83 + 881,
+            variant: 1,
+            ageStage: 'adult',
+            gender: 'female',
+          }),
+        );
+      }
+      for (let i = 0; i < 2; i++) {
+        const idNum = seq++;
+        const pigSpot = findNearestValidLand(52 + i * 4.2, -32 + i * 3.0, 3.5, 0.34, 24);
+        addAnimal(
+          createAnimalBySpecies('pig', {
+            id: `chunk-${chunkKey}-pig-${idNum}`,
+            home: { x: pigSpot.x, z: pigSpot.z },
+            scale: 0.94 + nextR() * 0.12,
+            seed: chunkSeed + idNum * 89 + 899,
+            variant: i % 3,
+          }),
+        );
+      }
       for (let i = 0; i < 4; i++) {
         const spot = pickOriginSpot('bird', 12, 'air');
         if (spot) {
@@ -736,7 +1030,13 @@ export class WildlifeManager {
         const allowDomesticVillage =
           selected.species === 'cow' ||
           selected.species === 'sheep' ||
-          selected.species === 'chicken';
+          selected.species === 'chicken' ||
+          selected.species === 'horse' ||
+          selected.species === 'pony' ||
+          selected.species === 'donkey' ||
+          selected.species === 'mule' ||
+          selected.species === 'ox' ||
+          selected.species === 'pig';
         const preferMode = selected.preferWater ?? 'land';
 
         const anchor = pickValidSpot(
@@ -750,6 +1050,9 @@ export class WildlifeManager {
           18,
         );
         if (!anchor) continue;
+
+        const herdYoungEligible = HERD_YOUNG_ELIGIBLE_SPECIES.has(selected.species);
+        const genders = getAnimalDefinition(selected.species).supportedGenders;
 
         for (let k = 0; k < targetGroupSize && spawned.length < maxPerChunk; k++) {
           const spot =
@@ -771,6 +1074,10 @@ export class WildlifeManager {
           const scale =
             selected.scaleMin + nextR() * Math.max(0.01, selected.scaleMax - selected.scaleMin);
           const variant = resolveHabitatVariant(selected.species, spot.x, spot.z, nextR());
+          const ageStage: AnimalAgeStage =
+            k > 0 && herdYoungEligible && nextR() < 0.25 ? 'young' : 'adult';
+          const gender: AnimalGender =
+            genders.length > 1 && nextR() < 0.5 ? genders[1] : genders[0];
           addAnimal(
             createAnimalBySpecies(selected.species, {
               id: `chunk-${chunkKey}-${selected.species}-${idNum}`,
@@ -778,6 +1085,8 @@ export class WildlifeManager {
               scale,
               seed: chunkSeed + idNum * 47 + 131,
               variant,
+              ageStage,
+              gender,
             }),
           );
         }
@@ -816,13 +1125,21 @@ export class WildlifeManager {
       const removeSet = new Set(list);
       for (let i = this.animals.length - 1; i >= 0; i--) {
         const a = this.animals[i];
-        if (removeSet.has(a)) {
-          if (a.rig) {
-            this.rigPool.release(a.rig);
-            a.rig = null;
-          }
-          this.animals.splice(i, 1);
+        if (!removeSet.has(a)) continue;
+        // Never unload tamed, owned, mounted, led, or hitched animals across chunk boundaries
+        if (
+          a.isTamedOrOwned() ||
+          a.riderPlayerId !== null ||
+          a.leaderPlayerId !== null ||
+          a.cartId !== null
+        ) {
+          continue;
         }
+        if (a.rig) {
+          this.rigPool.release(a.rig);
+          a.rig = null;
+        }
+        this.animals.splice(i, 1);
       }
     }
 
@@ -1353,6 +1670,121 @@ export class WildlifeManager {
     this.simThrottleScale = profile.simThrottleScale;
   }
 
+  public getAnimalById(id: string): Animal | undefined {
+    for (let i = 0; i < this.animals.length; i++) {
+      if (this.animals[i].id === id) return this.animals[i];
+    }
+    return undefined;
+  }
+
+  public getAnimals(): readonly Animal[] {
+    return this.animals;
+  }
+
+  public findNearestInteractableAnimal(
+    pos: THREE.Vector3,
+    maxDist = 3.8,
+  ): Animal | null {
+    let best: Animal | null = null;
+    let bestDistSq = maxDist * maxDist;
+    for (let i = 0; i < this.animals.length; i++) {
+      const a = this.animals[i];
+      if (a.isDead) continue;
+      const def = getAnimalDefinition(a.species);
+      if (
+        !def.tameable &&
+        !def.capabilities.rideable &&
+        !def.capabilities.leashable &&
+        !def.capabilities.cartPulling &&
+        !def.capabilities.packAnimal &&
+        !a.isTamedOrOwned()
+      ) {
+        continue;
+      }
+      const dx = a.position.x - pos.x;
+      const dz = a.position.z - pos.z;
+      const dy = Math.abs(a.position.y - pos.y);
+      if (dy > 3.2) continue;
+      const effectiveDistSq = dx * dx + dz * dz;
+      const reachPad = a.traits.bodyRadius * 0.7;
+      if (effectiveDistSq <= (maxDist + reachPad) * (maxDist + reachPad) && effectiveDistSq < bestDistSq) {
+        bestDistSq = effectiveDistSq;
+        best = a;
+      }
+    }
+    return best;
+  }
+
+  public spawnOrRestoreTamedAnimal(snap: RestorableTamedAnimalSnapshot): Animal {
+    let animal = this.getAnimalById(snap.id);
+    if (!animal) {
+      const baseSeed = Math.abs(Math.round(snap.x * 17 + snap.z * 31)) + 9001;
+      animal = createAnimalBySpecies(snap.species, {
+        id: snap.id,
+        home: { x: snap.x, z: snap.z },
+        y: snap.y,
+        rotationY: snap.yaw,
+        scale: snap.scale ?? 1.0,
+        seed: baseSeed,
+        variant: snap.variant ?? 0,
+        ageStage: snap.ageStage ?? 'adult',
+        gender: snap.gender ?? 'male',
+      });
+      animal.setNetworkRemoteControlled(this.networkRemoteControlled);
+      this.animals.push(animal);
+    }
+
+    animal.position.set(snap.x, snap.y, snap.z);
+    animal.yaw = snap.yaw;
+    animal.hp = Math.max(1, Math.min(animal.maxHp, snap.hp));
+    animal.isDead = false;
+    animal.ownershipState = snap.ownershipState;
+    animal.ownerPlayerId = snap.ownerPlayerId;
+    animal.ageStage = snap.ageStage;
+    animal.gender = snap.gender;
+    animal.maturityProgressHours = snap.maturityProgressHours;
+    animal.tameProgress = snap.tameProgress;
+    animal.hasSaddle = snap.hasSaddle;
+    animal.hasSaddlebags = snap.hasSaddlebags;
+    animal.hasHalter = snap.hasHalter;
+    animal.hasHarness = snap.hasHarness;
+    animal.customName = snap.customName;
+
+    const def = getAnimalDefinition(snap.species);
+    animal.scale =
+      animal.ageStage === 'young'
+        ? animal.baseScale *
+          THREE.MathUtils.lerp(
+            def.youngScale,
+            1.0,
+            Math.max(0, Math.min(1, snap.maturityProgressHours / Math.max(1, def.maturityHours))),
+          )
+        : animal.baseScale;
+
+    const baseStamina: AnimalStaminaState = createInitialAnimalStamina(snap.species);
+    animal.staminaState = {
+      ...baseStamina,
+      stamina:
+        typeof snap.stamina === 'number' && Number.isFinite(snap.stamina)
+          ? Math.max(0, Math.min(baseStamina.maxStamina, snap.stamina))
+          : baseStamina.maxStamina,
+      exhausted: Boolean(snap.exhausted),
+    };
+
+    if (Array.isArray(snap.packInventory) && animal.packInventory.length > 0) {
+      for (let i = 0; i < animal.packInventory.length; i++) {
+        const slot = snap.packInventory[i];
+        animal.packInventory[i] =
+          slot && slot.itemId && slot.quantity > 0
+            ? { itemId: slot.itemId, quantity: slot.quantity }
+            : null;
+      }
+    }
+
+    animal.syncEquipmentToRig();
+    return animal;
+  }
+
   public getAnimalCount(): number {
     return this.animals.length;
   }
@@ -1368,6 +1800,7 @@ export class WildlifeManager {
     worldHours: number,
     queryCollidersNear: (x: number, z: number) => WorldCollider[],
     isVillageClearance: (x: number, z: number) => boolean,
+    totalWorldHours?: number,
   ): void {
     if (dt <= 0) return;
     const clampedDt = Math.min(dt, 0.1);
@@ -1395,19 +1828,22 @@ export class WildlifeManager {
     ctx.dt = clampedDt;
     ctx.elapsed = elapsed;
     ctx.worldHours = worldHours;
+    ctx.totalWorldHours = totalWorldHours;
     ctx.playerPos = playerPos;
     ctx.isNearPlayer = false;
     ctx.queryCollidersNear = queryCollidersNear;
     ctx.isVillageClearance = isVillageClearance;
 
-    // Pass 1: Compute player distances & collect near-rig candidates
+    // Pass 1: Compute player distances & collect near-rig candidates (prioritizing active transport/tamed animals)
     this.nearCandidates.length = 0;
     for (let i = 0; i < this.animals.length; i++) {
       const a = this.animals[i];
       const dx = a.position.x - playerPos.x;
       const dz = a.position.z - playerPos.z;
       a.distSqToPlayer = dx * dx + dz * dz;
-      if (a.distSqToPlayer <= this.nearRigDistSq) {
+      const isActiveTransport =
+        a.riderPlayerId !== null || a.leaderPlayerId !== null || a.cartId !== null;
+      if (isActiveTransport || a.distSqToPlayer <= this.nearRigDistSq) {
         this.nearCandidates.push(a);
       } else if (a.rig) {
         this.rigPool.release(a.rig);
@@ -1416,7 +1852,20 @@ export class WildlifeManager {
     }
 
     if (this.nearCandidates.length > this.maxActiveRigs) {
-      this.nearCandidates.sort((a, b) => a.distSqToPlayer - b.distSqToPlayer);
+      this.nearCandidates.sort((a, b) => {
+        const activeA =
+          a.riderPlayerId !== null ||
+          a.leaderPlayerId !== null ||
+          a.cartId !== null ||
+          a.isTamedOrOwned();
+        const activeB =
+          b.riderPlayerId !== null ||
+          b.leaderPlayerId !== null ||
+          b.cartId !== null ||
+          b.isTamedOrOwned();
+        if (activeA !== activeB) return activeA ? -1 : 1;
+        return a.distSqToPlayer - b.distSqToPlayer;
+      });
       for (let i = this.maxActiveRigs; i < this.nearCandidates.length; i++) {
         const overflow = this.nearCandidates[i];
         if (overflow.rig) {
@@ -1431,6 +1880,7 @@ export class WildlifeManager {
       const a = this.nearCandidates[i];
       if (!a.rig) {
         a.rig = this.rigPool.claim(a.species, a.variant);
+        a.syncEquipmentToRig();
       }
       a.rig.setShadowCasting(
         this.shadowsEnabled && !a.isDead && a.distSqToPlayer <= this.shadowDistSq,

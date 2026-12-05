@@ -44,6 +44,7 @@ export class InputManager {
       onBuildRotate: callbacks.onBuildRotate,
       onBuildSnapToggle: callbacks.onBuildSnapToggle,
       onBuildManage: callbacks.onBuildManage,
+      onDismount: callbacks.onDismount,
     });
     this.mouse = new MouseInput(
       targetElement,

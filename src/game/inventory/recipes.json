@@ -639,5 +639,87 @@
     "ingredients": [
       { "itemId": "milk", "count": 2 }
     ]
+  },
+  {
+    "id": "recipe-rope-lead",
+    "resultItemId": "rope-lead",
+    "resultCount": 1,
+    "category": "camp",
+    "station": "hand",
+    "craftingTimeSec": 0.4,
+    "ingredients": [
+      { "itemId": "fiber", "count": 4 },
+      { "itemId": "leather", "count": 1 }
+    ]
+  },
+  {
+    "id": "recipe-saddle",
+    "resultItemId": "saddle",
+    "resultCount": 1,
+    "category": "camp",
+    "station": "crafting_table",
+    "craftingTimeSec": 0.9,
+    "ingredients": [
+      { "itemId": "leather", "count": 5 },
+      { "itemId": "cloth", "count": 2 },
+      { "itemId": "iron-ingot", "count": 2 }
+    ]
+  },
+  {
+    "id": "recipe-saddlebags",
+    "resultItemId": "saddlebags",
+    "resultCount": 1,
+    "category": "camp",
+    "station": "crafting_table",
+    "craftingTimeSec": 0.9,
+    "ingredients": [
+      { "itemId": "leather", "count": 4 },
+      { "itemId": "cloth", "count": 2 },
+      { "itemId": "fiber", "count": 3 }
+    ]
+  },
+  {
+    "id": "recipe-small-cart",
+    "resultItemId": "small-cart",
+    "resultCount": 1,
+    "category": "tool",
+    "station": "crafting_table",
+    "craftingTimeSec": 1.1,
+    "ingredients": [
+      { "itemId": "planks", "count": 6 },
+      { "itemId": "wood", "count": 4 },
+      { "itemId": "fiber", "count": 4 }
+    ]
+  },
+  {
+    "id": "recipe-medium-cart",
+    "resultItemId": "medium-cart",
+    "resultCount": 1,
+    "category": "tool",
+    "station": "workbench",
+    "requiredLevel": 2,
+    "craftingTimeSec": 1.3,
+    "ingredients": [
+      { "itemId": "planks", "count": 10 },
+      { "itemId": "timber-beam", "count": 4 },
+      { "itemId": "iron-ingot", "count": 4 },
+      { "itemId": "fiber", "count": 4 }
+    ]
+  },
+  {
+    "id": "recipe-large-wagon",
+    "resultItemId": "large-wagon",
+    "resultCount": 1,
+    "category": "tool",
+    "station": "workbench",
+    "requiredLevel": 3,
+    "prerequisiteRecipeId": "recipe-medium-cart",
+    "craftingTimeSec": 1.6,
+    "ingredients": [
+      { "itemId": "planks", "count": 14 },
+      { "itemId": "timber-beam", "count": 8 },
+      { "itemId": "cloth", "count": 6 },
+      { "itemId": "iron-ingot", "count": 6 }
+    ]
   }
 ]

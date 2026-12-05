@@ -557,7 +557,134 @@ export class PlayerController {
     );
   }
 
+  /**
+   * Updates look, combat/interact triggers, passive player stamina & health regen,
+   * rider pose, and follow camera while mounted on an animal or seated in a cart.
+   * Foot stamina is never drained while riding — the mount's independent stamina governs travel.
+   */
+  public updateMounted(
+    dt: number,
+    input: UnifiedPlayerInput,
+    opts: {
+      seatX: number;
+      seatY: number;
+      seatZ: number;
+      seatYaw: number;
+      speed: number;
+      sprinting: boolean;
+      inWater: boolean;
+      grounded: boolean;
+      verticalVel?: number;
+      hasLeadRope?: boolean;
+      inCart?: boolean;
+      straddleAngle?: number;
+      hipPitch?: number;
+      spineLean?: number;
+      cameraEyeLift?: number;
+      cameraDistanceFactor?: number;
+    },
+  ): void {
+    this.cameraRig.addLookInput(input.lookX, input.lookY);
+    this.cameraRig.setMountCameraAdjustment(
+      opts.cameraEyeLift ?? 0.5,
+      opts.cameraDistanceFactor ?? 1.18,
+    );
+
+    const isRanged = this.callbacks.isRangedWeaponEquipped?.() ?? false;
+    const attackAllowed = this.callbacks.canAttack ? this.callbacks.canAttack() : true;
+    const animSpec = this.callbacks.getAttackAnimation?.();
+    if (
+      !isRanged &&
+      input.attack &&
+      attackAllowed &&
+      this.character.triggerAttack(animSpec?.duration ?? 0.28, animSpec?.type ?? 'melee_slash')
+    ) {
+      this.callbacks.onAttack?.(this.position, this.yaw);
+    }
+
+    if (input.interact) {
+      this.callbacks.onInteractRequested?.();
+    }
+
+    // Regen player's own stamina while mounted
+    if (!isInfiniteStaminaMode(this.worldType)) {
+      if (this.staminaRegenDelayTimer > 0) {
+        this.staminaRegenDelayTimer = Math.max(0, this.staminaRegenDelayTimer - dt);
+      } else {
+        this.stamina = Math.min(
+          this.config.maxStamina,
+          this.stamina + this.config.staminaRegenPerSec * this.externalStaminaRegenMultiplier * dt,
+        );
+      }
+      this.sprintExhausted = this.stamina <= 0.5;
+    }
+
+    if (this.health < this.config.maxHealth) {
+      if (this.healthRegenDelayTimer > 0) {
+        this.healthRegenDelayTimer = Math.max(0, this.healthRegenDelayTimer - dt);
+      } else {
+        this.health = Math.min(this.config.maxHealth, this.health + 4 * dt);
+      }
+    }
+
+    const isAimingBow = this.callbacks.isBowAiming?.() ?? false;
+    const isFirstPerson = this.cameraRig.getPerspective() === 'first-person';
+    if (isAimingBow || isFirstPerson) {
+      const aimYaw = this.cameraRig.getYaw() + Math.PI;
+      const aimDiff = Math.atan2(Math.sin(aimYaw - this.yaw), Math.cos(aimYaw - this.yaw));
+      this.yaw += aimDiff * (1 - Math.exp(-(isFirstPerson ? 24 : 16) * dt));
+    } else {
+      this.yaw = opts.seatYaw;
+    }
+
+    this.position.set(opts.seatX, opts.seatY, opts.seatZ);
+    this.velocity.set(0, opts.verticalVel ?? 0, 0);
+    this.grounded = opts.grounded;
+    this.inWater = opts.inWater;
+    this.sprinting = false;
+    this.crouching = false;
+    this.movementState = opts.speed > 0.35 ? 'walking' : 'idle';
+
+    this.character.root.position.copy(this.position);
+    this.character.root.rotation.y = this.yaw;
+    this.character.setMountPose({
+      active: true,
+      inCart: Boolean(opts.inCart),
+      straddleAngle: opts.straddleAngle ?? 0.42,
+      hipPitch: opts.hipPitch ?? -0.92,
+      spineLean: opts.spineLean ?? 0.08,
+      speedRatio: THREE.MathUtils.clamp(opts.speed / 10, 0, 1.5),
+      hasLeadRope: Boolean(opts.hasLeadRope),
+    });
+
+    const groundY = groundHeightAt(this.position.x, this.position.z);
+    this.character.updateAnimation(
+      dt,
+      0,
+      true,
+      0,
+      'idle',
+      groundY,
+      false,
+      this.config.runSpeed,
+    );
+
+    this.cameraRig.updateFollow(
+      dt,
+      this.position,
+      opts.sprinting && opts.speed > 5.5 && !isAimingBow,
+      isAimingBow,
+    );
+  }
+
+  public clearMountedPose(): void {
+    this.character.setMountPose({ active: false });
+    this.cameraRig.setMountCameraAdjustment(0, 1);
+  }
+
   public update(dt: number, input: UnifiedPlayerInput): void {
+    this.character.setMountPose({ active: false });
+    this.cameraRig.setMountCameraAdjustment(0, 1);
     // 1. Apply look deltas to third-person camera
     this.cameraRig.addLookInput(input.lookX, input.lookY);
 

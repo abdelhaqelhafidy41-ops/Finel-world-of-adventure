@@ -8,12 +8,21 @@ import {
   type SaveGameData,
   type SaveSlotId,
   type SavedCameraState,
+  type SavedCartState,
   type SavedCraftingState,
   type SavedDoorState,
   type SavedNpcState,
   type SavedPlacedStation,
+  type SavedTamedAnimal,
   type WorldType,
 } from './saveTypes';
+import type {
+  AnimalAgeStage,
+  AnimalGender,
+  AnimalOwnershipState,
+  AnimalSpecies,
+  CartSizeClass,
+} from '../wildlife/wildlifeTypes';
 import type {
   BuildingPermissionScope,
   SavedPlayerBuilding,
@@ -505,6 +514,119 @@ export function migrateSaveData(
         .filter((c) => c.id.length > 0)
     : [];
 
+  const VALID_OWNERSHIP = new Set<AnimalOwnershipState>([
+    'wild',
+    'tamed',
+    'owned',
+    'mounted',
+    'being_led',
+    'pulling_cart',
+  ]);
+  const VALID_CART_SIZES = new Set<CartSizeClass>(['small', 'medium', 'large']);
+  const sanitizeCargoSlots = (
+    rawList: unknown,
+  ): Array<{ itemId: string; quantity: number } | null> => {
+    if (!Array.isArray(rawList)) return [];
+    return rawList.slice(0, 64).map((slot) => {
+      if (!isRecord(slot)) return null;
+      const itemId = asString(slot.itemId, '').trim();
+      const quantity = Math.floor(asFiniteNumber(slot.quantity, 0));
+      if (!itemId || quantity <= 0) return null;
+      return { itemId, quantity };
+    });
+  };
+
+  const tamedAnimalsArray: SavedTamedAnimal[] = Array.isArray(worldRaw.tamedAnimals)
+    ? worldRaw.tamedAnimals
+        .filter((a): a is Record<string, unknown> => isRecord(a))
+        .map((a): SavedTamedAnimal | null => {
+          const id = asString(a.id, '').trim();
+          const species = asString(a.species, '').trim() as AnimalSpecies;
+          if (!id || !species) return null;
+          const ownRaw = asString(a.ownershipState, 'tamed') as AnimalOwnershipState;
+          const ownershipState: AnimalOwnershipState = VALID_OWNERSHIP.has(ownRaw)
+            ? ownRaw
+            : 'tamed';
+          const ageStage: AnimalAgeStage = a.ageStage === 'young' ? 'young' : 'adult';
+          const gender: AnimalGender = a.gender === 'female' ? 'female' : 'male';
+          return {
+            id,
+            species,
+            x: asFiniteNumber(a.x, 0),
+            y: asFiniteNumber(a.y, 0),
+            z: asFiniteNumber(a.z, 0),
+            yaw: asFiniteNumber(a.yaw, 0),
+            variant: Math.max(0, Math.floor(asFiniteNumber(a.variant, 0))),
+            ...(typeof a.scale === 'number' && Number.isFinite(a.scale)
+              ? { scale: Math.max(0.2, Math.min(4, a.scale)) }
+              : {}),
+            hp: Math.max(1, asFiniteNumber(a.hp, 40)),
+            ownershipState,
+            ownerPlayerId:
+              typeof a.ownerPlayerId === 'string' && a.ownerPlayerId.length > 0
+                ? a.ownerPlayerId
+                : null,
+            ageStage,
+            gender,
+            maturityProgressHours: Math.max(0, asFiniteNumber(a.maturityProgressHours, 0)),
+            tameProgress: Math.max(0, asFiniteNumber(a.tameProgress, 0)),
+            hasSaddle: Boolean(a.hasSaddle),
+            hasSaddlebags: Boolean(a.hasSaddlebags),
+            hasHalter: Boolean(a.hasHalter),
+            hasHarness: Boolean(a.hasHarness),
+            ...(typeof a.stamina === 'number' && Number.isFinite(a.stamina)
+              ? { stamina: Math.max(0, a.stamina) }
+              : {}),
+            ...(typeof a.exhausted === 'boolean' ? { exhausted: a.exhausted } : {}),
+            ...(Array.isArray(a.packInventory)
+              ? { packInventory: sanitizeCargoSlots(a.packInventory) }
+              : {}),
+            ...(typeof a.customName === 'string' && a.customName.trim().length > 0
+              ? { customName: a.customName.trim().slice(0, 48) }
+              : {}),
+          };
+        })
+        .filter((a): a is SavedTamedAnimal => a !== null)
+    : [];
+
+  const cartsArray: SavedCartState[] = Array.isArray(worldRaw.carts)
+    ? worldRaw.carts
+        .filter((c): c is Record<string, unknown> => isRecord(c))
+        .map((c): SavedCartState | null => {
+          const id = asString(c.id, '').trim();
+          const sizeRaw = asString(c.sizeClass, 'small') as CartSizeClass;
+          if (!id) return null;
+          return {
+            id,
+            sizeClass: VALID_CART_SIZES.has(sizeRaw) ? sizeRaw : 'small',
+            x: asFiniteNumber(c.x, 0),
+            y: asFiniteNumber(c.y, 0),
+            z: asFiniteNumber(c.z, 0),
+            yaw: asFiniteNumber(c.yaw, 0),
+            ownerPlayerId:
+              typeof c.ownerPlayerId === 'string' && c.ownerPlayerId.length > 0
+                ? c.ownerPlayerId
+                : null,
+            hitchedAnimalIds: asStringArray(c.hitchedAnimalIds),
+            inventory: sanitizeCargoSlots(c.inventory),
+          };
+        })
+        .filter((c): c is SavedCartState => c !== null)
+    : [];
+
+  const savedMountedAnimalId =
+    typeof worldRaw.mountedAnimalId === 'string' && worldRaw.mountedAnimalId.length > 0
+      ? worldRaw.mountedAnimalId
+      : null;
+  const savedLeashedAnimalId =
+    typeof worldRaw.leashedAnimalId === 'string' && worldRaw.leashedAnimalId.length > 0
+      ? worldRaw.leashedAnimalId
+      : null;
+  const savedDrivenCartId =
+    typeof worldRaw.drivenCartId === 'string' && worldRaw.drivenCartId.length > 0
+      ? worldRaw.drivenCartId
+      : null;
+
   const savedAtMs = asFiniteNumber(metaRaw?.savedAtMs, Date.now());
   const createdAtMs = asFiniteNumber(metaRaw?.createdAtMs, savedAtMs);
   const savedAtIso = asString(
@@ -789,6 +911,11 @@ export function migrateSaveData(
         ? { customChanges: customChangesArray }
         : {}),
       killedAnimalIds: asStringArray(worldRaw.killedAnimalIds),
+      ...(tamedAnimalsArray.length > 0 ? { tamedAnimals: tamedAnimalsArray } : {}),
+      ...(cartsArray.length > 0 ? { carts: cartsArray } : {}),
+      ...(savedMountedAnimalId ? { mountedAnimalId: savedMountedAnimalId } : {}),
+      ...(savedLeashedAnimalId ? { leashedAnimalId: savedLeashedAnimalId } : {}),
+      ...(savedDrivenCartId ? { drivenCartId: savedDrivenCartId } : {}),
       fogOfWar:
         isRecord(worldRaw.fogOfWar) &&
         typeof worldRaw.fogOfWar.gridSize === 'number' &&

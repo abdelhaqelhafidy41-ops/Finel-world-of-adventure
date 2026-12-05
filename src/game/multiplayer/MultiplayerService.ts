@@ -137,6 +137,9 @@ function compactPlayerState(state: PlayerNetworkState): PlayerNetworkState {
   if (state.shooting) compact.shooting = true;
   if (state.reloading) compact.reloading = true;
   if (state.characterId !== undefined) compact.characterId = state.characterId;
+  if (state.mountedAnimalId !== undefined) compact.mountedAnimalId = state.mountedAnimalId;
+  if (state.mountPose !== undefined) compact.mountPose = state.mountPose;
+  if (state.drivenCartId !== undefined) compact.drivenCartId = state.drivenCartId;
   if (state.seq !== undefined) compact.seq = state.seq;
   return compact;
 }

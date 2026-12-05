@@ -15,6 +15,7 @@ export type EcologicalZone =
   | 'Mountains'
   | 'Forest'
   | 'Plains'
+  | 'Savanna'
   | 'Desert'
   | 'Beach'
   | 'WetlandShore'
@@ -105,6 +106,10 @@ export function classifyEcologicalZoneAt(x: number, z: number, knownH?: number):
   if (biome === 'Desert') return 'Desert';
   if (biome === 'Mountains') return 'Mountains';
   if (biome === 'Forest') return 'Forest';
+  const w = getBiomeWeightsAt(x, z);
+  if (w.desert > 0.04 || (z > -200 && w.mountains < 0.24 && x > 60)) {
+    return 'Savanna';
+  }
   return 'Plains';
 }
 
@@ -115,30 +120,42 @@ export function isSuitableEcologicalSpot(
   knownH?: number,
 ): boolean {
   const h = knownH ?? groundHeightAt(x, z);
+  const biome = getBiomeAt(x, z);
   switch (species) {
     case 'polar_bear':
+    case 'musk_ox':
       return isSnowHabitatAt(x, z, h);
     case 'reindeer':
-      return isSnowHabitatAt(x, z, h) || (getBiomeAt(x, z) === 'Mountains' && h >= 34);
+      return isSnowHabitatAt(x, z, h) || (biome === 'Mountains' && h >= 34);
+    case 'ibex':
+      return biome === 'Mountains' && h >= 22;
     case 'camel':
+    case 'dromedary':
     case 'scorpion':
-      return getBiomeAt(x, z) === 'Desert';
+      return biome === 'Desert';
     case 'snake':
-    case 'lizard': {
-      const b = getBiomeAt(x, z);
-      return b === 'Desert' || b === 'Beach' || (b === 'Plains' && h < 24);
-    }
+    case 'lizard':
+      return biome === 'Desert' || biome === 'Beach' || (biome === 'Plains' && h < 24);
     case 'crocodile':
+    case 'hippopotamus':
+    case 'water_buffalo':
       return isWarmWetlandAt(x, z, h);
+    case 'zebra':
+    case 'giraffe':
+    case 'elephant':
+    case 'rhinoceros':
+    case 'antelope':
+    case 'gazelle':
+    case 'kangaroo':
+      return !isSnowHabitatAt(x, z, h) && biome !== 'Mountains';
     default:
       return true;
   }
 }
 
 /**
- * Selects an ecologically consistent visual/anatomical variant (0..2) based on species and climate/habitat.
- * Ensures Polar Bear / Arctic Fox / Arctic Wolf / Snowshoe Hare / Fennec Fox / Coastal Gull
- * match their real biome climate.
+ * Selects an ecologically consistent visual/anatomical variant index based on species and climate/habitat.
+ * Horse supports 6 distinct coat colors/patterns (0..5); other species use 0..2.
  */
 export function resolveHabitatVariant(
   species: AnimalSpecies,
@@ -151,6 +168,14 @@ export function resolveHabitatVariant(
   const biome = getBiomeAt(x, z);
 
   switch (species) {
+    case 'horse':
+      return Math.floor(roll * 6) % 6;
+
+    case 'hare':
+      if (snow) return 1; // Snowshoe / Arctic Hare
+      if (biome === 'Desert' || biome === 'Beach') return 2; // Desert Jackrabbit
+      return 0; // Brown Meadow Hare
+
     case 'fox':
       if (snow) return 1; // Arctic Fox (white, compact rounded ears)
       if (biome === 'Desert') return 2; // Fennec Fox (sandy buff, oversized desert ears)
@@ -174,6 +199,13 @@ export function resolveHabitatVariant(
     case 'duck':
       if (biome === 'Desert') return 1; // Oasis Mottled Hen Duck
       return roll < 0.45 ? 0 : roll < 0.8 ? 1 : 2; // Mallard Drake / Hen / White Lake Duck
+
+    case 'goose':
+      if (snow) return 1; // Snow Goose
+      return roll < 0.65 ? 0 : 2; // Greylag / Canada-marked
+
+    case 'swan':
+      return roll < 0.75 ? 0 : roll < 0.9 ? 2 : 1; // Mute White / Whooper / Black Swan
 
     case 'goat':
       if (snow) return 0; // Snow-White Mountain Goat
@@ -211,70 +243,107 @@ export function resolveHabitatVariant(
 
 export const ECOLOGICAL_SPAWN_TABLES: Record<EcologicalZone, SpeciesSpawnRule[]> = {
   Forest: [
-    { species: 'deer', weight: 22, minGroup: 1, maxGroup: 2, minPlayerClearance: 20, scaleMin: 0.94, scaleMax: 1.14 },
-    { species: 'rabbit', weight: 20, minGroup: 1, maxGroup: 3, minPlayerClearance: 14, scaleMin: 0.88, scaleMax: 1.12 },
-    { species: 'fox', weight: 12, minGroup: 1, maxGroup: 1, minPlayerClearance: 20, scaleMin: 0.92, scaleMax: 1.08 },
-    { species: 'boar', weight: 13, minGroup: 1, maxGroup: 2, minPlayerClearance: 24, scaleMin: 0.92, scaleMax: 1.12 },
-    { species: 'squirrel', weight: 14, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, scaleMin: 0.9, scaleMax: 1.12 },
-    { species: 'wolf', weight: 10, minGroup: 1, maxGroup: 2, minPlayerClearance: 34, scaleMin: 0.95, scaleMax: 1.12 },
-    { species: 'bear', weight: 6, minGroup: 1, maxGroup: 1, minPlayerClearance: 38, scaleMin: 0.95, scaleMax: 1.14 },
-    { species: 'bird', weight: 14, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, preferWater: 'air', scaleMin: 0.9, scaleMax: 1.15 },
+    { species: 'deer', weight: 16, minGroup: 1, maxGroup: 2, minPlayerClearance: 20, scaleMin: 0.94, scaleMax: 1.14 },
+    { species: 'elk', weight: 11, minGroup: 1, maxGroup: 2, minPlayerClearance: 22, scaleMin: 0.95, scaleMax: 1.12 },
+    { species: 'moose', weight: 6, minGroup: 1, maxGroup: 1, minPlayerClearance: 26, scaleMin: 0.96, scaleMax: 1.12 },
+    { species: 'rabbit', weight: 14, minGroup: 1, maxGroup: 3, minPlayerClearance: 14, scaleMin: 0.88, scaleMax: 1.12 },
+    { species: 'hare', weight: 8, minGroup: 1, maxGroup: 2, minPlayerClearance: 14, scaleMin: 0.9, scaleMax: 1.1 },
+    { species: 'fox', weight: 10, minGroup: 1, maxGroup: 1, minPlayerClearance: 20, scaleMin: 0.92, scaleMax: 1.08 },
+    { species: 'boar', weight: 10, minGroup: 1, maxGroup: 2, minPlayerClearance: 24, scaleMin: 0.92, scaleMax: 1.12 },
+    { species: 'pig', weight: 6, minGroup: 1, maxGroup: 2, minPlayerClearance: 18, scaleMin: 0.92, scaleMax: 1.1 },
+    { species: 'squirrel', weight: 12, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, scaleMin: 0.9, scaleMax: 1.12 },
+    { species: 'wolf', weight: 9, minGroup: 1, maxGroup: 2, minPlayerClearance: 34, scaleMin: 0.95, scaleMax: 1.12 },
+    { species: 'bear', weight: 5, minGroup: 1, maxGroup: 1, minPlayerClearance: 38, scaleMin: 0.95, scaleMax: 1.14 },
+    { species: 'bird', weight: 12, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, preferWater: 'air', scaleMin: 0.9, scaleMax: 1.15 },
   ],
   Plains: [
-    { species: 'deer', weight: 22, minGroup: 1, maxGroup: 3, minPlayerClearance: 22, scaleMin: 0.92, scaleMax: 1.12 },
-    { species: 'rabbit', weight: 20, minGroup: 1, maxGroup: 3, minPlayerClearance: 14, scaleMin: 0.88, scaleMax: 1.12 },
-    { species: 'fox', weight: 10, minGroup: 1, maxGroup: 1, minPlayerClearance: 18, scaleMin: 0.92, scaleMax: 1.08 },
-    { species: 'boar', weight: 8, minGroup: 1, maxGroup: 2, minPlayerClearance: 24, scaleMin: 0.92, scaleMax: 1.1 },
-    { species: 'cow', weight: 9, minGroup: 1, maxGroup: 2, minPlayerClearance: 18, scaleMin: 0.95, scaleMax: 1.1 },
-    { species: 'sheep', weight: 11, minGroup: 2, maxGroup: 3, minPlayerClearance: 18, scaleMin: 0.94, scaleMax: 1.08 },
-    { species: 'chicken', weight: 8, minGroup: 2, maxGroup: 3, minPlayerClearance: 16, scaleMin: 0.92, scaleMax: 1.08 },
-    { species: 'bird', weight: 15, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, preferWater: 'air', scaleMin: 0.9, scaleMax: 1.15 },
+    { species: 'horse', weight: 16, minGroup: 2, maxGroup: 4, minPlayerClearance: 20, scaleMin: 0.95, scaleMax: 1.1 },
+    { species: 'pony', weight: 8, minGroup: 1, maxGroup: 2, minPlayerClearance: 18, scaleMin: 0.92, scaleMax: 1.06 },
+    { species: 'donkey', weight: 8, minGroup: 1, maxGroup: 2, minPlayerClearance: 18, scaleMin: 0.94, scaleMax: 1.08 },
+    { species: 'mule', weight: 5, minGroup: 1, maxGroup: 1, minPlayerClearance: 18, scaleMin: 0.95, scaleMax: 1.08 },
+    { species: 'ox', weight: 6, minGroup: 1, maxGroup: 2, minPlayerClearance: 20, scaleMin: 0.95, scaleMax: 1.1 },
+    { species: 'bull', weight: 5, minGroup: 1, maxGroup: 1, minPlayerClearance: 24, scaleMin: 0.96, scaleMax: 1.12 },
+    { species: 'deer', weight: 12, minGroup: 1, maxGroup: 3, minPlayerClearance: 22, scaleMin: 0.92, scaleMax: 1.12 },
+    { species: 'rabbit', weight: 12, minGroup: 1, maxGroup: 3, minPlayerClearance: 14, scaleMin: 0.88, scaleMax: 1.12 },
+    { species: 'hare', weight: 7, minGroup: 1, maxGroup: 2, minPlayerClearance: 14, scaleMin: 0.9, scaleMax: 1.08 },
+    { species: 'fox', weight: 7, minGroup: 1, maxGroup: 1, minPlayerClearance: 18, scaleMin: 0.92, scaleMax: 1.08 },
+    { species: 'cow', weight: 8, minGroup: 1, maxGroup: 2, minPlayerClearance: 18, scaleMin: 0.95, scaleMax: 1.1 },
+    { species: 'sheep', weight: 9, minGroup: 2, maxGroup: 3, minPlayerClearance: 18, scaleMin: 0.94, scaleMax: 1.08 },
+    { species: 'pig', weight: 6, minGroup: 1, maxGroup: 2, minPlayerClearance: 16, scaleMin: 0.92, scaleMax: 1.08 },
+    { species: 'chicken', weight: 7, minGroup: 2, maxGroup: 3, minPlayerClearance: 16, scaleMin: 0.92, scaleMax: 1.08 },
+    { species: 'bird', weight: 11, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, preferWater: 'air', scaleMin: 0.9, scaleMax: 1.15 },
+  ],
+  Savanna: [
+    { species: 'zebra', weight: 18, minGroup: 2, maxGroup: 4, minPlayerClearance: 22, scaleMin: 0.95, scaleMax: 1.1 },
+    { species: 'antelope', weight: 15, minGroup: 2, maxGroup: 3, minPlayerClearance: 20, scaleMin: 0.94, scaleMax: 1.1 },
+    { species: 'gazelle', weight: 14, minGroup: 2, maxGroup: 3, minPlayerClearance: 18, scaleMin: 0.9, scaleMax: 1.08 },
+    { species: 'giraffe', weight: 10, minGroup: 1, maxGroup: 2, minPlayerClearance: 24, scaleMin: 0.96, scaleMax: 1.12 },
+    { species: 'elephant', weight: 8, minGroup: 1, maxGroup: 2, minPlayerClearance: 28, scaleMin: 0.95, scaleMax: 1.12 },
+    { species: 'rhinoceros', weight: 7, minGroup: 1, maxGroup: 1, minPlayerClearance: 28, scaleMin: 0.95, scaleMax: 1.1 },
+    { species: 'kangaroo', weight: 10, minGroup: 1, maxGroup: 2, minPlayerClearance: 18, scaleMin: 0.92, scaleMax: 1.1 },
+    { species: 'horse', weight: 8, minGroup: 1, maxGroup: 2, minPlayerClearance: 20, scaleMin: 0.95, scaleMax: 1.08 },
+    { species: 'bird', weight: 10, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, preferWater: 'air', scaleMin: 0.92, scaleMax: 1.12 },
   ],
   Mountains: [
-    { species: 'goat', weight: 26, minGroup: 1, maxGroup: 3, minPlayerClearance: 20, scaleMin: 0.92, scaleMax: 1.14 },
-    { species: 'wolf', weight: 16, minGroup: 1, maxGroup: 2, minPlayerClearance: 32, scaleMin: 0.95, scaleMax: 1.12 },
-    { species: 'bear', weight: 10, minGroup: 1, maxGroup: 1, minPlayerClearance: 36, scaleMin: 0.96, scaleMax: 1.16 },
-    { species: 'eagle', weight: 18, minGroup: 1, maxGroup: 2, minPlayerClearance: 16, preferWater: 'air', scaleMin: 0.95, scaleMax: 1.18 },
-    { species: 'deer', weight: 10, minGroup: 1, maxGroup: 2, minPlayerClearance: 22, scaleMin: 0.92, scaleMax: 1.08 },
-    { species: 'fox', weight: 10, minGroup: 1, maxGroup: 1, minPlayerClearance: 20, scaleMin: 0.92, scaleMax: 1.08 },
-    { species: 'rabbit', weight: 10, minGroup: 1, maxGroup: 2, minPlayerClearance: 15, scaleMin: 0.9, scaleMax: 1.1 },
+    { species: 'goat', weight: 20, minGroup: 1, maxGroup: 3, minPlayerClearance: 20, scaleMin: 0.92, scaleMax: 1.14 },
+    { species: 'ibex', weight: 16, minGroup: 1, maxGroup: 3, minPlayerClearance: 20, scaleMin: 0.94, scaleMax: 1.12 },
+    { species: 'elk', weight: 10, minGroup: 1, maxGroup: 2, minPlayerClearance: 22, scaleMin: 0.95, scaleMax: 1.12 },
+    { species: 'donkey', weight: 6, minGroup: 1, maxGroup: 2, minPlayerClearance: 18, scaleMin: 0.94, scaleMax: 1.08 },
+    { species: 'wolf', weight: 14, minGroup: 1, maxGroup: 2, minPlayerClearance: 32, scaleMin: 0.95, scaleMax: 1.12 },
+    { species: 'bear', weight: 8, minGroup: 1, maxGroup: 1, minPlayerClearance: 36, scaleMin: 0.96, scaleMax: 1.16 },
+    { species: 'eagle', weight: 16, minGroup: 1, maxGroup: 2, minPlayerClearance: 16, preferWater: 'air', scaleMin: 0.95, scaleMax: 1.18 },
+    { species: 'deer', weight: 8, minGroup: 1, maxGroup: 2, minPlayerClearance: 22, scaleMin: 0.92, scaleMax: 1.08 },
+    { species: 'fox', weight: 8, minGroup: 1, maxGroup: 1, minPlayerClearance: 20, scaleMin: 0.92, scaleMax: 1.08 },
+    { species: 'hare', weight: 8, minGroup: 1, maxGroup: 2, minPlayerClearance: 15, scaleMin: 0.9, scaleMax: 1.1 },
   ],
   SnowAlpine: [
-    { species: 'reindeer', weight: 26, minGroup: 1, maxGroup: 3, minPlayerClearance: 20, scaleMin: 0.96, scaleMax: 1.16 },
-    { species: 'polar_bear', weight: 14, minGroup: 1, maxGroup: 1, minPlayerClearance: 32, scaleMin: 0.98, scaleMax: 1.18 },
-    { species: 'fox', weight: 18, minGroup: 1, maxGroup: 2, minPlayerClearance: 18, scaleMin: 0.92, scaleMax: 1.08 },
-    { species: 'wolf', weight: 16, minGroup: 1, maxGroup: 2, minPlayerClearance: 28, scaleMin: 0.96, scaleMax: 1.14 },
-    { species: 'rabbit', weight: 14, minGroup: 1, maxGroup: 2, minPlayerClearance: 14, scaleMin: 0.9, scaleMax: 1.1 },
-    { species: 'goat', weight: 12, minGroup: 1, maxGroup: 2, minPlayerClearance: 20, scaleMin: 0.94, scaleMax: 1.12 },
-    { species: 'eagle', weight: 10, minGroup: 1, maxGroup: 1, minPlayerClearance: 16, preferWater: 'air', scaleMin: 0.96, scaleMax: 1.15 },
+    { species: 'reindeer', weight: 22, minGroup: 1, maxGroup: 3, minPlayerClearance: 20, scaleMin: 0.96, scaleMax: 1.16 },
+    { species: 'musk_ox', weight: 14, minGroup: 1, maxGroup: 3, minPlayerClearance: 24, scaleMin: 0.96, scaleMax: 1.12 },
+    { species: 'moose', weight: 8, minGroup: 1, maxGroup: 1, minPlayerClearance: 26, scaleMin: 0.96, scaleMax: 1.12 },
+    { species: 'polar_bear', weight: 12, minGroup: 1, maxGroup: 1, minPlayerClearance: 32, scaleMin: 0.98, scaleMax: 1.18 },
+    { species: 'fox', weight: 14, minGroup: 1, maxGroup: 2, minPlayerClearance: 18, scaleMin: 0.92, scaleMax: 1.08 },
+    { species: 'wolf', weight: 13, minGroup: 1, maxGroup: 2, minPlayerClearance: 28, scaleMin: 0.96, scaleMax: 1.14 },
+    { species: 'hare', weight: 12, minGroup: 1, maxGroup: 2, minPlayerClearance: 14, scaleMin: 0.9, scaleMax: 1.1 },
+    { species: 'goat', weight: 10, minGroup: 1, maxGroup: 2, minPlayerClearance: 20, scaleMin: 0.94, scaleMax: 1.12 },
+    { species: 'eagle', weight: 9, minGroup: 1, maxGroup: 1, minPlayerClearance: 16, preferWater: 'air', scaleMin: 0.96, scaleMax: 1.15 },
   ],
   Desert: [
-    { species: 'camel', weight: 24, minGroup: 1, maxGroup: 3, minPlayerClearance: 20, scaleMin: 0.96, scaleMax: 1.14 },
-    { species: 'scorpion', weight: 20, minGroup: 1, maxGroup: 2, minPlayerClearance: 16, scaleMin: 0.9, scaleMax: 1.2 },
-    { species: 'snake', weight: 18, minGroup: 1, maxGroup: 2, minPlayerClearance: 18, scaleMin: 0.92, scaleMax: 1.16 },
-    { species: 'lizard', weight: 20, minGroup: 1, maxGroup: 2, minPlayerClearance: 14, scaleMin: 0.9, scaleMax: 1.18 },
-    { species: 'fox', weight: 12, minGroup: 1, maxGroup: 1, minPlayerClearance: 18, scaleMin: 0.85, scaleMax: 1.0 },
-    { species: 'rabbit', weight: 10, minGroup: 1, maxGroup: 2, minPlayerClearance: 15, scaleMin: 0.88, scaleMax: 1.06 },
+    { species: 'dromedary', weight: 20, minGroup: 1, maxGroup: 3, minPlayerClearance: 20, scaleMin: 0.96, scaleMax: 1.12 },
+    { species: 'camel', weight: 16, minGroup: 1, maxGroup: 3, minPlayerClearance: 20, scaleMin: 0.96, scaleMax: 1.14 },
+    { species: 'gazelle', weight: 10, minGroup: 1, maxGroup: 3, minPlayerClearance: 18, scaleMin: 0.92, scaleMax: 1.08 },
+    { species: 'donkey', weight: 8, minGroup: 1, maxGroup: 2, minPlayerClearance: 18, scaleMin: 0.94, scaleMax: 1.08 },
+    { species: 'scorpion', weight: 16, minGroup: 1, maxGroup: 2, minPlayerClearance: 16, scaleMin: 0.9, scaleMax: 1.2 },
+    { species: 'snake', weight: 14, minGroup: 1, maxGroup: 2, minPlayerClearance: 18, scaleMin: 0.92, scaleMax: 1.16 },
+    { species: 'lizard', weight: 16, minGroup: 1, maxGroup: 2, minPlayerClearance: 14, scaleMin: 0.9, scaleMax: 1.18 },
+    { species: 'fox', weight: 10, minGroup: 1, maxGroup: 1, minPlayerClearance: 18, scaleMin: 0.85, scaleMax: 1.0 },
+    { species: 'hare', weight: 8, minGroup: 1, maxGroup: 2, minPlayerClearance: 15, scaleMin: 0.88, scaleMax: 1.06 },
     { species: 'eagle', weight: 8, minGroup: 1, maxGroup: 1, minPlayerClearance: 18, preferWater: 'air', scaleMin: 0.92, scaleMax: 1.12 },
   ],
   Beach: [
-    { species: 'turtle', weight: 24, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, preferWater: 'shore', scaleMin: 0.92, scaleMax: 1.15 },
-    { species: 'bird', weight: 28, minGroup: 1, maxGroup: 3, minPlayerClearance: 10, preferWater: 'air', scaleMin: 0.95, scaleMax: 1.15 },
-    { species: 'lizard', weight: 16, minGroup: 1, maxGroup: 2, minPlayerClearance: 14, scaleMin: 0.9, scaleMax: 1.12 },
-    { species: 'duck', weight: 16, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, preferWater: 'shore', scaleMin: 0.92, scaleMax: 1.1 },
-    { species: 'crocodile', weight: 6, minGroup: 1, maxGroup: 1, minPlayerClearance: 24, preferWater: 'shore', scaleMin: 0.96, scaleMax: 1.15 },
+    { species: 'turtle', weight: 22, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, preferWater: 'shore', scaleMin: 0.92, scaleMax: 1.15 },
+    { species: 'bird', weight: 24, minGroup: 1, maxGroup: 3, minPlayerClearance: 10, preferWater: 'air', scaleMin: 0.95, scaleMax: 1.15 },
+    { species: 'goose', weight: 12, minGroup: 1, maxGroup: 3, minPlayerClearance: 12, preferWater: 'shore', scaleMin: 0.92, scaleMax: 1.12 },
+    { species: 'lizard', weight: 14, minGroup: 1, maxGroup: 2, minPlayerClearance: 14, scaleMin: 0.9, scaleMax: 1.12 },
+    { species: 'duck', weight: 14, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, preferWater: 'shore', scaleMin: 0.92, scaleMax: 1.1 },
+    { species: 'crocodile', weight: 5, minGroup: 1, maxGroup: 1, minPlayerClearance: 24, preferWater: 'shore', scaleMin: 0.96, scaleMax: 1.15 },
   ],
   WetlandShore: [
-    { species: 'duck', weight: 28, minGroup: 2, maxGroup: 3, minPlayerClearance: 12, preferWater: 'shore', scaleMin: 0.92, scaleMax: 1.12 },
-    { species: 'frog', weight: 24, minGroup: 2, maxGroup: 3, minPlayerClearance: 10, preferWater: 'shore', scaleMin: 0.9, scaleMax: 1.2 },
-    { species: 'turtle', weight: 22, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, preferWater: 'shore', scaleMin: 0.92, scaleMax: 1.15 },
-    { species: 'crocodile', weight: 12, minGroup: 1, maxGroup: 1, minPlayerClearance: 24, preferWater: 'shore', scaleMin: 0.94, scaleMax: 1.14 },
-    { species: 'bird', weight: 14, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, preferWater: 'air', scaleMin: 0.92, scaleMax: 1.1 },
+    { species: 'duck', weight: 20, minGroup: 2, maxGroup: 3, minPlayerClearance: 12, preferWater: 'shore', scaleMin: 0.92, scaleMax: 1.12 },
+    { species: 'goose', weight: 14, minGroup: 2, maxGroup: 3, minPlayerClearance: 12, preferWater: 'shore', scaleMin: 0.94, scaleMax: 1.1 },
+    { species: 'swan', weight: 11, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, preferWater: 'shore', scaleMin: 0.95, scaleMax: 1.12 },
+    { species: 'water_buffalo', weight: 10, minGroup: 1, maxGroup: 2, minPlayerClearance: 22, preferWater: 'shore', scaleMin: 0.95, scaleMax: 1.12 },
+    { species: 'hippopotamus', weight: 8, minGroup: 1, maxGroup: 2, minPlayerClearance: 24, preferWater: 'shore', scaleMin: 0.95, scaleMax: 1.12 },
+    { species: 'frog', weight: 18, minGroup: 2, maxGroup: 3, minPlayerClearance: 10, preferWater: 'shore', scaleMin: 0.9, scaleMax: 1.2 },
+    { species: 'turtle', weight: 16, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, preferWater: 'shore', scaleMin: 0.92, scaleMax: 1.15 },
+    { species: 'crocodile', weight: 10, minGroup: 1, maxGroup: 1, minPlayerClearance: 24, preferWater: 'shore', scaleMin: 0.94, scaleMax: 1.14 },
+    { species: 'bird', weight: 10, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, preferWater: 'air', scaleMin: 0.92, scaleMax: 1.1 },
   ],
   Freshwater: [
-    { species: 'fish', weight: 65, minGroup: 2, maxGroup: 4, minPlayerClearance: 8, preferWater: 'aquatic', scaleMin: 0.85, scaleMax: 1.25 },
-    { species: 'duck', weight: 20, minGroup: 1, maxGroup: 2, minPlayerClearance: 10, preferWater: 'shore', scaleMin: 0.92, scaleMax: 1.1 },
-    { species: 'turtle', weight: 10, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, preferWater: 'shore', scaleMin: 0.92, scaleMax: 1.15 },
+    { species: 'fish', weight: 55, minGroup: 2, maxGroup: 4, minPlayerClearance: 8, preferWater: 'aquatic', scaleMin: 0.85, scaleMax: 1.25 },
+    { species: 'duck', weight: 16, minGroup: 1, maxGroup: 2, minPlayerClearance: 10, preferWater: 'shore', scaleMin: 0.92, scaleMax: 1.1 },
+    { species: 'swan', weight: 12, minGroup: 1, maxGroup: 2, minPlayerClearance: 10, preferWater: 'shore', scaleMin: 0.95, scaleMax: 1.12 },
+    { species: 'goose', weight: 10, minGroup: 1, maxGroup: 2, minPlayerClearance: 10, preferWater: 'shore', scaleMin: 0.92, scaleMax: 1.1 },
+    { species: 'turtle', weight: 8, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, preferWater: 'shore', scaleMin: 0.92, scaleMax: 1.15 },
     { species: 'crocodile', weight: 5, minGroup: 1, maxGroup: 1, minPlayerClearance: 24, preferWater: 'shore', scaleMin: 0.95, scaleMax: 1.12 },
   ],
 };

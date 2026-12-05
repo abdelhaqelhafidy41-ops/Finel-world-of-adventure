@@ -13,6 +13,7 @@ export interface KeyboardUiCallbacks {
   onBuildRotate?: (dir: 1 | -1) => void;
   onBuildSnapToggle?: () => void;
   onBuildManage?: () => void;
+  onDismount?: () => void;
 }
 
 export interface KeyboardFrame {
@@ -182,6 +183,7 @@ export class KeyboardInput {
           this.attackReleaseQueued = false;
         }
         this.attackCancelQueued = true;
+        this.callbacks.onDismount?.();
       }
     } else if (event.code === 'KeyE') {
       if (!event.repeat) {

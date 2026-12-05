@@ -161,7 +161,17 @@ export type AudioCueId =
   | 'wildlife_croc_hiss'
   | 'wildlife_cow_moo'
   | 'wildlife_sheep_baa'
-  | 'wildlife_chicken_cluck';
+  | 'wildlife_chicken_cluck'
+  // 12. Animal Transportation & New Species Vocalizations
+  | 'animal_hoof_step'
+  | 'animal_jump'
+  | 'animal_leash_attach'
+  | 'animal_hitch'
+  | 'cart_roll'
+  | 'wildlife_horse_neigh'
+  | 'wildlife_donkey_bray'
+  | 'wildlife_elephant_trumpet'
+  | 'wildlife_goose_honk';
 
 export interface AudioCueDefinition {
   id: AudioCueId;
@@ -334,6 +344,17 @@ export const AUDIO_CUE_REGISTRY: Record<AudioCueId, AudioCueDefinition> = {
   wildlife_cow_moo: def('wildlife_cow_moo', 'environment', 'LOW', { variantCount: 3, baseGain: 0.12, bus: 'ambient', minIntervalMs: 5200, refDistance: 4.0, maxDistance: 48, rolloff: 0.11 }),
   wildlife_sheep_baa: def('wildlife_sheep_baa', 'environment', 'LOW', { variantCount: 3, baseGain: 0.11, bus: 'ambient', minIntervalMs: 4500, refDistance: 3.5, maxDistance: 44, rolloff: 0.12 }),
   wildlife_chicken_cluck: def('wildlife_chicken_cluck', 'environment', 'LOW', { variantCount: 4, baseGain: 0.10, bus: 'ambient', minIntervalMs: 3400, refDistance: 3.0, maxDistance: 34, rolloff: 0.14 }),
+
+  // 12. Animal Transportation & New Species Vocalizations
+  animal_hoof_step: def('animal_hoof_step', 'footstep', 'LOW', { variantCount: 6, baseGain: 0.115, minIntervalMs: 95, maxDistance: 28 }),
+  animal_jump: def('animal_jump', 'footstep', 'MEDIUM', { variantCount: 3, baseGain: 0.16, minIntervalMs: 140, maxDistance: 28 }),
+  animal_leash_attach: def('animal_leash_attach', 'building', 'MEDIUM', { variantCount: 3, baseGain: 0.18, minIntervalMs: 120, maxDistance: 24 }),
+  animal_hitch: def('animal_hitch', 'building', 'MEDIUM', { variantCount: 3, baseGain: 0.21, minIntervalMs: 140, maxDistance: 30 }),
+  cart_roll: def('cart_roll', 'footstep', 'LOW', { variantCount: 4, baseGain: 0.095, minIntervalMs: 260, maxDistance: 32 }),
+  wildlife_horse_neigh: def('wildlife_horse_neigh', 'environment', 'MEDIUM', { variantCount: 4, baseGain: 0.13, bus: 'ambient', minIntervalMs: 4800, refDistance: 4.5, maxDistance: 58, rolloff: 0.09 }),
+  wildlife_donkey_bray: def('wildlife_donkey_bray', 'environment', 'LOW', { variantCount: 3, baseGain: 0.12, bus: 'ambient', minIntervalMs: 5200, refDistance: 4.5, maxDistance: 52, rolloff: 0.10 }),
+  wildlife_elephant_trumpet: def('wildlife_elephant_trumpet', 'environment', 'MEDIUM', { variantCount: 3, baseGain: 0.15, bus: 'ambient', minIntervalMs: 5500, refDistance: 6.0, maxDistance: 72, rolloff: 0.08 }),
+  wildlife_goose_honk: def('wildlife_goose_honk', 'environment', 'LOW', { variantCount: 4, baseGain: 0.10, bus: 'ambient', minIntervalMs: 3400, refDistance: 3.5, maxDistance: 44, rolloff: 0.12 }),
 };
 
 const missingCueWarnings = new Set<string>();

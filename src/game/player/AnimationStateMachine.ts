@@ -13,6 +13,16 @@ export interface PlayerRig {
   contactShadow: THREE.Mesh;
 }
 
+export interface MountPoseState {
+  active: boolean;
+  inCart: boolean;
+  straddleAngle: number;
+  hipPitch: number;
+  spineLean: number;
+  speedRatio: number;
+  hasLeadRope?: boolean;
+}
+
 export interface PlayerAnimationContext {
   dt: number;
   state: PlayerMovementState;
@@ -81,10 +91,23 @@ export class AnimationStateMachine {
   private bowEquipped = false;
   private secondPersonActive = false;
   private firstPersonActive = false;
+  private mountPose: MountPoseState = {
+    active: false,
+    inCart: false,
+    straddleAngle: 0.42,
+    hipPitch: -0.92,
+    spineLean: 0.08,
+    speedRatio: 0,
+    hasLeadRope: false,
+  };
 
   constructor() {
     this.registerBuiltInHandlers();
     this.registerBuiltInAttackAnimations();
+  }
+
+  public setMountPose(pose: Partial<MountPoseState>): void {
+    this.mountPose = { ...this.mountPose, ...pose };
   }
 
   public setBowChargeState(active: boolean, progress: number, aimPitch = 0): void {
@@ -339,16 +362,100 @@ export class AnimationStateMachine {
       }
     }
 
+    // Reset leg roll when dismounted; apply riding/cart seat pose when mounted
+    if (this.mountPose.active) {
+      const upperLocked =
+        this.isUpperBodyLockedByBow() ||
+        this.internal.attackTimer > 0 ||
+        this.internal.gatherTimer > 0;
+      const saddleBounce =
+        Math.sin(animPhaseOrWalk(this.internal)) * 0.03 * Math.min(1.2, this.mountPose.speedRatio);
+      const seatDrop = this.mountPose.inCart ? -0.22 : -0.14;
+      rig.bodyPivot.position.y = THREE.MathUtils.damp(
+        rig.bodyPivot.position.y,
+        seatDrop + saddleBounce,
+        16,
+        dt,
+      );
+      if (!upperLocked) {
+        const lean =
+          this.mountPose.spineLean +
+          Math.min(0.18, this.mountPose.speedRatio * 0.12);
+        rig.bodyPivot.rotation.x = THREE.MathUtils.damp(rig.bodyPivot.rotation.x, lean, 14, dt);
+        rig.leftArmPivot.rotation.x = THREE.MathUtils.damp(
+          rig.leftArmPivot.rotation.x,
+          this.mountPose.inCart ? -0.58 : -0.72,
+          14,
+          dt,
+        );
+        rig.leftArmPivot.rotation.z = THREE.MathUtils.damp(
+          rig.leftArmPivot.rotation.z,
+          -0.14,
+          14,
+          dt,
+        );
+        if (!this.firstPersonActive) {
+          rig.rightArmPivot.rotation.x = THREE.MathUtils.damp(
+            rig.rightArmPivot.rotation.x,
+            this.mountPose.inCart ? -0.58 : -0.72,
+            14,
+            dt,
+          );
+          rig.rightArmPivot.rotation.z = THREE.MathUtils.damp(
+            rig.rightArmPivot.rotation.z,
+            0.14,
+            14,
+            dt,
+          );
+        }
+      }
+      const targetStraddle = this.mountPose.inCart ? 0.1 : this.mountPose.straddleAngle;
+      const targetHipPitch = this.mountPose.inCart ? -1.32 : this.mountPose.hipPitch;
+      rig.leftLegPivot.rotation.x = THREE.MathUtils.damp(
+        rig.leftLegPivot.rotation.x,
+        targetHipPitch,
+        16,
+        dt,
+      );
+      rig.rightLegPivot.rotation.x = THREE.MathUtils.damp(
+        rig.rightLegPivot.rotation.x,
+        targetHipPitch,
+        16,
+        dt,
+      );
+      rig.leftLegPivot.rotation.z = THREE.MathUtils.damp(
+        rig.leftLegPivot.rotation.z,
+        -targetStraddle,
+        16,
+        dt,
+      );
+      rig.rightLegPivot.rotation.z = THREE.MathUtils.damp(
+        rig.rightLegPivot.rotation.z,
+        targetStraddle,
+        16,
+        dt,
+      );
+    } else {
+      rig.leftLegPivot.rotation.z = THREE.MathUtils.damp(rig.leftLegPivot.rotation.z, 0, 16, dt);
+      rig.rightLegPivot.rotation.z = THREE.MathUtils.damp(rig.rightLegPivot.rotation.z, 0, 16, dt);
+      if (this.mountPose.hasLeadRope && !this.firstPersonActive && this.internal.attackTimer <= 0 && !this.bowChargeActive && this.internal.gatherTimer <= 0) {
+        rig.rightArmPivot.rotation.x = THREE.MathUtils.damp(rig.rightArmPivot.rotation.x, -0.42, 14, dt);
+      }
+    }
+
     // Ground the contact shadow directly onto the surface beneath the character
     const heightAboveGround = Math.max(
       0,
       rig.root.position.y - ctx.groundElevationUnderPlayer,
     );
     rig.contactShadow.position.y = -heightAboveGround + 0.04;
-    const shadowScale = THREE.MathUtils.clamp(1 - heightAboveGround * 0.08, 0.42, 1);
+    const shadowScale = this.mountPose.active
+      ? 0.001
+      : THREE.MathUtils.clamp(1 - heightAboveGround * 0.08, 0.42, 1);
     rig.contactShadow.scale.setScalar(shadowScale);
-    (rig.contactShadow.material as THREE.MeshBasicMaterial).opacity =
-      0.46 * THREE.MathUtils.clamp(1 - heightAboveGround * 0.16, 0.08, 1);
+    (rig.contactShadow.material as THREE.MeshBasicMaterial).opacity = this.mountPose.active
+      ? 0
+      : 0.46 * THREE.MathUtils.clamp(1 - heightAboveGround * 0.16, 0.08, 1);
   }
 
   private registerBuiltInHandlers(): void {
@@ -722,4 +829,8 @@ export class AnimationStateMachine {
       rig.bodyPivot.rotation.y = -0.32 * jab;
     });
   }
+}
+
+function animPhaseOrWalk(internal: AnimationInternalState): number {
+  return internal.walkPhase + internal.idlePhase * 0.5;
 }

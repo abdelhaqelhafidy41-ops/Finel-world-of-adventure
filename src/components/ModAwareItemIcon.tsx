@@ -742,6 +742,76 @@ export function renderItemIcon(
           <path d="M13.5 5.5 19 8l-2 3.5" />
         </svg>
       );
+    case 'rope_lead':
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          className={`${className} text-[#d8b77e]`}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="8" cy="9" r="3.5" />
+          <path d="M11 10.5c3 1 5.5 3.8 5.5 6.5a2.5 2.5 0 0 1-5 0c0-1.6 1.5-2.5 3.5-2.5h4" />
+        </svg>
+      );
+    case 'saddle':
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          className={`${className} text-[#c8824c]`}
+          fill="currentColor"
+          fillOpacity="0.24"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M5 12c2-3.5 4.2-4.5 7-4.5s5 1 7 4.5l-2 5.5h-3l-2-2.2-2 2.2H7L5 12Z" />
+          <path d="M9 13.5v4m6-4v4" />
+        </svg>
+      );
+    case 'saddlebags':
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          className={`${className} text-[#c9955e]`}
+          fill="currentColor"
+          fillOpacity="0.24"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="4" y="9" width="6.5" height="9" rx="1.5" />
+          <rect x="13.5" y="9" width="6.5" height="9" rx="1.5" />
+          <path d="M10.5 11.5h3M5.5 12.5h3.5M15 12.5h3.5" />
+        </svg>
+      );
+    case 'cart':
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          className={`${className} text-[#d6a364]`}
+          fill="currentColor"
+          fillOpacity="0.2"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="6" y="7" width="12" height="7" rx="1" />
+          <path d="M6 12.5H2.8M10 7v7M14 7v7" />
+          <circle cx="9.5" cy="17" r="2.3" />
+          <circle cx="16.5" cy="17" r="2.3" />
+        </svg>
+      );
     default:
       return <Backpack className={`${className} text-[#d6e3d8]`} />;
   }

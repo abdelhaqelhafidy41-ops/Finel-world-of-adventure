@@ -5,8 +5,15 @@ import type { BiomeType, CameraPerspective, NpcRoutinePeriod } from '../types';
 import type { WeatherQuality, WeatherState } from '../world/WeatherManager';
 import type { SavedPlayerBuilding } from '../building/buildingTypes';
 import type { SavedVillageDevelopmentState } from '../village/villageDevTypes';
+import type {
+  AnimalAgeStage,
+  AnimalGender,
+  AnimalOwnershipState,
+  AnimalSpecies,
+  CartSizeClass,
+} from '../wildlife/wildlifeTypes';
 
-export const CURRENT_SAVE_VERSION = 6;
+export const CURRENT_SAVE_VERSION = 7;
 
 export type LegacySaveSlotId = 'autosave' | 'slot-1' | 'slot-2' | 'slot-3';
 export type SaveSlotId = LegacySaveSlotId | (string & {});
@@ -213,6 +220,11 @@ export interface SavedWorldState {
   destroyedIds?: string[];
   customChanges?: Array<{ id: string; data: Record<string, unknown> }>;
   killedAnimalIds?: string[];
+  tamedAnimals?: SavedTamedAnimal[];
+  carts?: SavedCartState[];
+  mountedAnimalId?: string | null;
+  leashedAnimalId?: string | null;
+  drivenCartId?: string | null;
   fogOfWar?: {
     gridSize: number;
     discoveredB64: string;
@@ -222,6 +234,44 @@ export interface SavedWorldState {
     z: number;
     label?: string;
   } | null;
+}
+
+export interface SavedTamedAnimal {
+  id: string;
+  species: AnimalSpecies;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  variant: number;
+  scale?: number;
+  hp: number;
+  ownershipState: AnimalOwnershipState;
+  ownerPlayerId: string | null;
+  ageStage: AnimalAgeStage;
+  gender: AnimalGender;
+  maturityProgressHours: number;
+  tameProgress: number;
+  hasSaddle: boolean;
+  hasSaddlebags: boolean;
+  hasHalter: boolean;
+  hasHarness: boolean;
+  stamina?: number;
+  exhausted?: boolean;
+  packInventory?: Array<{ itemId: string; quantity: number } | null>;
+  customName?: string;
+}
+
+export interface SavedCartState {
+  id: string;
+  sizeClass: CartSizeClass;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  ownerPlayerId: string | null;
+  hitchedAnimalIds: string[];
+  inventory: Array<{ itemId: string; quantity: number } | null>;
 }
 
 export interface SaveGameMeta {

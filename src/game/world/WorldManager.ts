@@ -4553,6 +4553,7 @@ export class WorldManager {
         activeHours,
         this.queryCollidersCb,
         this.isVillageClearanceCb,
+        totalWorldHours,
       );
     } else if (worldHours !== undefined) {
       this.npcs.setWorldHours(worldHours);

@@ -5,6 +5,7 @@ import type { WeatherSnapshot, WeatherState } from './world/WeatherManager';
 export type { WeatherState };
 import type { WorldType } from './save/saveTypes';
 import type { BuildModeHudSnapshot } from './building/buildingTypes';
+import type { AnimalSpecies, CartSizeClass } from './wildlife/wildlifeTypes';
 
 export type GamePhase = 'loading' | 'title' | 'playing' | 'paused';
 
@@ -32,7 +33,8 @@ export type ActiveModal =
   | 'structureManage'
   | 'farmPlot'
   | 'villageDev'
-  | 'merchantTrade';
+  | 'merchantTrade'
+  | 'animalCargo';
 
 export interface InteractableInfo {
   id: string;
@@ -58,7 +60,95 @@ export interface InteractableInfo {
     | 'farm_plot'
     | 'structure_manage'
     | 'farm_animal'
-    | 'village_board';
+    | 'village_board'
+    | 'transport_animal'
+    | 'transport_cart';
+}
+
+export type TransportActionKind =
+  | 'mount'
+  | 'dismount'
+  | 'feed'
+  | 'lead'
+  | 'release_lead'
+  | 'equip_saddle'
+  | 'equip_saddlebags'
+  | 'open_cargo'
+  | 'hitch_cart'
+  | 'unhitch_cart'
+  | 'drive_cart'
+  | 'exit_cart'
+  | 'pack_cart';
+
+export interface TransportHudActionButton {
+  action: TransportActionKind;
+  label: string;
+  labelAr: string;
+  primary?: boolean;
+}
+
+export interface TransportHudSnapshot {
+  mountedAnimal: {
+    id: string;
+    species: AnimalSpecies;
+    label: string;
+    labelAr: string;
+    coatVariant?: string;
+    stamina: number;
+    maxStamina: number;
+    exhausted: boolean;
+    hasSaddle: boolean;
+    hasSaddlebags: boolean;
+    cargoUsed: number;
+    cargoSlots: number;
+    pullingCartSize?: CartSizeClass | null;
+  } | null;
+  leashedAnimal: {
+    id: string;
+    species: AnimalSpecies;
+    label: string;
+    labelAr: string;
+    stamina: number;
+    maxStamina: number;
+    exhausted: boolean;
+  } | null;
+  drivenCart: {
+    id: string;
+    sizeClass: CartSizeClass;
+    label: string;
+    labelAr: string;
+    teamCount: number;
+    teamStaminaPct: number;
+    cargoWeightKg: number;
+    maxCarryWeightKg: number;
+    overloaded: boolean;
+    usedSlots: number;
+    totalSlots: number;
+  } | null;
+  nearbyTargetLabel: string | null;
+  nearbyTargetLabelAr: string | null;
+  nearbyTargetMeta: string | null;
+  actions: TransportHudActionButton[];
+}
+
+export interface AnimalCargoModalSnapshot {
+  kind: 'pack_animal' | 'cart';
+  targetId: string;
+  title: string;
+  titleAr: string;
+  subtitle: string;
+  subtitleAr: string;
+  slots: Array<{ itemId: string; count: number }>;
+  maxSlots: number;
+  currentWeightKg: number;
+  maxWeightKg: number;
+  canModify: boolean;
+  teamMembers?: Array<{
+    id: string;
+    name: string;
+    nameAr: string;
+    staminaPct: number;
+  }>;
 }
 
 export type NpcRole =
@@ -208,6 +298,7 @@ export interface PlayerHudSnapshot {
   biomeValidationOk?: boolean;
   buildMode?: BuildModeHudSnapshot;
   nearbyPlayerStructureId?: string | null;
+  transport?: TransportHudSnapshot | null;
 }
 
 export interface GameSettings {

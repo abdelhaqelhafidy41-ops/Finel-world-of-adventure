@@ -75,7 +75,11 @@ export type ItemIconKey =
   | 'milk'
   | 'cheese'
   | 'watering_can'
-  | 'hoe';
+  | 'hoe'
+  | 'rope_lead'
+  | 'saddle'
+  | 'saddlebags'
+  | 'cart';
 
 export interface ItemEquipStats {
   maxHealthBonus?: number;

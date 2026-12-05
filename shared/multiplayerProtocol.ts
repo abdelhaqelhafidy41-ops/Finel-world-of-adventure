@@ -808,6 +808,12 @@ export const SERVER_ITEM_CATALOG: Record<string, ServerItemSpec> = {
   'animal-feed': { id: 'animal-feed', maxStack: 50, usable: false, droppable: true },
   'watering-can': { id: 'watering-can', maxStack: 1, usable: false, droppable: true, forbidStaticPickup: true },
   'wooden-hoe': { id: 'wooden-hoe', maxStack: 1, usable: false, droppable: true, forbidStaticPickup: true },
+  'rope-lead': { id: 'rope-lead', maxStack: 8, usable: true, droppable: true },
+  saddle: { id: 'saddle', maxStack: 4, usable: true, droppable: true },
+  saddlebags: { id: 'saddlebags', maxStack: 4, usable: true, droppable: true },
+  'small-cart': { id: 'small-cart', maxStack: 2, usable: true, droppable: true },
+  'medium-cart': { id: 'medium-cart', maxStack: 2, usable: true, droppable: true },
+  'large-wagon': { id: 'large-wagon', maxStack: 1, usable: true, droppable: true },
 };
 
 export const SERVER_CRAFTABLE_YIELDS: Record<
@@ -867,6 +873,12 @@ export const SERVER_CRAFTABLE_YIELDS: Record<
   'recipe-cornbread': { itemId: 'cornbread', count: 1 },
   'recipe-farmstead-stew': { itemId: 'farmstead-stew', count: 1 },
   'recipe-artisan-cheese': { itemId: 'cheese', count: 1 },
+  'recipe-rope-lead': { itemId: 'rope-lead', count: 1 },
+  'recipe-saddle': { itemId: 'saddle', count: 1 },
+  'recipe-saddlebags': { itemId: 'saddlebags', count: 1 },
+  'recipe-small-cart': { itemId: 'small-cart', count: 1 },
+  'recipe-medium-cart': { itemId: 'medium-cart', count: 1 },
+  'recipe-large-wagon': { itemId: 'large-wagon', count: 1 },
 };
 
 export interface SyncedEntityDelta {
@@ -1393,6 +1405,12 @@ export const SERVER_MERCHANT_OFFERS: Record<string, ServerMerchantOfferSpec> = {
   'offer-buy-cow': { id: 'offer-buy-cow', kind: 'animal', itemId: 'milk', count: 1, basePriceCoins: 95, minVillageLevel: 4 },
   'offer-iron-ingot': { id: 'offer-iron-ingot', kind: 'item', itemId: 'iron-ingot', count: 2, basePriceCoins: 34, minVillageLevel: 4 },
   'offer-timber-beam': { id: 'offer-timber-beam', kind: 'item', itemId: 'timber-beam', count: 3, basePriceCoins: 28, minVillageLevel: 5 },
+  'offer-rope-lead': { id: 'offer-rope-lead', kind: 'item', itemId: 'rope-lead', count: 1, basePriceCoins: 16, minVillageLevel: 1 },
+  'offer-saddle': { id: 'offer-saddle', kind: 'item', itemId: 'saddle', count: 1, basePriceCoins: 55, minVillageLevel: 1 },
+  'offer-saddlebags': { id: 'offer-saddlebags', kind: 'item', itemId: 'saddlebags', count: 1, basePriceCoins: 52, minVillageLevel: 2 },
+  'offer-small-cart': { id: 'offer-small-cart', kind: 'item', itemId: 'small-cart', count: 1, basePriceCoins: 75, minVillageLevel: 2 },
+  'offer-medium-cart': { id: 'offer-medium-cart', kind: 'item', itemId: 'medium-cart', count: 1, basePriceCoins: 130, minVillageLevel: 3 },
+  'offer-large-wagon': { id: 'offer-large-wagon', kind: 'item', itemId: 'large-wagon', count: 1, basePriceCoins: 210, minVillageLevel: 4 },
 };
 
 export const SERVER_ITEM_SELL_VALUES: Record<string, number> = {
@@ -1455,6 +1473,48 @@ export interface PlayerBuiltStructureSnapshot {
   farmPlantedAtHours?: number;
 }
 
+export interface SyncedTamedAnimalState {
+  id: string;
+  species: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  variant?: number;
+  scale?: number;
+  hp: number;
+  ownershipState: string;
+  ownerPlayerId: string | null;
+  riderPlayerId: string | null;
+  leaderPlayerId: string | null;
+  cartId: string | null;
+  ageStage: 'young' | 'adult';
+  gender: 'male' | 'female';
+  maturityProgressHours: number;
+  tameProgress: number;
+  hasSaddle: boolean;
+  hasSaddlebags: boolean;
+  hasHalter: boolean;
+  hasHarness: boolean;
+  stamina?: number;
+  exhausted?: boolean;
+  packInventory?: Array<{ itemId: string; quantity: number } | null>;
+  customName?: string;
+}
+
+export interface SyncedCartState {
+  id: string;
+  sizeClass: 'small' | 'medium' | 'large';
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  ownerPlayerId: string | null;
+  driverPlayerId: string | null;
+  hitchedAnimalIds: string[];
+  inventory: Array<{ itemId: string; quantity: number } | null>;
+}
+
 export interface RoomWorldSnapshotPayload {
   openedChests: string[];
   collectedPickups: string[];
@@ -1479,6 +1539,8 @@ export interface RoomWorldSnapshotPayload {
   }>;
   playerBuildings?: PlayerBuiltStructureSnapshot[];
   villagesDev?: VillageDevelopmentSyncRecord[];
+  tamedAnimals?: SyncedTamedAnimalState[];
+  carts?: SyncedCartState[];
   droppedItems: Array<{
     id: string;
     itemId: string;
@@ -1667,6 +1729,9 @@ export interface PlayerNetworkState {
   shooting?: boolean;
   reloading?: boolean;
   characterId?: string;
+  mountedAnimalId?: string | null;
+  mountPose?: 'riding' | 'cart' | null;
+  drivenCartId?: string | null;
   seq?: number;
   // Server-stamped authoritative fields (stripped/rejected if sent by clients)
   networkEntityId?: string;
@@ -1927,6 +1992,16 @@ export const CLIENT_COORDINATE_EVENTS = new Set<string>([
   'VILLAGE_DEFENSE_WON',
   'MERCHANT_BUY',
   'MERCHANT_SELL',
+  'ANIMAL_CLAIM',
+  'ANIMAL_FEED',
+  'ANIMAL_MOUNT_LOCK',
+  'ANIMAL_LEASH_LOCK',
+  'ANIMAL_EQUIP_GEAR',
+  'CART_DEPLOY',
+  'CART_PACK',
+  'CART_HITCH',
+  'CART_DRIVER_LOCK',
+  'TRANSPORT_CARGO_TRANSFER',
 ]);
 
 export const SERVER_ONLY_GAME_EVENTS = new Set<string>([
@@ -2153,6 +2228,25 @@ function parseCorePlayerMotionFields(
       return { ok: false, reason: 'Unknown characterId.' };
     }
     state.characterId = obj.characterId;
+  }
+  if (obj.mountedAnimalId === null) {
+    state.mountedAnimalId = null;
+  } else if (typeof obj.mountedAnimalId === 'string') {
+    const cleanMount = obj.mountedAnimalId.trim().slice(0, 80);
+    if (cleanMount.length > 0) {
+      state.mountedAnimalId = cleanMount;
+    }
+  }
+  if (obj.mountPose === null || obj.mountPose === 'riding' || obj.mountPose === 'cart') {
+    state.mountPose = obj.mountPose;
+  }
+  if (obj.drivenCartId === null) {
+    state.drivenCartId = null;
+  } else if (typeof obj.drivenCartId === 'string') {
+    const cleanCart = obj.drivenCartId.trim().slice(0, 80);
+    if (cleanCart.length > 0) {
+      state.drivenCartId = cleanCart;
+    }
   }
   if (typeof obj.seq === 'number' && Number.isInteger(obj.seq) && obj.seq >= 0) {
     state.seq = obj.seq;

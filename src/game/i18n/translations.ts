@@ -226,6 +226,17 @@ export const ACTION_VERB_AR: Record<string, string> = {
   'Milk Goat': 'حلب الماعز',
   'Feed / Tend': 'إطعام ورعاية',
   'Village Board': 'لوحة القرية',
+  Mount: 'اركب',
+  Dismount: 'انزل',
+  'Feed / Tame': 'إطعام / ترويض',
+  'Drive Cart': 'قيادة العربة',
+  'Exit Cart': 'مغادرة العربة',
+  'Open Cargo': 'فتح الحمولة',
+  'Attach Lead': 'ربط الحبل',
+  'Release Lead': 'فك الحبل',
+  'Hitch Animal': 'ربط بالعربة',
+  Unhitch: 'فك من العربة',
+  'Pack Up Cart': 'طي العربة',
 };
 
 export const VILLAGE_NAME_AR: Record<string, string> = {
@@ -1708,6 +1719,44 @@ export interface UiStrings {
   startupDiagFrame: string;
   startupDiagLastStep: string;
   startupDiagLastError: string;
+  // Animal Transportation & Mounting
+  animalCargoTitle: string;
+  animalCargoPackPane: string;
+  animalCargoCartPane: string;
+  animalCargoWeightLabel: (kg: number, maxKg: number) => string;
+  animalCargoSlotsLabel: (used: number, max: number) => string;
+  animalCargoTeamLabel: string;
+  animalCargoOverloaded: string;
+  mountStaminaLabel: string;
+  mountExhaustedTag: string;
+  mountSaddleTag: string;
+  mountBagsTag: string;
+  leashedCompanionLabel: string;
+  cartDrivingLabel: string;
+  dismountKeyHint: string;
+  transportMountedNotice: (name: string) => string;
+  transportDismountedNotice: string;
+  transportTameProgressNotice: (name: string, current: number, needed: number) => string;
+  transportTamedNotice: (name: string) => string;
+  transportYoungBlockedNotice: (name: string, hours: number) => string;
+  transportNeedAdultMountNotice: string;
+  transportNeedSaddlebagsNotice: string;
+  transportSaddleEquippedNotice: (name: string) => string;
+  transportSaddlebagsEquippedNotice: (name: string) => string;
+  transportAlreadyEquippedNotice: string;
+  transportLeashedNotice: (name: string) => string;
+  transportUnleashedNotice: string;
+  transportNeedRopeLeadNotice: string;
+  transportCartPlacedNotice: (name: string) => string;
+  transportCartPackedNotice: (name: string) => string;
+  transportCartNotEmptyNotice: string;
+  transportHitchedNotice: (animalName: string, cartName: string) => string;
+  transportUnhitchedNotice: (animalName: string) => string;
+  transportCartIncompatibleNotice: string;
+  transportCartTeamFullNotice: string;
+  transportNeedFoodNotice: (foodHint: string) => string;
+  transportDismountBlockedNotice: string;
+  transportBusyOtherPlayerNotice: string;
   startupDiagNone: string;
   startupDiagStatusInit: string;
   startupDiagStatusReady: string;
@@ -3115,6 +3164,45 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     worldLoadFailedErrorLabel: 'Error',
     worldLoadFailedRetryBtn: 'Retry',
     worldLoadFailedMenuBtn: 'Return to main menu',
+    animalCargoTitle: 'Transport Cargo',
+    animalCargoPackPane: 'Saddlebag Cargo',
+    animalCargoCartPane: 'Cart & Wagon Cargo',
+    animalCargoWeightLabel: (kg, maxKg) => `${kg.toFixed(1)} / ${Math.round(maxKg)} kg`,
+    animalCargoSlotsLabel: (used, max) => `${used}/${max} slots`,
+    animalCargoTeamLabel: 'Pull Team',
+    animalCargoOverloaded: 'Overloaded — slower pace',
+    mountStaminaLabel: 'Mount Stamina',
+    mountExhaustedTag: 'Exhausted',
+    mountSaddleTag: 'Saddled',
+    mountBagsTag: 'Saddlebags',
+    leashedCompanionLabel: 'Leading',
+    cartDrivingLabel: 'Driving',
+    dismountKeyHint: 'C / Dismount',
+    transportMountedNotice: (name) => `Mounted ${name}.`,
+    transportDismountedNotice: 'Dismounted safely.',
+    transportTameProgressNotice: (name, current, needed) =>
+      `Fed ${name} (${current}/${needed} toward taming).`,
+    transportTamedNotice: (name) => `${name} is now tamed and trusts you!`,
+    transportYoungBlockedNotice: (name, hours) =>
+      `${name} is still young and cannot carry loads yet (~${Math.max(1, Math.ceil(hours))}h to grow).`,
+    transportNeedAdultMountNotice: 'Only tamed adult animals with carrying capability can be ridden.',
+    transportNeedSaddlebagsNotice: 'Craft or equip Expedition Saddlebags first to open animal pack cargo.',
+    transportSaddleEquippedNotice: (name) => `Fitted Traveler's Leather Saddle onto ${name}.`,
+    transportSaddlebagsEquippedNotice: (name) => `Fitted Expedition Saddlebags onto ${name}.`,
+    transportAlreadyEquippedNotice: 'This animal already has that gear fitted.',
+    transportLeashedNotice: (name) => `Attached rope lead to ${name}.`,
+    transportUnleashedNotice: 'Released rope lead.',
+    transportNeedRopeLeadNotice: 'Craft or buy a Braided Rope Lead to lead this animal.',
+    transportCartPlacedNotice: (name) => `Deployed ${name} in front of you.`,
+    transportCartPackedNotice: (name) => `Packed ${name} back into your inventory.`,
+    transportCartNotEmptyNotice: 'Empty the cart cargo and unhitch animals before packing it up.',
+    transportHitchedNotice: (animalName, cartName) => `Hitched ${animalName} to ${cartName}.`,
+    transportUnhitchedNotice: (animalName) => `Unhitched ${animalName} from the cart.`,
+    transportCartIncompatibleNotice: 'This animal cannot pull that cart size (or is still young).',
+    transportCartTeamFullNotice: 'That cart harness is already full.',
+    transportNeedFoodNotice: (foodHint) => `Carry preferred food (${foodHint}) to feed or tame this animal.`,
+    transportDismountBlockedNotice: 'Find a clear, flat spot before dismounting.',
+    transportBusyOtherPlayerNotice: 'Another traveler is currently handling that mount or cart.',
   },
   ar: {
     gameTitle: 'عالم المغامرة',
@@ -4501,5 +4589,44 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     worldLoadFailedErrorLabel: 'الخطأ',
     worldLoadFailedRetryBtn: 'إعادة المحاولة',
     worldLoadFailedMenuBtn: 'العودة للقائمة الرئيسية',
+    animalCargoTitle: 'حمولة النقل',
+    animalCargoPackPane: 'أكياس الدابة',
+    animalCargoCartPane: 'حمولة العربة',
+    animalCargoWeightLabel: (kg, maxKg) => `${kg.toFixed(1)} / ${Math.round(maxKg)} كغ`,
+    animalCargoSlotsLabel: (used, max) => `${used}/${max} خانة`,
+    animalCargoTeamLabel: 'فريق الجر',
+    animalCargoOverloaded: 'حمولة زائدة — سرعة أبطأ',
+    mountStaminaLabel: 'تحمّل الدابة',
+    mountExhaustedTag: 'مُنهَك',
+    mountSaddleTag: 'مسرج',
+    mountBagsTag: 'أكياس حمل',
+    leashedCompanionLabel: 'تحت القيادة',
+    cartDrivingLabel: 'قيادة العربة',
+    dismountKeyHint: 'C / نزول',
+    transportMountedNotice: (name) => `تم ركوب ${name}.`,
+    transportDismountedNotice: 'تم النزول بأمان.',
+    transportTameProgressNotice: (name, current, needed) =>
+      `تم إطعام ${name} (${current}/${needed} لإتمام الترويض).`,
+    transportTamedNotice: (name) => `تم ترويض ${name} وأصبح رفيقك!`,
+    transportYoungBlockedNotice: (name, hours) =>
+      `${name} لا يزال صغيرًا ولا يستطيع الحمل بعد (~${Math.max(1, Math.ceil(hours))} ساعة للنضج).`,
+    transportNeedAdultMountNotice: 'يمكن ركوب الحيوانات البالغة المروّضة القابلة للركوب فقط.',
+    transportNeedSaddlebagsNotice: 'جهّز أكياس الرحلات أولاً لفتح حقيبة حمل الدابة.',
+    transportSaddleEquippedNotice: (name) => `تم تثبيت السرج الجلدي على ${name}.`,
+    transportSaddlebagsEquippedNotice: (name) => `تم تثبيت أكياس الرحلات على ${name}.`,
+    transportAlreadyEquippedNotice: 'هذه الدابة مزوّدة بهذه العُدّة بالفعل.',
+    transportLeashedNotice: (name) => `تم ربط حبل القيادة بـ ${name}.`,
+    transportUnleashedNotice: 'تم فك حبل القيادة.',
+    transportNeedRopeLeadNotice: 'تحتاج إلى حبل قيادة مجدول لقيادة هذا الحيوان.',
+    transportCartPlacedNotice: (name) => `تم نشر ${name} أمامك.`,
+    transportCartPackedNotice: (name) => `تم طي ${name} وإعادتها إلى الحقيبة.`,
+    transportCartNotEmptyNotice: 'أفرغ حمولة العربة وفكّ الحيوانات قبل طيّها.',
+    transportHitchedNotice: (animalName, cartName) => `تم ربط ${animalName} بـ ${cartName}.`,
+    transportUnhitchedNotice: (animalName) => `تم فك ${animalName} من العربة.`,
+    transportCartIncompatibleNotice: 'هذا الحيوان لا يناسب حجم هذه العربة أو ما زال صغيرًا.',
+    transportCartTeamFullNotice: 'مرابط هذه العربة ممتلئة بالفعل.',
+    transportNeedFoodNotice: (foodHint) => `احمل طعامًا مناسبًا (${foodHint}) لإطعام الحيوان وترويضه.`,
+    transportDismountBlockedNotice: 'ابحث عن بقعة مستوية خالية من العوائق للنزول.',
+    transportBusyOtherPlayerNotice: 'لاعب آخر يستخدم هذه الدابة أو العربة حاليًا.',
   },
 };

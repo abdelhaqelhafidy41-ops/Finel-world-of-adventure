@@ -59,6 +59,37 @@ import {
   type SquirrelGeometries,
   type TurtleGeometries,
 } from './ExpandedAnimalSculptor';
+import {
+  buildCervidHornedGeometries,
+  buildDraftBovineGeometries,
+  buildDromedaryGeometries,
+  buildElephantGeometries,
+  buildEquineGeometries,
+  buildGiraffeGeometries,
+  buildHippoGeometries,
+  buildKangarooGeometries,
+  buildPigGeometries,
+  buildRhinoGeometries,
+  buildTransportAnimalLodGeometry,
+  buildTransportGearGeometries,
+  buildWaterfowlGeometries,
+  createGiraffePatternTexture,
+  createHorseCoatTexture,
+  createZebraStripeTexture,
+  type CervidHornedGeometries,
+  type DraftBovineGeometries,
+  type DromedaryGeometries,
+  type ElephantGeometries,
+  type EquineGeometries,
+  type GiraffeGeometries,
+  type HippoGeometries,
+  type KangarooGeometries,
+  type PigGeometries,
+  type RhinoGeometries,
+  type TransportGearGeometries,
+  type WaterfowlGeometries,
+} from './TransportAnimalSculptor';
+import { getAnimalDefinition } from './AnimalDefinitions';
 import type { AnimalBehaviorState, AnimalSpecies } from './wildlifeTypes';
 
 export interface WildlifeSharedAssets {
@@ -143,6 +174,42 @@ export interface WildlifeSharedAssets {
   chickenFeatherMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
   chickenCombMat: THREE.MeshStandardMaterial;
 
+  // Transport, savanna & expanded assets
+  horseCoatTex: [THREE.DataTexture, THREE.DataTexture];
+  zebraStripeTex: [THREE.DataTexture, THREE.DataTexture, THREE.DataTexture];
+  giraffeCoatTex: [THREE.DataTexture, THREE.DataTexture, THREE.DataTexture];
+
+  horseCoatMats: THREE.MeshStandardMaterial[];
+  horseManeMat: THREE.MeshStandardMaterial;
+  ponyCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  donkeyCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  muleCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  dromedaryCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  oxCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  muskOxCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  bullCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  buffaloCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  elkCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  mooseCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  ibexCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  antelopeCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  gazelleCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  zebraCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  giraffeCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  elephantCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  rhinoCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  hippoCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  kangarooCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  hareCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  pigCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  gooseCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  swanCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+
+  ivoryTuskMat: THREE.MeshStandardMaterial;
+  saddleLeatherMat: THREE.MeshStandardMaterial;
+  saddleMetalMat: THREE.MeshStandardMaterial;
+  harnessWoodLeatherMat: THREE.MeshStandardMaterial;
+
   deerGeos: DeerGeometries;
   reindeerGeos: ReindeerGeometries;
   rabbitGeos: RabbitGeometries;
@@ -160,6 +227,7 @@ export interface WildlifeSharedAssets {
   turtleGeos: TurtleGeometries;
   crocGeos: CrocodileGeometries;
   camelGeos: CamelGeometries;
+  dromedaryGeos: DromedaryGeometries;
   scorpionGeos: ScorpionGeometries;
   snakeGeos: SnakeGeometries;
   lizardGeos: LizardGeometries;
@@ -167,6 +235,30 @@ export interface WildlifeSharedAssets {
   cowGeos: CowGeometries;
   sheepGeos: SheepGeometries;
   chickenGeos: ChickenGeometries;
+
+  horseGeos: EquineGeometries;
+  ponyGeos: EquineGeometries;
+  donkeyGeos: EquineGeometries;
+  muleGeos: EquineGeometries;
+  zebraGeos: EquineGeometries;
+  oxGeos: DraftBovineGeometries;
+  muskOxGeos: DraftBovineGeometries;
+  bullGeos: DraftBovineGeometries;
+  buffaloGeos: DraftBovineGeometries;
+  elkGeos: CervidHornedGeometries;
+  mooseGeos: CervidHornedGeometries;
+  ibexGeos: CervidHornedGeometries;
+  antelopeGeos: CervidHornedGeometries;
+  gazelleGeos: CervidHornedGeometries;
+  elephantGeos: ElephantGeometries;
+  giraffeGeos: GiraffeGeometries;
+  rhinoGeos: RhinoGeometries;
+  hippoGeos: HippoGeometries;
+  kangarooGeos: KangarooGeometries;
+  pigGeos: PigGeometries;
+  gooseGeos: WaterfowlGeometries;
+  swanGeos: WaterfowlGeometries;
+  gearGeos: TransportGearGeometries;
 
   lodGeos: Record<AnimalSpecies, THREE.BufferGeometry>;
   lodMats: Record<AnimalSpecies, THREE.MeshLambertMaterial>;
@@ -183,6 +275,25 @@ const LEGACY_SPECIES = new Set<AnimalSpecies>([
   'cow',
   'sheep',
   'chicken',
+]);
+
+const EXPANDED_SPECIES = new Set<AnimalSpecies>([
+  'reindeer',
+  'polar_bear',
+  'fox',
+  'boar',
+  'goat',
+  'squirrel',
+  'eagle',
+  'duck',
+  'frog',
+  'turtle',
+  'crocodile',
+  'camel',
+  'scorpion',
+  'snake',
+  'lizard',
+  'fish',
 ]);
 
 const ALL_SPECIES: AnimalSpecies[] = [
@@ -203,6 +314,7 @@ const ALL_SPECIES: AnimalSpecies[] = [
   'turtle',
   'crocodile',
   'camel',
+  'dromedary',
   'scorpion',
   'snake',
   'lizard',
@@ -210,6 +322,29 @@ const ALL_SPECIES: AnimalSpecies[] = [
   'cow',
   'sheep',
   'chicken',
+  'horse',
+  'pony',
+  'donkey',
+  'mule',
+  'ox',
+  'musk_ox',
+  'bull',
+  'water_buffalo',
+  'elk',
+  'moose',
+  'ibex',
+  'antelope',
+  'gazelle',
+  'zebra',
+  'giraffe',
+  'elephant',
+  'rhinoceros',
+  'hippopotamus',
+  'kangaroo',
+  'hare',
+  'pig',
+  'goose',
+  'swan',
 ];
 
 export function createWildlifeSharedAssets(
@@ -473,6 +608,156 @@ export function createWildlifeSharedAssets(
   ];
   const chickenCombMat = new THREE.MeshStandardMaterial({ color: 0xc93832, roughness: 0.54, metalness: 0.03 });
 
+  const horseCoatTex: [THREE.DataTexture, THREE.DataTexture] = [
+    createHorseCoatTexture('dapple', 701),
+    createHorseCoatTexture('pinto', 702),
+  ];
+  const zebraStripeTex: [THREE.DataTexture, THREE.DataTexture, THREE.DataTexture] = [
+    createZebraStripeTexture(false, 801),
+    createZebraStripeTexture(false, 802),
+    createZebraStripeTexture(true, 803),
+  ];
+  const giraffeCoatTex: [THREE.DataTexture, THREE.DataTexture, THREE.DataTexture] = [
+    createGiraffePatternTexture(0x9c5928, 0xebd3a2, 901),
+    createGiraffePatternTexture(0x6e3b19, 0xdfbe84, 902),
+    createGiraffePatternTexture(0xbd8146, 0xf2dfb4, 903),
+  ];
+
+  const hideMat = (color: number, roughness = 0.84) =>
+    new THREE.MeshStandardMaterial({ color, bumpMap: hideBumpTex, bumpScale: 0.014, roughness, metalness: 0.02 });
+  const texMat = (map: THREE.DataTexture, bump = hideBumpTex, roughness = 0.82) =>
+    new THREE.MeshStandardMaterial({ color: 0xffffff, map, bumpMap: bump, bumpScale: 0.012, roughness, metalness: 0.02 });
+
+  const horseCoatMats: THREE.MeshStandardMaterial[] = [
+    hideMat(0x8b4a26, 0.78), // Chestnut
+    hideMat(0x252326, 0.76), // Black
+    hideMat(0xedeae2, 0.8),  // White
+    hideMat(0x5c3a24, 0.79), // Brown
+    texMat(horseCoatTex[0], hideBumpTex, 0.8), // Dappled Gray
+    texMat(horseCoatTex[1], hideBumpTex, 0.8), // Spotted Pinto
+  ];
+  const horseManeMat = furMat(0x231e1b, 0.9);
+  const ponyCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    furMat(0x995830, 0.86),
+    furMat(0xd7b26d, 0.85),
+    texMat(horseCoatTex[1], furBumpTex, 0.86),
+  ];
+  const donkeyCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    furMat(0x7b7d80, 0.88),
+    furMat(0x7a5c44, 0.88),
+    furMat(0x9b866d, 0.88),
+  ];
+  const muleCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    hideMat(0x6b452b, 0.82),
+    hideMat(0x8a6d4b, 0.82),
+    hideMat(0x5c5b5a, 0.82),
+  ];
+  const dromedaryCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    furMat(0xdec295, 0.88),
+    furMat(0x6f472a, 0.88),
+    furMat(0xc99f68, 0.88),
+  ];
+  const oxCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    hideMat(0x734427, 0.85),
+    hideMat(0x2c2826, 0.84),
+    texMat(cowCoatTex[2], hideBumpTex, 0.85),
+  ];
+  const muskOxCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    furMat(0x42332a, 0.94),
+    furMat(0x6a635e, 0.94),
+    furMat(0x5c3e2e, 0.94),
+  ];
+  const bullCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    hideMat(0x201d1d, 0.78),
+    hideMat(0x7b3322, 0.8),
+    hideMat(0x544032, 0.82),
+  ];
+  const buffaloCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    hideMat(0x3b3d42, 0.78),
+    hideMat(0x5c4f44, 0.82),
+    hideMat(0x8e8b88, 0.82),
+  ];
+  const elkCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    furMat(0x9b6b43, 0.86),
+    furMat(0x6b472b, 0.86),
+    furMat(0xb39a7d, 0.86),
+  ];
+  const mooseCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    furMat(0x453226, 0.9),
+    furMat(0x2e221b, 0.9),
+    furMat(0x6b5647, 0.9),
+  ];
+  const ibexCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    furMat(0x8d6e4c, 0.88),
+    furMat(0x7b756c, 0.88),
+    furMat(0xb38e5f, 0.88),
+  ];
+  const antelopeCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    furMat(0xc7894c, 0.82),
+    furMat(0xa66535, 0.82),
+    furMat(0xd9cbb8, 0.84),
+  ];
+  const gazelleCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    furMat(0xc99357, 0.8),
+    furMat(0xd9be9c, 0.8),
+    furMat(0xd6b078, 0.8),
+  ];
+  const zebraCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    texMat(zebraStripeTex[0], hideBumpTex, 0.8),
+    texMat(zebraStripeTex[1], hideBumpTex, 0.8),
+    texMat(zebraStripeTex[2], hideBumpTex, 0.82),
+  ];
+  const giraffeCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    texMat(giraffeCoatTex[0], hideBumpTex, 0.82),
+    texMat(giraffeCoatTex[1], hideBumpTex, 0.82),
+    texMat(giraffeCoatTex[2], hideBumpTex, 0.82),
+  ];
+  const elephantCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    hideMat(0x7b7f82, 0.92),
+    hideMat(0x5c6064, 0.92),
+    hideMat(0x8a7d72, 0.92),
+  ];
+  const rhinoCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    hideMat(0x6c6e72, 0.88),
+    hideMat(0x4c4c4f, 0.88),
+    hideMat(0x7e7267, 0.88),
+  ];
+  const hippoCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    hideMat(0x6c6166, 0.65),
+    hideMat(0x56484e, 0.65),
+    hideMat(0x887274, 0.65),
+  ];
+  const kangarooCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    furMat(0xb8663a, 0.88),
+    furMat(0x877e73, 0.88),
+    furMat(0xc89a67, 0.88),
+  ];
+  const hareCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    furMat(0x9c7b56, 0.9),
+    furMat(0xf0f2f5, 0.9),
+    furMat(0x856e57, 0.9),
+  ];
+  const pigCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    hideMat(0xe5a49b, 0.78),
+    texMat(cowCoatTex[1], hideBumpTex, 0.8),
+    hideMat(0x9b5a42, 0.8),
+  ];
+  const gooseCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    new THREE.MeshStandardMaterial({ color: 0x9d9488, bumpMap: featherBumpTex, bumpScale: 0.012, roughness: 0.86 }),
+    new THREE.MeshStandardMaterial({ color: 0xf3f1eb, bumpMap: featherBumpTex, bumpScale: 0.012, roughness: 0.84 }),
+    new THREE.MeshStandardMaterial({ color: 0x6f5843, bumpMap: featherBumpTex, bumpScale: 0.012, roughness: 0.86 }),
+  ];
+  const swanCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    new THREE.MeshStandardMaterial({ color: 0xf7f7f5, bumpMap: featherBumpTex, bumpScale: 0.01, roughness: 0.78 }),
+    new THREE.MeshStandardMaterial({ color: 0x26282c, bumpMap: featherBumpTex, bumpScale: 0.01, roughness: 0.78 }),
+    new THREE.MeshStandardMaterial({ color: 0xece8de, bumpMap: featherBumpTex, bumpScale: 0.01, roughness: 0.8 }),
+  ];
+
+  const ivoryTuskMat = new THREE.MeshStandardMaterial({ color: 0xf2ebd9, roughness: 0.42, metalness: 0.04 });
+  const saddleLeatherMat = new THREE.MeshStandardMaterial({ color: 0x6a3b1f, bumpMap: hideBumpTex, bumpScale: 0.014, roughness: 0.68, metalness: 0.05 });
+  const saddleMetalMat = new THREE.MeshStandardMaterial({ color: 0xc29e4c, roughness: 0.35, metalness: 0.72 });
+  const harnessWoodLeatherMat = new THREE.MeshStandardMaterial({ color: 0x4b2f1c, roughness: 0.76, metalness: 0.08 });
+
   const deerGeos = buildDeerGeometries();
   const reindeerGeos = buildReindeerGeometries();
   const rabbitGeos = buildRabbitGeometries();
@@ -490,6 +775,7 @@ export function createWildlifeSharedAssets(
   const turtleGeos = buildTurtleGeometries();
   const crocGeos = buildCrocodileGeometries();
   const camelGeos = buildCamelGeometries();
+  const dromedaryGeos = buildDromedaryGeometries();
   const scorpionGeos = buildScorpionGeometries();
   const snakeGeos = buildSnakeGeometries();
   const lizardGeos = buildLizardGeometries();
@@ -498,12 +784,38 @@ export function createWildlifeSharedAssets(
   const sheepGeos = buildSheepGeometries();
   const chickenGeos = buildChickenGeometries();
 
+  const horseGeos = buildEquineGeometries('horse');
+  const ponyGeos = buildEquineGeometries('pony');
+  const donkeyGeos = buildEquineGeometries('donkey');
+  const muleGeos = buildEquineGeometries('mule');
+  const zebraGeos = buildEquineGeometries('zebra');
+  const oxGeos = buildDraftBovineGeometries('ox');
+  const muskOxGeos = buildDraftBovineGeometries('musk_ox');
+  const bullGeos = buildDraftBovineGeometries('bull');
+  const buffaloGeos = buildDraftBovineGeometries('water_buffalo');
+  const elkGeos = buildCervidHornedGeometries('elk');
+  const mooseGeos = buildCervidHornedGeometries('moose');
+  const ibexGeos = buildCervidHornedGeometries('ibex');
+  const antelopeGeos = buildCervidHornedGeometries('antelope');
+  const gazelleGeos = buildCervidHornedGeometries('gazelle');
+  const elephantGeos = buildElephantGeometries();
+  const giraffeGeos = buildGiraffeGeometries();
+  const rhinoGeos = buildRhinoGeometries();
+  const hippoGeos = buildHippoGeometries();
+  const kangarooGeos = buildKangarooGeometries();
+  const pigGeos = buildPigGeometries();
+  const gooseGeos = buildWaterfowlGeometries('goose');
+  const swanGeos = buildWaterfowlGeometries('swan');
+  const gearGeos = buildTransportGearGeometries();
+
   const lodGeos = {} as Record<AnimalSpecies, THREE.BufferGeometry>;
   const lodMats = {} as Record<AnimalSpecies, THREE.MeshLambertMaterial>;
   for (const sp of ALL_SPECIES) {
     lodGeos[sp] = LEGACY_SPECIES.has(sp)
       ? buildAnimalLodGeometry(sp)
-      : buildExpandedAnimalLodGeometry(sp);
+      : EXPANDED_SPECIES.has(sp)
+        ? buildExpandedAnimalLodGeometry(sp)
+        : buildTransportAnimalLodGeometry(sp);
     lodMats[sp] = new THREE.MeshLambertMaterial({ color: 0xffffff });
   }
 
@@ -523,6 +835,9 @@ export function createWildlifeSharedAssets(
     turtleShellTex,
     snakePatternTex,
     fishPatternTex,
+    horseCoatTex,
+    zebraStripeTex,
+    giraffeCoatTex,
     deerCoatMats,
     deerBellyMat,
     deerAntlerMat,
@@ -572,6 +887,35 @@ export function createWildlifeSharedAssets(
     sheepFaceMats,
     chickenFeatherMats,
     chickenCombMat,
+    horseCoatMats,
+    horseManeMat,
+    ponyCoatMats,
+    donkeyCoatMats,
+    muleCoatMats,
+    dromedaryCoatMats,
+    oxCoatMats,
+    muskOxCoatMats,
+    bullCoatMats,
+    buffaloCoatMats,
+    elkCoatMats,
+    mooseCoatMats,
+    ibexCoatMats,
+    antelopeCoatMats,
+    gazelleCoatMats,
+    zebraCoatMats,
+    giraffeCoatMats,
+    elephantCoatMats,
+    rhinoCoatMats,
+    hippoCoatMats,
+    kangarooCoatMats,
+    hareCoatMats,
+    pigCoatMats,
+    gooseCoatMats,
+    swanCoatMats,
+    ivoryTuskMat,
+    saddleLeatherMat,
+    saddleMetalMat,
+    harnessWoodLeatherMat,
     deerGeos,
     reindeerGeos,
     rabbitGeos,
@@ -589,6 +933,7 @@ export function createWildlifeSharedAssets(
     turtleGeos,
     crocGeos,
     camelGeos,
+    dromedaryGeos,
     scorpionGeos,
     snakeGeos,
     lizardGeos,
@@ -596,6 +941,29 @@ export function createWildlifeSharedAssets(
     cowGeos,
     sheepGeos,
     chickenGeos,
+    horseGeos,
+    ponyGeos,
+    donkeyGeos,
+    muleGeos,
+    zebraGeos,
+    oxGeos,
+    muskOxGeos,
+    bullGeos,
+    buffaloGeos,
+    elkGeos,
+    mooseGeos,
+    ibexGeos,
+    antelopeGeos,
+    gazelleGeos,
+    elephantGeos,
+    giraffeGeos,
+    rhinoGeos,
+    hippoGeos,
+    kangarooGeos,
+    pigGeos,
+    gooseGeos,
+    swanGeos,
+    gearGeos,
     lodGeos,
     lodMats,
     dispose: () => {
@@ -610,6 +978,9 @@ export function createWildlifeSharedAssets(
       turtleShellTex.forEach((t) => t.dispose());
       snakePatternTex.forEach((t) => t.dispose());
       fishPatternTex.forEach((t) => t.dispose());
+      horseCoatTex.forEach((t) => t.dispose());
+      zebraStripeTex.forEach((t) => t.dispose());
+      giraffeCoatTex.forEach((t) => t.dispose());
 
       const matLists = [
         deerCoatMats,
@@ -646,6 +1017,30 @@ export function createWildlifeSharedAssets(
         sheepWoolMats,
         sheepFaceMats,
         chickenFeatherMats,
+        horseCoatMats,
+        ponyCoatMats,
+        donkeyCoatMats,
+        muleCoatMats,
+        dromedaryCoatMats,
+        oxCoatMats,
+        muskOxCoatMats,
+        bullCoatMats,
+        buffaloCoatMats,
+        elkCoatMats,
+        mooseCoatMats,
+        ibexCoatMats,
+        antelopeCoatMats,
+        gazelleCoatMats,
+        zebraCoatMats,
+        giraffeCoatMats,
+        elephantCoatMats,
+        rhinoCoatMats,
+        hippoCoatMats,
+        kangarooCoatMats,
+        hareCoatMats,
+        pigCoatMats,
+        gooseCoatMats,
+        swanCoatMats,
       ];
       matLists.forEach((arr) => arr.forEach((m) => m.dispose()));
 
@@ -665,6 +1060,11 @@ export function createWildlifeSharedAssets(
         crocScuteMat,
         cowUdderMat,
         chickenCombMat,
+        horseManeMat,
+        ivoryTuskMat,
+        saddleLeatherMat,
+        saddleMetalMat,
+        harnessWoodLeatherMat,
       ].forEach((m) => m.dispose());
 
       const bags = [
@@ -685,6 +1085,7 @@ export function createWildlifeSharedAssets(
         turtleGeos,
         crocGeos,
         camelGeos,
+        dromedaryGeos,
         scorpionGeos,
         snakeGeos,
         lizardGeos,
@@ -692,6 +1093,29 @@ export function createWildlifeSharedAssets(
         cowGeos,
         sheepGeos,
         chickenGeos,
+        horseGeos,
+        ponyGeos,
+        donkeyGeos,
+        muleGeos,
+        zebraGeos,
+        oxGeos,
+        muskOxGeos,
+        bullGeos,
+        buffaloGeos,
+        elkGeos,
+        mooseGeos,
+        ibexGeos,
+        antelopeGeos,
+        gazelleGeos,
+        elephantGeos,
+        giraffeGeos,
+        rhinoGeos,
+        hippoGeos,
+        kangarooGeos,
+        pigGeos,
+        gooseGeos,
+        swanGeos,
+        gearGeos,
       ];
       bags.forEach((b) => disposeGeoBag(b as unknown as Record<string, THREE.BufferGeometry>));
 
@@ -723,6 +1147,14 @@ export class AnimalRig {
   private readonly extraGroups: THREE.Group[] = [];
   private readonly shadowMesh: THREE.Mesh;
 
+  private readonly mountAnchor = new THREE.Object3D();
+  private readonly ropeAttachAnchor = new THREE.Object3D();
+  private readonly harnessAttachAnchor = new THREE.Object3D();
+  private readonly saddleGroup = new THREE.Group();
+  private readonly saddlebagsGroup = new THREE.Group();
+  private readonly halterGroup = new THREE.Group();
+  private readonly harnessGroup = new THREE.Group();
+
   private readonly primaryCoatMeshes: THREE.Mesh[] = [];
   private readonly accentCoatMeshes: THREE.Mesh[] = [];
   private readonly secondaryAccentMeshes: THREE.Mesh[] = [];
@@ -732,6 +1164,10 @@ export class AnimalRig {
   private baseBodyY = 0;
   private baseHeadRotX = 0;
   private lastCastShadow: boolean;
+  private saddledVisible = false;
+  private saddlebagsVisible = false;
+  private leashedVisible = false;
+  private hitchedVisible = false;
 
   constructor(
     species: AnimalSpecies,
@@ -773,7 +1209,34 @@ export class AnimalRig {
       case 'snake': this.buildSnake(assets, cast); break;
       case 'lizard': this.buildLizard(assets, cast); break;
       case 'fish': this.buildFish(assets, cast); break;
+
+      case 'horse': this.buildEquine(assets, cast, 'horse', assets.horseGeos); break;
+      case 'pony': this.buildEquine(assets, cast, 'pony', assets.ponyGeos); break;
+      case 'donkey': this.buildEquine(assets, cast, 'donkey', assets.donkeyGeos); break;
+      case 'mule': this.buildEquine(assets, cast, 'mule', assets.muleGeos); break;
+      case 'zebra': this.buildEquine(assets, cast, 'zebra', assets.zebraGeos); break;
+      case 'dromedary': this.buildDromedary(assets, cast); break;
+      case 'ox': this.buildDraftBovine(assets, cast, 'ox', assets.oxGeos); break;
+      case 'musk_ox': this.buildDraftBovine(assets, cast, 'musk_ox', assets.muskOxGeos); break;
+      case 'bull': this.buildDraftBovine(assets, cast, 'bull', assets.bullGeos); break;
+      case 'water_buffalo': this.buildDraftBovine(assets, cast, 'water_buffalo', assets.buffaloGeos); break;
+      case 'elk': this.buildCervidHorned(assets, cast, 'elk', assets.elkGeos); break;
+      case 'moose': this.buildCervidHorned(assets, cast, 'moose', assets.mooseGeos); break;
+      case 'ibex': this.buildCervidHorned(assets, cast, 'ibex', assets.ibexGeos); break;
+      case 'antelope': this.buildCervidHorned(assets, cast, 'antelope', assets.antelopeGeos); break;
+      case 'gazelle': this.buildCervidHorned(assets, cast, 'gazelle', assets.gazelleGeos); break;
+      case 'elephant': this.buildElephant(assets, cast); break;
+      case 'giraffe': this.buildGiraffe(assets, cast); break;
+      case 'rhinoceros': this.buildRhino(assets, cast); break;
+      case 'hippopotamus': this.buildHippo(assets, cast); break;
+      case 'kangaroo': this.buildKangaroo(assets, cast); break;
+      case 'hare': this.buildHare(assets, cast); break;
+      case 'pig': this.buildPig(assets, cast); break;
+      case 'goose': this.buildWaterfowl(assets, cast, 'goose', assets.gooseGeos); break;
+      case 'swan': this.buildWaterfowl(assets, cast, 'swan', assets.swanGeos); break;
     }
+
+    this.setupTransportGearAndAnchors(assets, cast);
 
     if (!isSoftwareGl) {
       this.bodyPivot.traverse((obj) => {
@@ -782,6 +1245,146 @@ export class AnimalRig {
         }
       });
     }
+  }
+
+  private setupTransportGearAndAnchors(assets: WildlifeSharedAssets, cast: boolean): void {
+    const def = getAnimalDefinition(this.species);
+    this.mountAnchor.position.set(
+      def.mountOffset.saddlePoint.x,
+      def.mountOffset.saddlePoint.y,
+      def.mountOffset.saddlePoint.z,
+    );
+    this.bodyPivot.add(this.mountAnchor);
+
+    this.ropeAttachAnchor.position.set(
+      def.ropeAttachPoint.x,
+      def.ropeAttachPoint.y,
+      def.ropeAttachPoint.z,
+    );
+    this.bodyPivot.add(this.ropeAttachAnchor);
+
+    this.harnessAttachAnchor.position.set(
+      def.harnessAttachPoint.x,
+      def.harnessAttachPoint.y,
+      def.harnessAttachPoint.z,
+    );
+    this.bodyPivot.add(this.harnessAttachAnchor);
+
+    const gearScale =
+      this.species === 'elephant'
+        ? 1.5
+        : this.species === 'rhinoceros' || this.species === 'hippopotamus'
+          ? 1.28
+          : this.species === 'ox' ||
+              this.species === 'musk_ox' ||
+              this.species === 'bull' ||
+              this.species === 'water_buffalo' ||
+              this.species === 'cow' ||
+              this.species === 'moose' ||
+              this.species === 'camel' ||
+              this.species === 'dromedary' ||
+              this.species === 'giraffe'
+            ? 1.15
+            : this.species === 'pony' || this.species === 'donkey' || this.species === 'goat' || this.species === 'sheep'
+              ? 0.88
+              : 1.0;
+
+    if (def.capabilities.rideable || def.capabilities.packAnimal || def.capabilities.canCarryCargo) {
+      const saddleMesh = new THREE.Mesh(assets.gearGeos.saddle, assets.saddleLeatherMat);
+      saddleMesh.castShadow = cast;
+      const metalMesh = new THREE.Mesh(assets.gearGeos.saddleMetal, assets.saddleMetalMat);
+      this.saddleGroup.add(saddleMesh, metalMesh);
+      this.saddleGroup.position.set(
+        def.mountOffset.saddlePoint.x,
+        def.mountOffset.saddlePoint.y - 0.03,
+        def.mountOffset.saddlePoint.z,
+      );
+      this.saddleGroup.scale.setScalar(gearScale);
+      this.saddleGroup.visible = false;
+      this.bodyPivot.add(this.saddleGroup);
+
+      const bagsMesh = new THREE.Mesh(assets.gearGeos.saddlebags, assets.saddleLeatherMat);
+      bagsMesh.castShadow = cast;
+      this.saddlebagsGroup.add(bagsMesh);
+      this.saddlebagsGroup.position.set(
+        def.mountOffset.saddlePoint.x,
+        def.mountOffset.saddlePoint.y - 0.05,
+        def.mountOffset.saddlePoint.z - 0.06,
+      );
+      this.saddlebagsGroup.scale.setScalar(gearScale);
+      this.saddlebagsGroup.visible = false;
+      this.bodyPivot.add(this.saddlebagsGroup);
+    }
+
+    if (def.capabilities.leashable) {
+      const halterMesh = new THREE.Mesh(assets.gearGeos.halter, assets.saddleLeatherMat);
+      this.halterGroup.add(halterMesh);
+      this.halterGroup.position.set(
+        def.ropeAttachPoint.x,
+        def.ropeAttachPoint.y + 0.05,
+        def.ropeAttachPoint.z,
+      );
+      this.halterGroup.scale.setScalar(Math.max(0.65, gearScale * 0.9));
+      this.halterGroup.visible = false;
+      this.bodyPivot.add(this.halterGroup);
+    }
+
+    if (def.capabilities.cartPulling) {
+      const harnessMesh = new THREE.Mesh(assets.gearGeos.harness, assets.harnessWoodLeatherMat);
+      harnessMesh.castShadow = cast;
+      this.harnessGroup.add(harnessMesh);
+      this.harnessGroup.position.set(
+        def.harnessAttachPoint.x,
+        def.harnessAttachPoint.y + 0.05,
+        def.harnessAttachPoint.z + 0.14,
+      );
+      this.harnessGroup.scale.setScalar(gearScale);
+      this.harnessGroup.visible = false;
+      this.bodyPivot.add(this.harnessGroup);
+    }
+  }
+
+  public setEquipmentState(state: {
+    saddled?: boolean;
+    hasSaddlebags?: boolean;
+    leashed?: boolean;
+    hitched?: boolean;
+  }): void {
+    const saddled = Boolean(state.saddled);
+    const bags = Boolean(state.hasSaddlebags);
+    const leashed = Boolean(state.leashed);
+    const hitched = Boolean(state.hitched);
+    if (this.saddledVisible !== saddled) {
+      this.saddledVisible = saddled;
+      this.saddleGroup.visible = saddled;
+    }
+    if (this.saddlebagsVisible !== bags) {
+      this.saddlebagsVisible = bags;
+      this.saddlebagsGroup.visible = bags;
+    }
+    if (this.leashedVisible !== leashed) {
+      this.leashedVisible = leashed;
+      this.halterGroup.visible = leashed;
+    }
+    if (this.hitchedVisible !== hitched) {
+      this.hitchedVisible = hitched;
+      this.harnessGroup.visible = hitched;
+    }
+  }
+
+  public getWorldSaddlePoint(out: THREE.Vector3): THREE.Vector3 {
+    this.root.updateMatrixWorld(true);
+    return this.mountAnchor.getWorldPosition(out);
+  }
+
+  public getWorldRopeAttachPoint(out: THREE.Vector3): THREE.Vector3 {
+    this.root.updateMatrixWorld(true);
+    return this.ropeAttachAnchor.getWorldPosition(out);
+  }
+
+  public getWorldHarnessAttachPoint(out: THREE.Vector3): THREE.Vector3 {
+    this.root.updateMatrixWorld(true);
+    return this.harnessAttachAnchor.getWorldPosition(out);
   }
 
   public resetPose(): void {
@@ -799,6 +1402,7 @@ export class AnimalRig {
     for (let i = 0; i < this.extraGroups.length; i++) {
       this.extraGroups[i].rotation.set(0, 0, 0);
     }
+    this.setEquipmentState({ saddled: false, hasSaddlebags: false, leashed: false, hitched: false });
     this.shadowMesh.visible = this.species !== 'fish';
   }
 
@@ -900,6 +1504,81 @@ export class AnimalRig {
         return;
       case 'chicken':
         this.applyMat(this.primaryCoatMeshes, this.assets.chickenFeatherMats[v]);
+        return;
+
+      case 'horse': {
+        const hv = ((variant % 6) + 6) % 6;
+        this.applyMat(this.primaryCoatMeshes, this.assets.horseCoatMats[hv]);
+        return;
+      }
+      case 'pony':
+        this.applyMat(this.primaryCoatMeshes, this.assets.ponyCoatMats[v]);
+        return;
+      case 'donkey':
+        this.applyMat(this.primaryCoatMeshes, this.assets.donkeyCoatMats[v]);
+        return;
+      case 'mule':
+        this.applyMat(this.primaryCoatMeshes, this.assets.muleCoatMats[v]);
+        return;
+      case 'zebra':
+        this.applyMat(this.primaryCoatMeshes, this.assets.zebraCoatMats[v]);
+        return;
+      case 'dromedary':
+        this.applyMat(this.primaryCoatMeshes, this.assets.dromedaryCoatMats[v]);
+        return;
+      case 'ox':
+        this.applyMat(this.primaryCoatMeshes, this.assets.oxCoatMats[v]);
+        return;
+      case 'musk_ox':
+        this.applyMat(this.primaryCoatMeshes, this.assets.muskOxCoatMats[v]);
+        return;
+      case 'bull':
+        this.applyMat(this.primaryCoatMeshes, this.assets.bullCoatMats[v]);
+        return;
+      case 'water_buffalo':
+        this.applyMat(this.primaryCoatMeshes, this.assets.buffaloCoatMats[v]);
+        return;
+      case 'elk':
+        this.applyMat(this.primaryCoatMeshes, this.assets.elkCoatMats[v]);
+        return;
+      case 'moose':
+        this.applyMat(this.primaryCoatMeshes, this.assets.mooseCoatMats[v]);
+        return;
+      case 'ibex':
+        this.applyMat(this.primaryCoatMeshes, this.assets.ibexCoatMats[v]);
+        return;
+      case 'antelope':
+        this.applyMat(this.primaryCoatMeshes, this.assets.antelopeCoatMats[v]);
+        return;
+      case 'gazelle':
+        this.applyMat(this.primaryCoatMeshes, this.assets.gazelleCoatMats[v]);
+        return;
+      case 'elephant':
+        this.applyMat(this.primaryCoatMeshes, this.assets.elephantCoatMats[v]);
+        return;
+      case 'giraffe':
+        this.applyMat(this.primaryCoatMeshes, this.assets.giraffeCoatMats[v]);
+        return;
+      case 'rhinoceros':
+        this.applyMat(this.primaryCoatMeshes, this.assets.rhinoCoatMats[v]);
+        return;
+      case 'hippopotamus':
+        this.applyMat(this.primaryCoatMeshes, this.assets.hippoCoatMats[v]);
+        return;
+      case 'kangaroo':
+        this.applyMat(this.primaryCoatMeshes, this.assets.kangarooCoatMats[v]);
+        return;
+      case 'hare':
+        this.applyMat(this.primaryCoatMeshes, this.assets.hareCoatMats[v]);
+        return;
+      case 'pig':
+        this.applyMat(this.primaryCoatMeshes, this.assets.pigCoatMats[v]);
+        return;
+      case 'goose':
+        this.applyMat(this.primaryCoatMeshes, this.assets.gooseCoatMats[v]);
+        return;
+      case 'swan':
+        this.applyMat(this.primaryCoatMeshes, this.assets.swanCoatMats[v]);
         return;
     }
   }
@@ -1927,6 +2606,571 @@ export class AnimalRig {
     this.bodyPivot.add(body, fins, eyes, this.tailPivot);
   }
 
+  private buildEquine(
+    assets: WildlifeSharedAssets,
+    cast: boolean,
+    kind: 'horse' | 'pony' | 'donkey' | 'mule' | 'zebra',
+    geos: EquineGeometries,
+  ): void {
+    const legHeight = kind === 'pony' ? 0.66 : kind === 'donkey' ? 0.68 : kind === 'zebra' ? 0.84 : kind === 'mule' ? 0.78 : 0.88;
+    const bodyY = legHeight + 0.16;
+    const mat =
+      kind === 'horse'
+        ? assets.horseCoatMats[0]
+        : kind === 'pony'
+          ? assets.ponyCoatMats[0]
+          : kind === 'donkey'
+            ? assets.donkeyCoatMats[0]
+            : kind === 'mule'
+              ? assets.muleCoatMats[0]
+              : assets.zebraCoatMats[0];
+    this.shadowMesh.scale.setScalar(kind === 'pony' ? 1.35 : 1.75);
+
+    const torso = new THREE.Mesh(geos.torso, mat);
+    torso.castShadow = cast;
+    torso.receiveShadow = true;
+    this.primaryCoatMeshes.push(torso);
+
+    this.tailPivot.position.set(0, bodyY + 0.08, -0.74);
+    const tail = new THREE.Mesh(geos.tail, kind === 'zebra' ? assets.hoofDarkMat : assets.horseManeMat);
+    tail.castShadow = cast;
+    this.tailPivot.add(tail);
+
+    this.headPivot.position.set(0, bodyY + 0.14, 0.58);
+    const nh = new THREE.Mesh(geos.neckAndHead, mat);
+    nh.castShadow = cast;
+    this.primaryCoatMeshes.push(nh);
+    const mane = new THREE.Mesh(geos.mane, assets.horseManeMat);
+    mane.castShadow = cast;
+    const muzzle = new THREE.Mesh(geos.muzzle, assets.hoofDarkMat);
+    const eyes = new THREE.Mesh(geos.eyes, assets.hoofDarkMat);
+    this.headPivot.add(nh, mane, muzzle, eyes);
+
+    this.buildQuadrupedLegs(
+      geos.frontLeg,
+      geos.hindLeg,
+      geos.hoof,
+      mat,
+      assets.hoofDarkMat,
+      cast,
+      0.16,
+      0.48,
+      0.165,
+      -0.52,
+      legHeight,
+    );
+    this.bodyPivot.add(torso, this.tailPivot, this.headPivot);
+  }
+
+  private buildDromedary(assets: WildlifeSharedAssets, cast: boolean): void {
+    this.shadowMesh.scale.setScalar(1.85);
+    const coat = assets.dromedaryCoatMats[0];
+    const torso = new THREE.Mesh(assets.dromedaryGeos.torso, coat);
+    torso.castShadow = cast;
+    torso.receiveShadow = true;
+    this.primaryCoatMeshes.push(torso);
+
+    this.tailPivot.position.set(0, 1.24, -0.64);
+    const tail = new THREE.Mesh(assets.dromedaryGeos.tail, coat);
+    this.primaryCoatMeshes.push(tail);
+    this.tailPivot.add(tail);
+
+    this.headPivot.position.set(0, 1.22, 0.56);
+    const nh = new THREE.Mesh(assets.dromedaryGeos.neckAndHead, coat);
+    nh.castShadow = cast;
+    this.primaryCoatMeshes.push(nh);
+    this.headPivot.add(nh, new THREE.Mesh(assets.dromedaryGeos.noseAndEyes, assets.hoofDarkMat));
+
+    this.buildQuadrupedLegs(
+      assets.dromedaryGeos.leg,
+      assets.dromedaryGeos.leg,
+      assets.dromedaryGeos.footPad,
+      coat,
+      assets.hoofDarkMat,
+      cast,
+      0.19,
+      0.44,
+      0.19,
+      -0.44,
+      1.08,
+    );
+    this.bodyPivot.add(torso, this.tailPivot, this.headPivot);
+  }
+
+  private buildDraftBovine(
+    assets: WildlifeSharedAssets,
+    cast: boolean,
+    kind: 'ox' | 'musk_ox' | 'bull' | 'water_buffalo',
+    geos: DraftBovineGeometries,
+  ): void {
+    const isMusk = kind === 'musk_ox';
+    const mat =
+      kind === 'ox'
+        ? assets.oxCoatMats[0]
+        : kind === 'musk_ox'
+          ? assets.muskOxCoatMats[0]
+          : kind === 'bull'
+            ? assets.bullCoatMats[0]
+            : assets.buffaloCoatMats[0];
+    this.shadowMesh.scale.setScalar(1.78);
+
+    const torso = new THREE.Mesh(geos.torso, mat);
+    torso.castShadow = cast;
+    torso.receiveShadow = true;
+    this.primaryCoatMeshes.push(torso);
+
+    this.tailPivot.position.set(0, isMusk ? 0.84 : 0.98, -0.68);
+    const tail = new THREE.Mesh(geos.tail, mat);
+    this.primaryCoatMeshes.push(tail);
+    this.tailPivot.add(tail);
+
+    this.headPivot.position.set(0, isMusk ? 0.88 : 1.04, 0.62);
+    const head = new THREE.Mesh(geos.head, mat);
+    head.castShadow = cast;
+    this.primaryCoatMeshes.push(head);
+    const horns = new THREE.Mesh(
+      geos.horns,
+      kind === 'water_buffalo' || kind === 'musk_ox' ? assets.hoofDarkMat : assets.goatHornMat,
+    );
+    horns.castShadow = cast;
+    this.headPivot.add(
+      head,
+      new THREE.Mesh(geos.muzzle, assets.hoofDarkMat),
+      horns,
+      new THREE.Mesh(geos.eyes, assets.hoofDarkMat),
+    );
+
+    const legHeight = isMusk ? 0.56 : 0.68;
+    this.buildQuadrupedLegs(
+      geos.frontLeg,
+      geos.hindLeg,
+      geos.hoof,
+      mat,
+      assets.hoofDarkMat,
+      cast,
+      0.22,
+      0.46,
+      0.22,
+      -0.46,
+      legHeight,
+    );
+    this.bodyPivot.add(torso, this.tailPivot, this.headPivot);
+  }
+
+  private buildCervidHorned(
+    assets: WildlifeSharedAssets,
+    cast: boolean,
+    kind: 'elk' | 'moose' | 'ibex' | 'antelope' | 'gazelle',
+    geos: CervidHornedGeometries,
+  ): void {
+    const legHeight = kind === 'moose' ? 1.05 : kind === 'elk' ? 0.92 : kind === 'ibex' ? 0.52 : kind === 'gazelle' ? 0.68 : 0.78;
+    const bodyY = legHeight + 0.12;
+    const lenScale = kind === 'moose' ? 1.25 : kind === 'elk' ? 1.15 : kind === 'ibex' ? 0.85 : kind === 'gazelle' ? 0.86 : 0.95;
+    const mat =
+      kind === 'elk'
+        ? assets.elkCoatMats[0]
+        : kind === 'moose'
+          ? assets.mooseCoatMats[0]
+          : kind === 'ibex'
+            ? assets.ibexCoatMats[0]
+            : kind === 'antelope'
+              ? assets.antelopeCoatMats[0]
+              : assets.gazelleCoatMats[0];
+    this.shadowMesh.scale.setScalar(kind === 'moose' ? 1.95 : kind === 'elk' ? 1.65 : 1.2);
+
+    const torso = new THREE.Mesh(geos.torso, mat);
+    torso.castShadow = cast;
+    torso.receiveShadow = true;
+    this.primaryCoatMeshes.push(torso);
+
+    const patch = new THREE.Mesh(
+      geos.ruffOrPatch,
+      kind === 'moose' ? assets.hoofDarkMat : assets.deerBellyMat,
+    );
+
+    this.tailPivot.position.set(0, bodyY + 0.04, -0.6 * lenScale);
+    this.tailPivot.add(new THREE.Mesh(geos.tail, assets.deerBellyMat));
+
+    this.headPivot.position.set(0, bodyY + 0.08, 0.46 * lenScale);
+    const nh = new THREE.Mesh(geos.neckAndHead, mat);
+    nh.castShadow = cast;
+    this.primaryCoatMeshes.push(nh);
+    const horns = new THREE.Mesh(
+      geos.hornsOrAntlers,
+      kind === 'elk' || kind === 'moose' ? assets.deerAntlerMat : assets.hoofDarkMat,
+    );
+    horns.castShadow = cast;
+    this.headPivot.add(
+      nh,
+      horns,
+      new THREE.Mesh(geos.noseAndEyes, assets.hoofDarkMat),
+    );
+
+    this.buildQuadrupedLegs(
+      geos.frontLeg,
+      geos.hindLeg,
+      geos.hoof,
+      mat,
+      assets.hoofDarkMat,
+      cast,
+      kind === 'moose' ? 0.19 : 0.145,
+      0.38 * lenScale,
+      kind === 'moose' ? 0.19 : 0.145,
+      -0.4 * lenScale,
+      legHeight,
+    );
+    this.bodyPivot.add(torso, patch, this.tailPivot, this.headPivot);
+  }
+
+  private buildElephant(assets: WildlifeSharedAssets, cast: boolean): void {
+    this.shadowMesh.scale.setScalar(2.85);
+    const mat = assets.elephantCoatMats[0];
+    const torso = new THREE.Mesh(assets.elephantGeos.torso, mat);
+    torso.castShadow = cast;
+    torso.receiveShadow = true;
+    this.primaryCoatMeshes.push(torso);
+
+    this.tailPivot.position.set(0, 1.54, -1.14);
+    const tail = new THREE.Mesh(assets.elephantGeos.tail, mat);
+    this.primaryCoatMeshes.push(tail);
+    this.tailPivot.add(tail);
+
+    this.headPivot.position.set(0, 1.72, 0.88);
+    const head = new THREE.Mesh(assets.elephantGeos.head, mat);
+    head.castShadow = cast;
+    this.primaryCoatMeshes.push(head);
+    const ears = new THREE.Mesh(assets.elephantGeos.ears, mat);
+    ears.castShadow = cast;
+    this.primaryCoatMeshes.push(ears);
+
+    const trunkPivot = new THREE.Group();
+    const trunk = new THREE.Mesh(assets.elephantGeos.trunk, mat);
+    trunk.castShadow = cast;
+    this.primaryCoatMeshes.push(trunk);
+    trunkPivot.add(trunk);
+    this.extraGroups.push(trunkPivot);
+
+    const tusks = new THREE.Mesh(assets.elephantGeos.tusks, assets.ivoryTuskMat);
+    tusks.castShadow = cast;
+    const eyes = new THREE.Mesh(assets.elephantGeos.eyes, assets.hoofDarkMat);
+    this.headPivot.add(head, ears, trunkPivot, tusks, eyes);
+
+    this.buildQuadrupedLegs(
+      assets.elephantGeos.leg,
+      assets.elephantGeos.leg,
+      null,
+      mat,
+      null,
+      cast,
+      0.42,
+      0.62,
+      0.42,
+      -0.7,
+      1.16,
+    );
+    this.bodyPivot.add(torso, this.tailPivot, this.headPivot);
+  }
+
+  private buildGiraffe(assets: WildlifeSharedAssets, cast: boolean): void {
+    this.shadowMesh.scale.setScalar(1.85);
+    const mat = assets.giraffeCoatMats[0];
+    const torso = new THREE.Mesh(assets.giraffeGeos.torso, mat);
+    torso.castShadow = cast;
+    torso.receiveShadow = true;
+    this.primaryCoatMeshes.push(torso);
+
+    this.tailPivot.position.set(0, 1.56, -0.7);
+    const tail = new THREE.Mesh(assets.giraffeGeos.tail, mat);
+    this.primaryCoatMeshes.push(tail);
+    this.tailPivot.add(tail);
+
+    this.headPivot.position.set(0, 1.86, 0.56);
+    const nh = new THREE.Mesh(assets.giraffeGeos.neckAndHead, mat);
+    nh.castShadow = cast;
+    this.primaryCoatMeshes.push(nh);
+    this.headPivot.add(nh, new THREE.Mesh(assets.giraffeGeos.ossiconesAndEyes, assets.hoofDarkMat));
+
+    this.buildQuadrupedLegs(
+      assets.giraffeGeos.leg,
+      assets.giraffeGeos.leg,
+      assets.giraffeGeos.hoof,
+      mat,
+      assets.hoofDarkMat,
+      cast,
+      0.18,
+      0.44,
+      0.18,
+      -0.48,
+      1.48,
+    );
+    this.bodyPivot.add(torso, this.tailPivot, this.headPivot);
+  }
+
+  private buildRhino(assets: WildlifeSharedAssets, cast: boolean): void {
+    this.shadowMesh.scale.setScalar(2.35);
+    const mat = assets.rhinoCoatMats[0];
+    const torso = new THREE.Mesh(assets.rhinoGeos.torso, mat);
+    torso.castShadow = cast;
+    torso.receiveShadow = true;
+    this.primaryCoatMeshes.push(torso);
+
+    this.tailPivot.position.set(0, 0.94, -0.9);
+    const tail = new THREE.Mesh(assets.rhinoGeos.tail, mat);
+    this.primaryCoatMeshes.push(tail);
+    this.tailPivot.add(tail);
+
+    this.headPivot.position.set(0, 0.98, 0.84);
+    const head = new THREE.Mesh(assets.rhinoGeos.head, mat);
+    head.castShadow = cast;
+    this.primaryCoatMeshes.push(head);
+    const horns = new THREE.Mesh(assets.rhinoGeos.horns, assets.goatHornMat);
+    horns.castShadow = cast;
+    this.headPivot.add(head, horns, new THREE.Mesh(assets.rhinoGeos.eyes, assets.hoofDarkMat));
+
+    this.buildQuadrupedLegs(
+      assets.rhinoGeos.leg,
+      assets.rhinoGeos.leg,
+      null,
+      mat,
+      null,
+      cast,
+      0.3,
+      0.56,
+      0.3,
+      -0.56,
+      0.58,
+    );
+    this.bodyPivot.add(torso, this.tailPivot, this.headPivot);
+  }
+
+  private buildHippo(assets: WildlifeSharedAssets, cast: boolean): void {
+    this.shadowMesh.scale.setScalar(2.3);
+    const mat = assets.hippoCoatMats[0];
+    const torso = new THREE.Mesh(assets.hippoGeos.torso, mat);
+    torso.castShadow = cast;
+    torso.receiveShadow = true;
+    this.primaryCoatMeshes.push(torso);
+
+    this.tailPivot.position.set(0, 0.72, -0.88);
+    const tail = new THREE.Mesh(assets.hippoGeos.tail, mat);
+    this.primaryCoatMeshes.push(tail);
+    this.tailPivot.add(tail);
+
+    this.headPivot.position.set(0, 0.74, 0.7);
+    const head = new THREE.Mesh(assets.hippoGeos.head, mat);
+    head.castShadow = cast;
+    this.primaryCoatMeshes.push(head);
+    this.headPivot.add(head, new THREE.Mesh(assets.hippoGeos.eyesAndEars, assets.hoofDarkMat));
+
+    this.buildQuadrupedLegs(
+      assets.hippoGeos.leg,
+      assets.hippoGeos.leg,
+      null,
+      mat,
+      null,
+      cast,
+      0.32,
+      0.48,
+      0.32,
+      -0.52,
+      0.44,
+    );
+    this.bodyPivot.add(torso, this.tailPivot, this.headPivot);
+  }
+
+  private buildKangaroo(assets: WildlifeSharedAssets, cast: boolean): void {
+    this.shadowMesh.scale.setScalar(1.05);
+    const mat = assets.kangarooCoatMats[0];
+    const torso = new THREE.Mesh(assets.kangarooGeos.torso, mat);
+    torso.castShadow = cast;
+    torso.receiveShadow = true;
+    this.primaryCoatMeshes.push(torso);
+
+    const belly = new THREE.Mesh(assets.kangarooGeos.bellyAndPouch, assets.deerBellyMat);
+
+    this.tailPivot.position.set(0, 0.42, -0.2);
+    const tail = new THREE.Mesh(assets.kangarooGeos.tail, mat);
+    tail.castShadow = cast;
+    this.primaryCoatMeshes.push(tail);
+    this.tailPivot.add(tail);
+
+    this.headPivot.position.set(0, 1.18, 0.2);
+    const head = new THREE.Mesh(assets.kangarooGeos.head, mat);
+    head.castShadow = cast;
+    this.primaryCoatMeshes.push(head);
+    this.headPivot.add(head, new THREE.Mesh(assets.kangarooGeos.noseAndEyes, assets.hoofDarkMat));
+
+    this.legFL.position.set(-0.12, 0.88, 0.16);
+    const fl = new THREE.Mesh(assets.kangarooGeos.foreArm, mat);
+    this.primaryCoatMeshes.push(fl);
+    this.legFL.add(fl);
+    this.legFR.position.set(0.12, 0.88, 0.16);
+    const fr = new THREE.Mesh(assets.kangarooGeos.foreArm, mat);
+    this.primaryCoatMeshes.push(fr);
+    this.legFR.add(fr);
+
+    this.legBL.position.set(-0.16, 0.42, -0.02);
+    const bl = new THREE.Mesh(assets.kangarooGeos.hindLeg, mat);
+    bl.castShadow = cast;
+    this.primaryCoatMeshes.push(bl);
+    this.legBL.add(bl);
+    this.legBR.position.set(0.16, 0.42, -0.02);
+    const br = new THREE.Mesh(assets.kangarooGeos.hindLeg, mat);
+    br.castShadow = cast;
+    this.primaryCoatMeshes.push(br);
+    this.legBR.add(br);
+
+    this.bodyPivot.add(
+      torso,
+      belly,
+      this.tailPivot,
+      this.headPivot,
+      this.legFL,
+      this.legFR,
+      this.legBL,
+      this.legBR,
+    );
+  }
+
+  private buildHare(assets: WildlifeSharedAssets, cast: boolean): void {
+    this.shadowMesh.scale.setScalar(0.58);
+    const bodyMat = assets.hareCoatMats[0];
+    const torso = new THREE.Mesh(assets.rabbitGeos.torso, bodyMat);
+    torso.scale.set(0.95, 1.12, 1.14);
+    torso.castShadow = cast;
+    torso.receiveShadow = true;
+    this.primaryCoatMeshes.push(torso);
+
+    this.tailPivot.position.set(0, 0.16, -0.26);
+    this.tailPivot.add(new THREE.Mesh(assets.rabbitGeos.tail, assets.rabbitTailMat));
+
+    this.headPivot.position.set(0, 0.24, 0.18);
+    const head = new THREE.Mesh(assets.rabbitGeos.head, bodyMat);
+    head.castShadow = cast;
+    this.primaryCoatMeshes.push(head);
+    const ears = new THREE.Mesh(assets.rabbitGeos.ears, bodyMat);
+    ears.scale.set(1, 1.22, 1);
+    ears.castShadow = cast;
+    this.primaryCoatMeshes.push(ears);
+    this.headPivot.add(
+      head,
+      ears,
+      new THREE.Mesh(assets.rabbitGeos.noseAndEyes, assets.hoofDarkMat),
+    );
+
+    this.legFL.position.set(-0.075, 0.14, 0.12);
+    const fl = new THREE.Mesh(assets.rabbitGeos.foreLeg, bodyMat);
+    fl.scale.set(1, 1.15, 1);
+    this.primaryCoatMeshes.push(fl);
+    this.legFL.add(fl);
+    this.legFR.position.set(0.075, 0.14, 0.12);
+    const fr = new THREE.Mesh(assets.rabbitGeos.foreLeg, bodyMat);
+    fr.scale.set(1, 1.15, 1);
+    this.primaryCoatMeshes.push(fr);
+    this.legFR.add(fr);
+
+    this.legBL.position.set(-0.095, 0.14, -0.14);
+    const bl = new THREE.Mesh(assets.rabbitGeos.hindLeg, bodyMat);
+    bl.scale.set(1, 1.15, 1.1);
+    this.primaryCoatMeshes.push(bl);
+    this.legBL.add(bl);
+    this.legBR.position.set(0.095, 0.14, -0.14);
+    const br = new THREE.Mesh(assets.rabbitGeos.hindLeg, bodyMat);
+    br.scale.set(1, 1.15, 1.1);
+    this.primaryCoatMeshes.push(br);
+    this.legBR.add(br);
+
+    this.bodyPivot.add(
+      torso,
+      this.tailPivot,
+      this.headPivot,
+      this.legFL,
+      this.legFR,
+      this.legBL,
+      this.legBR,
+    );
+  }
+
+  private buildPig(assets: WildlifeSharedAssets, cast: boolean): void {
+    this.shadowMesh.scale.setScalar(0.95);
+    const mat = assets.pigCoatMats[0];
+    const torso = new THREE.Mesh(assets.pigGeos.torso, mat);
+    torso.castShadow = cast;
+    torso.receiveShadow = true;
+    this.primaryCoatMeshes.push(torso);
+
+    this.tailPivot.position.set(0, 0.39, -0.42);
+    const tail = new THREE.Mesh(assets.pigGeos.tail, mat);
+    this.primaryCoatMeshes.push(tail);
+    this.tailPivot.add(tail);
+
+    this.headPivot.position.set(0, 0.39, 0.38);
+    const head = new THREE.Mesh(assets.pigGeos.head, mat);
+    head.castShadow = cast;
+    this.primaryCoatMeshes.push(head);
+    const snout = new THREE.Mesh(assets.pigGeos.snout, assets.cowUdderMat);
+    this.headPivot.add(head, snout, new THREE.Mesh(assets.pigGeos.eyes, assets.hoofDarkMat));
+
+    this.buildQuadrupedLegs(
+      assets.pigGeos.leg,
+      assets.pigGeos.leg,
+      null,
+      mat,
+      null,
+      cast,
+      0.13,
+      0.24,
+      0.13,
+      -0.28,
+      0.22,
+    );
+    this.bodyPivot.add(torso, this.tailPivot, this.headPivot);
+  }
+
+  private buildWaterfowl(
+    assets: WildlifeSharedAssets,
+    cast: boolean,
+    kind: 'goose' | 'swan',
+    geos: WaterfowlGeometries,
+  ): void {
+    const mat = kind === 'goose' ? assets.gooseCoatMats[0] : assets.swanCoatMats[0];
+    this.shadowMesh.scale.setScalar(kind === 'swan' ? 0.72 : 0.64);
+
+    const body = new THREE.Mesh(geos.body, mat);
+    body.castShadow = cast;
+    body.receiveShadow = true;
+    this.primaryCoatMeshes.push(body);
+
+    this.headPivot.position.set(0, 0.25, 0.24);
+    const nh = new THREE.Mesh(geos.neckAndHead, mat);
+    nh.castShadow = cast;
+    this.primaryCoatMeshes.push(nh);
+    this.headPivot.add(
+      nh,
+      new THREE.Mesh(geos.beak, assets.birdBeakMat),
+      new THREE.Mesh(geos.eyes, assets.hoofDarkMat),
+    );
+
+    this.wingL.position.set(-0.16, 0.24, 0.04);
+    const wl = new THREE.Mesh(geos.wingL, mat);
+    wl.castShadow = cast;
+    this.primaryCoatMeshes.push(wl);
+    this.wingL.add(wl);
+
+    this.wingR.position.set(0.16, 0.24, 0.04);
+    const wr = new THREE.Mesh(geos.wingR, mat);
+    wr.castShadow = cast;
+    this.primaryCoatMeshes.push(wr);
+    this.wingR.add(wr);
+
+    this.legFL.position.set(-0.07, 0.14, 0);
+    this.legFL.add(new THREE.Mesh(geos.leg, assets.birdBeakMat));
+    this.legFR.position.set(0.07, 0.14, 0);
+    this.legFR.add(new THREE.Mesh(geos.leg, assets.birdBeakMat));
+
+    this.bodyPivot.add(body, this.headPivot, this.wingL, this.wingR, this.legFL, this.legFR);
+  }
+
   public updateAnimation(
     dt: number,
     elapsed: number,
@@ -1936,23 +3180,45 @@ export class AnimalRig {
     altitude: number,
     seedPhase: number,
     inWater = false,
+    turnRate = 0,
   ): void {
     // Death collapse animation
     if (behaviorState === 'dead') {
       const collapseY =
-        this.species === 'cow' ||
-        this.species === 'deer' ||
-        this.species === 'reindeer' ||
-        this.species === 'bear' ||
-        this.species === 'polar_bear' ||
-        this.species === 'camel'
-          ? 0.34
-          : this.species === 'wolf' ||
-              this.species === 'sheep' ||
-              this.species === 'goat' ||
-              this.species === 'boar'
-            ? 0.24
-            : 0.08;
+        this.species === 'elephant' || this.species === 'giraffe'
+          ? 0.56
+          : this.species === 'cow' ||
+              this.species === 'deer' ||
+              this.species === 'reindeer' ||
+              this.species === 'bear' ||
+              this.species === 'polar_bear' ||
+              this.species === 'camel' ||
+              this.species === 'dromedary' ||
+              this.species === 'horse' ||
+              this.species === 'zebra' ||
+              this.species === 'mule' ||
+              this.species === 'ox' ||
+              this.species === 'musk_ox' ||
+              this.species === 'bull' ||
+              this.species === 'water_buffalo' ||
+              this.species === 'elk' ||
+              this.species === 'moose' ||
+              this.species === 'rhinoceros' ||
+              this.species === 'hippopotamus'
+            ? 0.36
+            : this.species === 'wolf' ||
+                this.species === 'sheep' ||
+                this.species === 'goat' ||
+                this.species === 'boar' ||
+                this.species === 'pony' ||
+                this.species === 'donkey' ||
+                this.species === 'ibex' ||
+                this.species === 'antelope' ||
+                this.species === 'gazelle' ||
+                this.species === 'kangaroo' ||
+                this.species === 'pig'
+              ? 0.24
+              : 0.08;
       this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, Math.PI * 0.48, 10, dt);
       this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, 0.08, 10, dt);
       this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, collapseY, 10, dt);
@@ -1961,11 +3227,16 @@ export class AnimalRig {
     }
 
     const t = elapsed + seedPhase;
+    const isTransportControlled =
+      behaviorState === 'mounted' ||
+      behaviorState === 'led' ||
+      behaviorState === 'pulling_cart';
     const isMoving =
       behaviorState === 'wander' ||
       behaviorState === 'flee' ||
       behaviorState === 'chase' ||
-      behaviorState === 'swim';
+      behaviorState === 'swim' ||
+      (isTransportControlled && speed > 0.16);
 
     // 1. Fish (exclusively submerged underwater)
     if (this.species === 'fish') {
@@ -2030,17 +3301,18 @@ export class AnimalRig {
       return;
     }
 
-    // 3. Duck (swims, waddles, flies, preens)
-    if (this.species === 'duck') {
+    // 3. Duck, Goose & Swan (waterfowl swim, waddle, preen, and fly)
+    if (this.species === 'duck' || this.species === 'goose' || this.species === 'swan') {
       this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, 0, 10, dt);
+      const isLarge = this.species === 'goose' || this.species === 'swan';
       if (airborne) {
         this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, altitude, 10, dt);
-        const flap = Math.sin(t * 16) * 0.68;
+        const flap = Math.sin(t * (isLarge ? 10.5 : 16)) * (isLarge ? 0.56 : 0.68);
         this.wingL.rotation.y = THREE.MathUtils.damp(this.wingL.rotation.y, 0, 14, dt);
         this.wingR.rotation.y = THREE.MathUtils.damp(this.wingR.rotation.y, 0, 14, dt);
         this.wingL.rotation.z = flap;
         this.wingR.rotation.z = -flap;
-        this.bodyPivot.rotation.x = -0.1;
+        this.bodyPivot.rotation.x = -0.08;
         this.legFL.rotation.x = 0.65;
         this.legFR.rotation.x = 0.65;
         return;
@@ -2064,10 +3336,10 @@ export class AnimalRig {
 
       this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, 0, 10, dt);
       if (isMoving && speed > 0.2) {
-        this.phase += dt * 9.5;
+        this.phase += dt * (isLarge ? 7.6 : 9.5);
         this.legFL.rotation.x = Math.sin(this.phase) * 0.55;
         this.legFR.rotation.x = -Math.sin(this.phase) * 0.55;
-        this.bodyPivot.rotation.z = Math.sin(this.phase) * 0.1;
+        this.bodyPivot.rotation.z = Math.sin(this.phase) * 0.09;
       } else {
         this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, 0, 10, dt);
         this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, 0, 10, dt);
@@ -2252,16 +3524,47 @@ export class AnimalRig {
       return;
     }
 
-    // 10. All Quadruped Mammals (Deer, Reindeer, Rabbit, Wolf, Bear, Polar Bear, Fox, Boar, Goat, Squirrel, Camel, Cow, Sheep)
+    // 10. Kangaroo (upright bipedal bounding hop + heavy balancing tail swing)
+    if (this.species === 'kangaroo') {
+      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, THREE.MathUtils.clamp(-turnRate * 0.08, -0.18, 0.18), 10, dt);
+      if (behaviorState === 'sleep') {
+        this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -0.22, 6, dt);
+        this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, 0.25, 6, dt);
+        return;
+      }
+      if (airborne || (isMoving && speed > 0.2)) {
+        const fast = behaviorState === 'flee' || speed > 5.5;
+        this.phase += dt * (fast ? 9.5 : 6.5);
+        const hop = Math.abs(Math.sin(this.phase));
+        this.bodyPivot.position.y = hop * (fast ? 0.42 : 0.22);
+        this.bodyPivot.rotation.x = 0.14 + Math.cos(this.phase) * 0.16;
+        this.legBL.rotation.x = -Math.sin(this.phase) * 0.58;
+        this.legBR.rotation.x = -Math.sin(this.phase) * 0.58;
+        this.legFL.rotation.x = -0.35;
+        this.legFR.rotation.x = -0.35;
+        this.tailPivot.rotation.x = Math.sin(this.phase) * 0.28;
+      } else {
+        this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, Math.sin(t * 2) * 0.015, 10, dt);
+        this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, behaviorState === 'eat' ? 0.38 : 0.02, 8, dt);
+        this.legBL.rotation.x = THREE.MathUtils.damp(this.legBL.rotation.x, 0, 10, dt);
+        this.legBR.rotation.x = THREE.MathUtils.damp(this.legBR.rotation.x, 0, 10, dt);
+        this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, 0, 10, dt);
+        this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, 0, 10, dt);
+        this.headPivot.rotation.y = Math.sin(t * 1.4) * 0.28;
+      }
+      return;
+    }
+
+    // 11. All Quadruped Mammals (existing + all rideable/pack/draft/savanna quadrupeds)
     if (behaviorState === 'sleep') {
       const dropY =
-        this.species === 'camel'
+        this.species === 'camel' || this.species === 'dromedary' || this.species === 'horse' || this.species === 'giraffe' || this.species === 'elephant'
           ? -0.58
-          : this.species === 'bear' || this.species === 'polar_bear' || this.species === 'cow'
+          : this.species === 'bear' || this.species === 'polar_bear' || this.species === 'cow' || this.species === 'ox' || this.species === 'bull' || this.species === 'water_buffalo' || this.species === 'rhinoceros' || this.species === 'hippopotamus'
             ? -0.34
-            : this.species === 'deer' || this.species === 'reindeer'
+            : this.species === 'deer' || this.species === 'reindeer' || this.species === 'elk' || this.species === 'moose' || this.species === 'zebra' || this.species === 'mule' || this.species === 'antelope'
               ? -0.45
-              : this.species === 'wolf' || this.species === 'sheep' || this.species === 'goat' || this.species === 'boar'
+              : this.species === 'wolf' || this.species === 'sheep' || this.species === 'goat' || this.species === 'boar' || this.species === 'pony' || this.species === 'donkey' || this.species === 'ibex' || this.species === 'gazelle' || this.species === 'musk_ox' || this.species === 'pig'
                 ? -0.21
                 : -0.08;
       const breath = Math.sin(t * 1.4) * 0.015;
@@ -2277,19 +3580,33 @@ export class AnimalRig {
       return;
     }
 
+    if (behaviorState === 'exhausted') {
+      const pant = Math.sin(t * 5.2) * 0.02;
+      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -0.05 + pant, 8, dt);
+      this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, 0.08, 8, dt);
+      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, 0, 8, dt);
+      this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, 0.56 + Math.sin(t * 4.5) * 0.05, 8, dt);
+      this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, 0, 8, dt);
+      this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, 0, 8, dt);
+      this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, 0, 8, dt);
+      this.legBL.rotation.x = THREE.MathUtils.damp(this.legBL.rotation.x, 0, 8, dt);
+      this.legBR.rotation.x = THREE.MathUtils.damp(this.legBR.rotation.x, 0, 8, dt);
+      return;
+    }
+
     if (behaviorState === 'eat' || behaviorState === 'drink') {
       const dip =
-        this.species === 'camel'
+        this.species === 'camel' || this.species === 'dromedary' || this.species === 'giraffe'
           ? 0.95
-          : this.species === 'deer' || this.species === 'reindeer'
-            ? 1.5
-            : this.species === 'cow'
-              ? 1.05
-              : this.species === 'sheep' || this.species === 'goat'
-                ? 0.9
-                : this.species === 'bear' || this.species === 'polar_bear'
-                  ? 0.78
-                  : this.species === 'wolf' || this.species === 'boar' || this.species === 'fox'
+          : this.species === 'deer' || this.species === 'reindeer' || this.species === 'horse' || this.species === 'zebra' || this.species === 'elk' || this.species === 'moose'
+            ? 1.38
+            : this.species === 'cow' || this.species === 'ox' || this.species === 'bull' || this.species === 'water_buffalo' || this.species === 'donkey' || this.species === 'pony' || this.species === 'mule'
+              ? 1.0
+              : this.species === 'sheep' || this.species === 'goat' || this.species === 'ibex' || this.species === 'antelope' || this.species === 'gazelle'
+                ? 0.88
+                : this.species === 'bear' || this.species === 'polar_bear' || this.species === 'elephant' || this.species === 'rhinoceros' || this.species === 'hippopotamus'
+                  ? 0.65
+                  : this.species === 'wolf' || this.species === 'boar' || this.species === 'fox' || this.species === 'pig'
                     ? 0.68
                     : 0.35;
       const nibble = Math.sin(t * 6.0) * 0.14;
@@ -2306,73 +3623,145 @@ export class AnimalRig {
       return;
     }
 
-    if (isMoving && speed > 0.25) {
-      const gallop = behaviorState === 'flee' || behaviorState === 'chase';
-      const isHopper = this.species === 'rabbit' || this.species === 'squirrel';
-      const freq = isHopper ? 13 : gallop ? 12.5 : this.species === 'camel' ? 4.8 : 6.4;
+    // Quadruped airborne jump pose (when ridden or leaping obstacles)
+    if (airborne) {
+      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, 0.04, 12, dt);
+      this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, -0.14, 10, dt);
+      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, THREE.MathUtils.clamp(-turnRate * 0.08, -0.16, 0.16), 10, dt);
+      this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, -0.65, 14, dt);
+      this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, -0.58, 14, dt);
+      this.legBL.rotation.x = THREE.MathUtils.damp(this.legBL.rotation.x, 0.62, 14, dt);
+      this.legBR.rotation.x = THREE.MathUtils.damp(this.legBR.rotation.x, 0.56, 14, dt);
+      this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, 0.12, 10, dt);
+      return;
+    }
+
+    // Swimmable quadruped paddle pose when in deep water
+    if (inWater) {
+      this.phase += dt * (speed > 0.35 ? 6.8 : 2.6);
+      const stroke = Math.sin(this.phase) * 0.45;
+      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -0.22 + Math.sin(t * 2.4) * 0.025, 8, dt);
+      this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, -0.05, 8, dt);
+      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, Math.sin(this.phase) * 0.03, 8, dt);
+      this.legFL.rotation.x = stroke;
+      this.legFR.rotation.x = -stroke;
+      this.legBL.rotation.x = -stroke * 0.85;
+      this.legBR.rotation.x = stroke * 0.85;
+      this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, -0.18, 8, dt);
+      return;
+    }
+
+    if (isMoving && speed > 0.18) {
+      const def = getAnimalDefinition(this.species);
+      const isGallop =
+        behaviorState === 'flee' ||
+        behaviorState === 'chase' ||
+        (behaviorState === 'mounted' && speed > def.runSpeed * 1.05);
+      const isTrot = !isGallop && speed > def.walkSpeed * 1.15;
+      const isHopper = this.species === 'rabbit' || this.species === 'hare' || this.species === 'squirrel';
+      const isPacer = this.species === 'camel' || this.species === 'dromedary';
+      const isHeavy =
+        this.species === 'elephant' ||
+        this.species === 'rhinoceros' ||
+        this.species === 'hippopotamus' ||
+        this.species === 'ox' ||
+        this.species === 'musk_ox' ||
+        this.species === 'bull' ||
+        this.species === 'water_buffalo' ||
+        this.species === 'cow';
+
+      const freq = isHopper
+        ? 13
+        : isPacer
+          ? isGallop
+            ? 7.2
+            : 5.0
+          : isHeavy
+            ? isGallop
+              ? 8.2
+              : 4.8
+            : isGallop
+              ? 12.2
+              : isTrot
+                ? 8.6
+                : 6.2;
       this.phase += dt * freq;
+
+      const leanAngle = THREE.MathUtils.clamp(-turnRate * (isGallop ? 0.09 : 0.05), -0.18, 0.18);
 
       if (isHopper) {
         const hop = Math.abs(Math.sin(this.phase));
-        const hopHeight = this.species === 'rabbit' ? (gallop ? 0.34 : 0.16) : gallop ? 0.22 : 0.11;
-        const pitch = Math.cos(this.phase) * (gallop ? 0.38 : 0.22);
+        const hopHeight = this.species === 'hare' ? (isGallop ? 0.4 : 0.2) : this.species === 'rabbit' ? (isGallop ? 0.34 : 0.16) : isGallop ? 0.22 : 0.11;
+        const pitch = Math.cos(this.phase) * (isGallop ? 0.38 : 0.22);
         this.bodyPivot.position.y = hop * hopHeight;
         this.bodyPivot.rotation.x = pitch;
-        this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, 0, 10, dt);
+        this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, leanAngle, 10, dt);
         this.legFL.rotation.x = Math.sin(this.phase) * 0.7;
         this.legFR.rotation.x = Math.sin(this.phase) * 0.7;
         this.legBL.rotation.x = -Math.sin(this.phase) * 0.85;
         this.legBR.rotation.x = -Math.sin(this.phase) * 0.85;
-      } else if (this.species === 'camel') {
-        // Authentic pacing gait: same-side limbs move together
-        const amp = gallop ? 0.56 : 0.38;
+      } else if (isPacer) {
+        const amp = isGallop ? 0.56 : 0.38;
         const pace = Math.sin(this.phase) * amp;
         this.legFL.rotation.x = pace;
         this.legBL.rotation.x = pace;
         this.legFR.rotation.x = -pace;
         this.legBR.rotation.x = -pace;
         this.bodyPivot.position.y = Math.abs(Math.cos(this.phase)) * 0.04;
-        this.bodyPivot.rotation.z = Math.sin(this.phase) * 0.045;
+        this.bodyPivot.rotation.z = Math.sin(this.phase) * 0.045 + leanAngle;
         this.bodyPivot.rotation.x = 0.02;
       } else {
-        const amp = gallop ? 0.68 : 0.42;
+        const amp = isHeavy ? (isGallop ? 0.45 : 0.3) : isGallop ? 0.68 : isTrot ? 0.52 : 0.38;
         const swingA = Math.sin(this.phase) * amp;
-        const swingB = gallop ? Math.sin(this.phase + 0.45) * amp : -swingA;
+        const swingB = isGallop ? Math.sin(this.phase + 0.45) * amp : -swingA;
         this.legFL.rotation.x = swingA;
-        this.legFR.rotation.x = gallop ? swingA * 0.9 : -swingA;
-        this.legBL.rotation.x = gallop ? -swingB : -swingA;
-        this.legBR.rotation.x = gallop ? -swingB * 0.9 : swingA;
+        this.legFR.rotation.x = isGallop ? swingA * 0.9 : -swingA;
+        this.legBL.rotation.x = isGallop ? -swingB : -swingA;
+        this.legBR.rotation.x = isGallop ? -swingB * 0.9 : swingA;
 
-        const bounceAmp = gallop ? 0.08 : 0.028;
+        const bounceAmp = isGallop ? 0.075 : isTrot ? 0.04 : 0.022;
         this.bodyPivot.position.y = Math.abs(Math.cos(this.phase)) * bounceAmp;
-        this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, gallop ? 0.06 : 0, 10, dt);
-        this.bodyPivot.rotation.z =
-          this.species === 'bear' || this.species === 'polar_bear' || this.species === 'cow' || this.species === 'boar'
-            ? Math.sin(this.phase) * 0.04
+        this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, isGallop ? 0.05 : 0, 10, dt);
+        const waddle =
+          this.species === 'bear' || this.species === 'polar_bear' || isHeavy || this.species === 'boar' || this.species === 'pig'
+            ? Math.sin(this.phase) * 0.032
             : 0;
+        this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, waddle + leanAngle, 10, dt);
       }
 
-      const headTargetX = behaviorState === 'chase' ? 0.22 : this.baseHeadRotX;
+      if (this.species === 'elephant' && this.extraGroups[0]) {
+        this.extraGroups[0].rotation.x = Math.sin(t * 2.2) * 0.14;
+      }
+
+      const headTargetX =
+        behaviorState === 'chase'
+          ? 0.22
+          : behaviorState === 'pulling_cart'
+            ? 0.16
+            : this.baseHeadRotX;
       this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, headTargetX, 10, dt);
       this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, 0, 10, dt);
       this.tailPivot.rotation.y = Math.sin(t * 7) * 0.22;
       return;
     }
 
-    // Idle / Alert breathing & scan
-    const breath = Math.sin(t * 2.1) * 0.015;
+    // Idle / Alert / Waiting mounted breathing & scan
+    const breath = Math.sin(t * 2.1) * 0.014;
     this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, breath, 10, dt);
     this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, 0, 10, dt);
     this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, 0, 10, dt);
+    if (this.species === 'elephant' && this.extraGroups[0]) {
+      this.extraGroups[0].rotation.x = Math.sin(t * 1.4) * 0.08;
+    }
     this.headPivot.rotation.x = THREE.MathUtils.damp(
       this.headPivot.rotation.x,
-      this.species === 'rabbit' || this.species === 'squirrel' || behaviorState === 'alert' ? -0.16 : 0,
+      this.species === 'rabbit' || this.species === 'hare' || this.species === 'squirrel' || behaviorState === 'alert' ? -0.16 : 0,
       8,
       dt,
     );
     this.headPivot.rotation.y = THREE.MathUtils.damp(
       this.headPivot.rotation.y,
-      Math.sin(t * (behaviorState === 'alert' ? 2.4 : 0.95)) * (behaviorState === 'alert' ? 0.42 : 0.28),
+      behaviorState === 'mounted' ? 0 : Math.sin(t * (behaviorState === 'alert' ? 2.4 : 0.95)) * (behaviorState === 'alert' ? 0.42 : 0.25),
       6,
       dt,
     );

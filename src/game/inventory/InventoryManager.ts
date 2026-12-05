@@ -30,6 +30,18 @@ export type UseSlotResult =
       action: 'place_station';
       stationType: 'crafting_table' | 'furnace';
       definition: ItemDefinition;
+    }
+  | {
+      ok: true;
+      action: 'transport_gear';
+      gearType: 'rope_lead' | 'saddle' | 'saddlebags';
+      definition: ItemDefinition;
+    }
+  | {
+      ok: true;
+      action: 'deploy_cart';
+      cartSize: 'small' | 'medium' | 'large';
+      definition: ItemDefinition;
     };
 
 export type DropSlotResult =
@@ -306,6 +318,36 @@ export class InventoryManager {
         ok: true,
         action: 'place_station',
         stationType: def.id === 'smelting-furnace' ? 'furnace' : 'crafting_table',
+        definition: def,
+      };
+    }
+
+    // Animal transport gear (rope lead, saddle, saddlebags)
+    const transportGear = def.properties?.transportGear;
+    if (
+      transportGear === 'rope_lead' ||
+      transportGear === 'saddle' ||
+      transportGear === 'saddlebags'
+    ) {
+      return {
+        ok: true,
+        action: 'transport_gear',
+        gearType: transportGear,
+        definition: def,
+      };
+    }
+
+    // Deployable carts & wagons
+    const deployCartSize = def.properties?.deployCartSize;
+    if (
+      deployCartSize === 'small' ||
+      deployCartSize === 'medium' ||
+      deployCartSize === 'large'
+    ) {
+      return {
+        ok: true,
+        action: 'deploy_cart',
+        cartSize: deployCartSize,
         definition: def,
       };
     }

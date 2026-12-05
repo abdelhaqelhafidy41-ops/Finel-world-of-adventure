@@ -378,6 +378,8 @@ public class LanMultiplayerServer {
         final Map<String, JSONObject> placedStations = new LinkedHashMap<>();
         final Map<String, JSONObject> playerBuildings = new LinkedHashMap<>();
         final Map<String, JSONObject> villagesDev = new LinkedHashMap<>();
+        final Map<String, JSONObject> tamedAnimals = new LinkedHashMap<>();
+        final Map<String, JSONObject> carts = new LinkedHashMap<>();
         final Map<String, Set<String>> perPlayerPickups = new LinkedHashMap<>();
     }
 
@@ -938,6 +940,14 @@ public class LanMultiplayerServer {
         for (JSONObject v : room.villagesDev.values()) villagesArr.put(new JSONObject(v.toString()));
         ws.put("villagesDev", villagesArr);
 
+        JSONArray tamedArr = new JSONArray();
+        for (JSONObject ta : room.tamedAnimals.values()) tamedArr.put(new JSONObject(ta.toString()));
+        ws.put("tamedAnimals", tamedArr);
+
+        JSONArray cartsArr = new JSONArray();
+        for (JSONObject c : room.carts.values()) cartsArr.put(new JSONObject(c.toString()));
+        ws.put("carts", cartsArr);
+
         JSONArray droppedArr = new JSONArray();
         for (JSONObject d : room.droppedItems.values()) {
             droppedArr.put(new JSONObject(d.toString()));
@@ -1267,10 +1277,310 @@ public class LanMultiplayerServer {
                     }
                     break;
                 }
+                case "ANIMAL_CLAIM":
+                case "ANIMAL_FEED": {
+                    String aid = data.optString("animalId", "");
+                    if (!aid.isEmpty()) {
+                        upsertLanTamedAnimal(aid, data, playerId);
+                    }
+                    break;
+                }
+                case "ANIMAL_MOUNT_LOCK": {
+                    String aid = data.optString("animalId", "");
+                    if (!aid.isEmpty()) {
+                        JSONObject rec = upsertLanTamedAnimal(aid, data, playerId);
+                        if (rec != null) {
+                            rec.put("riderPlayerId", data.optBoolean("locked", false) ? playerId : JSONObject.NULL);
+                        }
+                    }
+                    break;
+                }
+                case "ANIMAL_LEASH_LOCK": {
+                    String aid = data.optString("animalId", "");
+                    if (!aid.isEmpty()) {
+                        JSONObject rec = upsertLanTamedAnimal(aid, data, playerId);
+                        if (rec != null) {
+                            boolean locked = data.optBoolean("locked", false);
+                            rec.put("leaderPlayerId", locked ? playerId : JSONObject.NULL);
+                            if (locked) rec.put("hasHalter", true);
+                        }
+                    }
+                    break;
+                }
+                case "ANIMAL_EQUIP_GEAR": {
+                    String aid = data.optString("animalId", "");
+                    if (!aid.isEmpty()) {
+                        JSONObject rec = upsertLanTamedAnimal(aid, data, playerId);
+                        if (rec != null) {
+                            String gearType = data.optString("gearType", "");
+                            if ("saddle".equals(gearType) || data.optBoolean("hasSaddle", false)) {
+                                rec.put("hasSaddle", true);
+                            }
+                            if ("saddlebags".equals(gearType) || data.optBoolean("hasSaddlebags", false)) {
+                                rec.put("hasSaddlebags", true);
+                                JSONArray inv = rec.optJSONArray("packInventory");
+                                if (inv == null || inv.length() == 0) {
+                                    inv = new JSONArray();
+                                    for (int i = 0; i < 8; i++) inv.put(JSONObject.NULL);
+                                    rec.put("packInventory", inv);
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+                case "CART_DEPLOY": {
+                    String cid = data.optString("cartId", "");
+                    if (!cid.isEmpty()) {
+                        String rawSize = data.optString("sizeClass", "small");
+                        String sizeClass = ("medium".equals(rawSize) || "large".equals(rawSize)) ? rawSize : "small";
+                        int slotCount = "large".equals(sizeClass) ? 24 : ("medium".equals(sizeClass) ? 16 : 8);
+                        JSONObject cart = new JSONObject();
+                        cart.put("id", cid);
+                        cart.put("sizeClass", sizeClass);
+                        cart.put("x", data.optDouble("x", 0.0));
+                        cart.put("y", data.optDouble("y", 0.0));
+                        cart.put("z", data.optDouble("z", 0.0));
+                        cart.put("yaw", data.optDouble("yaw", 0.0));
+                        cart.put("ownerPlayerId", playerId);
+                        cart.put("driverPlayerId", JSONObject.NULL);
+                        cart.put("hitchedAnimalIds", new JSONArray());
+                        JSONArray inv = new JSONArray();
+                        for (int i = 0; i < slotCount; i++) inv.put(JSONObject.NULL);
+                        cart.put("inventory", inv);
+                        room.carts.put(cid, cart);
+                    }
+                    break;
+                }
+                case "CART_PACK": {
+                    String cid = data.optString("cartId", "");
+                    if (!cid.isEmpty()) {
+                        for (JSONObject animal : room.tamedAnimals.values()) {
+                            if (cid.equals(optNullableString(animal, "cartId"))) {
+                                animal.put("cartId", JSONObject.NULL);
+                                animal.put("hasHarness", false);
+                            }
+                        }
+                        room.carts.remove(cid);
+                    }
+                    break;
+                }
+                case "CART_HITCH": {
+                    String cid = data.optString("cartId", "");
+                    String aid = data.optString("animalId", "");
+                    JSONObject cart = cid.isEmpty() ? null : room.carts.get(cid);
+                    if (cart != null && !aid.isEmpty()) {
+                        JSONArray hitchedArr = cart.optJSONArray("hitchedAnimalIds");
+                        if (hitchedArr == null) {
+                            hitchedArr = new JSONArray();
+                            cart.put("hitchedAnimalIds", hitchedArr);
+                        }
+                        if (data.optBoolean("hitched", false)) {
+                            JSONObject animal = upsertLanTamedAnimal(aid, data, playerId);
+                            boolean already = false;
+                            for (int i = 0; i < hitchedArr.length(); i++) {
+                                if (aid.equals(hitchedArr.optString(i, ""))) {
+                                    already = true;
+                                    break;
+                                }
+                            }
+                            if (!already) hitchedArr.put(aid);
+                            if (animal != null) {
+                                animal.put("cartId", cid);
+                                animal.put("hasHarness", true);
+                                animal.put("leaderPlayerId", JSONObject.NULL);
+                            }
+                        } else {
+                            JSONArray nextArr = new JSONArray();
+                            for (int i = 0; i < hitchedArr.length(); i++) {
+                                String cur = hitchedArr.optString(i, "");
+                                if (!cur.isEmpty() && !aid.equals(cur)) nextArr.put(cur);
+                            }
+                            cart.put("hitchedAnimalIds", nextArr);
+                            JSONObject animal = room.tamedAnimals.get(aid);
+                            if (animal != null) {
+                                animal.put("cartId", JSONObject.NULL);
+                                animal.put("hasHarness", false);
+                            }
+                        }
+                        if (data.has("x")) cart.put("x", data.optDouble("x", cart.optDouble("x", 0.0)));
+                        if (data.has("y")) cart.put("y", data.optDouble("y", cart.optDouble("y", 0.0)));
+                        if (data.has("z")) cart.put("z", data.optDouble("z", cart.optDouble("z", 0.0)));
+                        if (data.has("yaw")) cart.put("yaw", data.optDouble("yaw", cart.optDouble("yaw", 0.0)));
+                    }
+                    break;
+                }
+                case "CART_DRIVER_LOCK": {
+                    String cid = data.optString("cartId", "");
+                    JSONObject cart = cid.isEmpty() ? null : room.carts.get(cid);
+                    if (cart != null) {
+                        cart.put("driverPlayerId", data.optBoolean("locked", false) ? playerId : JSONObject.NULL);
+                        if (data.has("x")) cart.put("x", data.optDouble("x", cart.optDouble("x", 0.0)));
+                        if (data.has("y")) cart.put("y", data.optDouble("y", cart.optDouble("y", 0.0)));
+                        if (data.has("z")) cart.put("z", data.optDouble("z", cart.optDouble("z", 0.0)));
+                        if (data.has("yaw")) cart.put("yaw", data.optDouble("yaw", cart.optDouble("yaw", 0.0)));
+                    }
+                    break;
+                }
+                case "TRANSPORT_CARGO_TRANSFER": {
+                    String kind = "cart".equals(data.optString("kind", "")) ? "cart" : "pack_animal";
+                    String targetId = data.optString("targetId", "");
+                    String direction = "withdraw".equals(data.optString("direction", "")) ? "withdraw" : "deposit";
+                    String itemId = data.optString("itemId", "");
+                    int count = Math.max(1, Math.min(200, data.optInt("count", 1)));
+                    if (targetId.isEmpty() || itemId.isEmpty()) break;
+                    JSONArray slots = null;
+                    if ("cart".equals(kind)) {
+                        JSONObject cart = room.carts.get(targetId);
+                        if (cart != null) slots = cart.optJSONArray("inventory");
+                    } else {
+                        JSONObject animal = room.tamedAnimals.get(targetId);
+                        if (animal != null) {
+                            slots = animal.optJSONArray("packInventory");
+                            if (slots == null || slots.length() == 0) {
+                                slots = new JSONArray();
+                                for (int i = 0; i < 8; i++) slots.put(JSONObject.NULL);
+                                animal.put("packInventory", slots);
+                            }
+                        }
+                    }
+                    if (slots == null) break;
+                    if ("deposit".equals(direction)) {
+                        int existingIdx = -1;
+                        int emptyIdx = -1;
+                        for (int i = 0; i < slots.length(); i++) {
+                            JSONObject s = slots.optJSONObject(i);
+                            if (s == null) {
+                                if (emptyIdx == -1) emptyIdx = i;
+                            } else if (itemId.equals(s.optString("itemId", "")) && s.optInt("quantity", 0) < 99) {
+                                existingIdx = i;
+                                break;
+                            }
+                        }
+                        if (existingIdx != -1) {
+                            JSONObject s = slots.optJSONObject(existingIdx);
+                            if (s != null) {
+                                s.put("quantity", Math.min(99, s.optInt("quantity", 0) + count));
+                            }
+                        } else if (emptyIdx != -1) {
+                            JSONObject ns = new JSONObject();
+                            ns.put("itemId", itemId);
+                            ns.put("quantity", count);
+                            slots.put(emptyIdx, ns);
+                        } else if (slots.length() < 32) {
+                            JSONObject ns = new JSONObject();
+                            ns.put("itemId", itemId);
+                            ns.put("quantity", count);
+                            slots.put(ns);
+                        }
+                    } else {
+                        int rem = count;
+                        for (int i = 0; i < slots.length() && rem > 0; i++) {
+                            JSONObject s = slots.optJSONObject(i);
+                            if (s == null || !itemId.equals(s.optString("itemId", ""))) continue;
+                            int curQty = s.optInt("quantity", 0);
+                            int take = Math.min(curQty, rem);
+                            int nextQty = curQty - take;
+                            if (nextQty <= 0) {
+                                slots.put(i, JSONObject.NULL);
+                            } else {
+                                s.put("quantity", nextQty);
+                            }
+                            rem -= take;
+                        }
+                    }
+                    break;
+                }
                 default:
                     break;
             }
         } catch (Exception ignored) {
+        }
+    }
+
+    private static String optNullableString(JSONObject obj, String key) {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return null;
+        String s = obj.optString(key, "");
+        return (s == null || s.isEmpty() || "null".equals(s)) ? null : s;
+    }
+
+    private void releasePlayerTransportLocks(String playerId) {
+        if (room == null || playerId == null || playerId.isEmpty()) return;
+        try {
+            for (JSONObject animal : room.tamedAnimals.values()) {
+                if (playerId.equals(optNullableString(animal, "riderPlayerId"))) {
+                    animal.put("riderPlayerId", JSONObject.NULL);
+                }
+                if (playerId.equals(optNullableString(animal, "leaderPlayerId"))) {
+                    animal.put("leaderPlayerId", JSONObject.NULL);
+                }
+            }
+            for (JSONObject cart : room.carts.values()) {
+                if (playerId.equals(optNullableString(cart, "driverPlayerId"))) {
+                    cart.put("driverPlayerId", JSONObject.NULL);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private JSONObject upsertLanTamedAnimal(String animalId, JSONObject data, String defaultOwnerId) {
+        if (room == null || animalId == null || animalId.isEmpty()) return null;
+        try {
+            JSONObject existing = room.tamedAnimals.get(animalId);
+            String species = data.optString("species", "");
+            if (species.isEmpty() && existing != null) {
+                species = existing.optString("species", "");
+            }
+            if (species.isEmpty()) return null;
+            if (species.length() > 48) species = species.substring(0, 48);
+            JSONObject rec = existing;
+            if (rec == null) {
+                rec = new JSONObject();
+                rec.put("id", animalId);
+                rec.put("species", species);
+                rec.put("x", 0.0);
+                rec.put("y", 0.0);
+                rec.put("z", 0.0);
+                rec.put("yaw", 0.0);
+                rec.put("variant", data.optInt("variant", 0));
+                rec.put("hp", Math.max(1, data.optInt("hp", 60)));
+                rec.put("ownershipState", data.optString("ownershipState", "tamed"));
+                String ownerFromData = optNullableString(data, "ownerPlayerId");
+                rec.put("ownerPlayerId", ownerFromData != null ? ownerFromData : (defaultOwnerId != null ? defaultOwnerId : JSONObject.NULL));
+                rec.put("riderPlayerId", JSONObject.NULL);
+                rec.put("leaderPlayerId", JSONObject.NULL);
+                rec.put("cartId", JSONObject.NULL);
+                rec.put("ageStage", "young".equals(data.optString("ageStage", "")) ? "young" : "adult");
+                rec.put("gender", "female".equals(data.optString("gender", "")) ? "female" : "male");
+                rec.put("maturityProgressHours", data.optDouble("maturityProgressHours", 0.0));
+                rec.put("tameProgress", data.optDouble("tameProgress", 0.0));
+                rec.put("hasSaddle", data.optBoolean("hasSaddle", false));
+                rec.put("hasSaddlebags", data.optBoolean("hasSaddlebags", false));
+                rec.put("hasHalter", data.optBoolean("hasHalter", false));
+                rec.put("hasHarness", data.optBoolean("hasHarness", false));
+                rec.put("packInventory", new JSONArray());
+                room.tamedAnimals.put(animalId, rec);
+            }
+            if (data.has("x") && !Double.isNaN(data.optDouble("x", Double.NaN))) rec.put("x", data.optDouble("x", 0.0));
+            if (data.has("y") && !Double.isNaN(data.optDouble("y", Double.NaN))) rec.put("y", data.optDouble("y", 0.0));
+            if (data.has("z") && !Double.isNaN(data.optDouble("z", Double.NaN))) rec.put("z", data.optDouble("z", 0.0));
+            if (data.has("yaw") && !Double.isNaN(data.optDouble("yaw", Double.NaN))) rec.put("yaw", data.optDouble("yaw", 0.0));
+            if (data.has("hp")) rec.put("hp", Math.max(1, data.optInt("hp", 60)));
+            if (data.has("tameProgress")) rec.put("tameProgress", data.optDouble("tameProgress", 0.0));
+            String os = data.optString("ownershipState", "");
+            if (!os.isEmpty()) rec.put("ownershipState", os);
+            if (data.has("ownerPlayerId")) {
+                String op = optNullableString(data, "ownerPlayerId");
+                rec.put("ownerPlayerId", op != null ? op : JSONObject.NULL);
+            }
+            if (data.has("hasSaddle")) rec.put("hasSaddle", data.optBoolean("hasSaddle", false));
+            if (data.has("hasSaddlebags")) rec.put("hasSaddlebags", data.optBoolean("hasSaddlebags", false));
+            if (data.has("hasHalter")) rec.put("hasHalter", data.optBoolean("hasHalter", false));
+            if (data.has("hasHarness")) rec.put("hasHarness", data.optBoolean("hasHarness", false));
+            return rec;
+        } catch (Exception ignored) {
+            return null;
         }
     }
 
@@ -1661,6 +1971,38 @@ public class LanMultiplayerServer {
                         r.droppedItems.put(obj.optString("id"), new JSONObject(obj.toString()));
                     }
                 }
+                JSONArray ta = savedState.optJSONArray("tamedAnimals");
+                if (ta != null) for (int i = 0; i < ta.length(); i++) {
+                    JSONObject obj = ta.optJSONObject(i);
+                    if (obj != null && !obj.optString("id", "").isEmpty()) {
+                        JSONObject copy = new JSONObject(obj.toString());
+                        copy.put("riderPlayerId", JSONObject.NULL);
+                        copy.put("leaderPlayerId", JSONObject.NULL);
+                        copy.put("cartId", JSONObject.NULL);
+                        r.tamedAnimals.put(copy.optString("id"), copy);
+                    }
+                }
+                JSONArray ca = savedState.optJSONArray("carts");
+                if (ca != null) for (int i = 0; i < ca.length(); i++) {
+                    JSONObject obj = ca.optJSONObject(i);
+                    if (obj != null && !obj.optString("id", "").isEmpty()) {
+                        JSONObject copy = new JSONObject(obj.toString());
+                        String cid = copy.optString("id");
+                        copy.put("driverPlayerId", JSONObject.NULL);
+                        JSONArray hIds = copy.optJSONArray("hitchedAnimalIds");
+                        if (hIds != null) {
+                            for (int hi = 0; hi < hIds.length(); hi++) {
+                                String aid = hIds.optString(hi, "");
+                                JSONObject animal = aid.isEmpty() ? null : r.tamedAnimals.get(aid);
+                                if (animal != null) {
+                                    animal.put("cartId", cid);
+                                    animal.put("hasHarness", true);
+                                }
+                            }
+                        }
+                        r.carts.put(cid, copy);
+                    }
+                }
                 JSONArray de = savedState.optJSONArray("deadEntities");
                 if (de != null) for (int i = 0; i < de.length(); i++) {
                     JSONObject obj = de.optJSONObject(i);
@@ -1781,6 +2123,7 @@ public class LanMultiplayerServer {
         synchronized (roomLock) {
             if (room == null || !room.players.containsKey(playerId)) return;
             boolean isHost = playerId.equals(room.hostId);
+            releasePlayerTransportLocks(playerId);
             removePlayerFromParty(playerId);
             PlayerSession sess = sessions.remove(playerId);
             if (sess != null) sess.close(1000, reason);
@@ -2199,6 +2542,7 @@ public class LanMultiplayerServer {
                 }
                 broadcast("PLAYER_VITALS", targetId, buildPlayerVitalsPayload(targetPlayer), null);
                 if (targetPlayer.isDead) {
+                    releasePlayerTransportLocks(targetId);
                     JSONObject pd = new JSONObject();
                     pd.put("playerId", targetId);
                     pd.put("killerId", attackerId);
@@ -2451,6 +2795,36 @@ public class LanMultiplayerServer {
                         }
                         flat.put("characterId", sanitizeCharacterId(player.characterId, DEFAULT_CHARACTER_ID));
                         if (payload.has("seq")) flat.put("seq", payload.optInt("seq", 0));
+                        if (payload.has("mountedAnimalId")) {
+                            if (payload.isNull("mountedAnimalId")) {
+                                flat.put("mountedAnimalId", JSONObject.NULL);
+                            } else {
+                                String maid = payload.optString("mountedAnimalId", "");
+                                if (!maid.isEmpty()) {
+                                    flat.put("mountedAnimalId", maid.length() > 64 ? maid.substring(0, 64) : maid);
+                                }
+                            }
+                        }
+                        if (payload.has("mountPose")) {
+                            if (payload.isNull("mountPose")) {
+                                flat.put("mountPose", JSONObject.NULL);
+                            } else {
+                                String mp = payload.optString("mountPose", "");
+                                if ("riding".equals(mp) || "cart".equals(mp)) {
+                                    flat.put("mountPose", mp);
+                                }
+                            }
+                        }
+                        if (payload.has("drivenCartId")) {
+                            if (payload.isNull("drivenCartId")) {
+                                flat.put("drivenCartId", JSONObject.NULL);
+                            } else {
+                                String dcid = payload.optString("drivenCartId", "");
+                                if (!dcid.isEmpty()) {
+                                    flat.put("drivenCartId", dcid.length() > 64 ? dcid.substring(0, 64) : dcid);
+                                }
+                            }
+                        }
                         flat.put("networkEntityId", player.networkEntityId);
                         flat.put("health", player.health);
                         flat.put("maxHealth", player.maxHealth);
@@ -2776,6 +3150,7 @@ public class LanMultiplayerServer {
                         }
                         broadcast("PLAYER_VITALS", targetPlayerId, buildPlayerVitalsPayload(targetPlayer), null);
                         if (targetPlayer.isDead) {
+                            releasePlayerTransportLocks(targetPlayerId);
                             JSONObject pd = new JSONObject();
                             pd.put("playerId", targetPlayerId);
                             pd.put("killerId", sourceId);
@@ -2856,6 +3231,7 @@ public class LanMultiplayerServer {
                             }
                             broadcast("PLAYER_VITALS", playerId, buildPlayerVitalsPayload(player), null);
                             if (player.isDead) {
+                                releasePlayerTransportLocks(playerId);
                                 JSONObject pd = new JSONObject();
                                 pd.put("playerId", playerId);
                                 pd.put("displayName", player.displayName);
@@ -3218,6 +3594,93 @@ public class LanMultiplayerServer {
                                     now
                             );
                             break;
+                        }
+
+                        if ("ANIMAL_MOUNT_LOCK".equals(ev) && eventData.optBoolean("locked", false)) {
+                            String aid = eventData.optString("animalId", "");
+                            JSONObject rec = aid.isEmpty() ? null : room.tamedAnimals.get(aid);
+                            String existingRider = optNullableString(rec, "riderPlayerId");
+                            if (existingRider != null && !playerId.equals(existingRider)) {
+                                JSONObject err = new JSONObject();
+                                err.put("code", "TRANSPORT_LOCKED");
+                                err.put("message", "Another explorer is already riding this animal.");
+                                sendTo(playerId, "ERROR", err);
+                                return;
+                            }
+                        } else if ("ANIMAL_LEASH_LOCK".equals(ev) && eventData.optBoolean("locked", false)) {
+                            String aid = eventData.optString("animalId", "");
+                            JSONObject rec = aid.isEmpty() ? null : room.tamedAnimals.get(aid);
+                            String existingLeader = optNullableString(rec, "leaderPlayerId");
+                            if (existingLeader != null && !playerId.equals(existingLeader)) {
+                                JSONObject err = new JSONObject();
+                                err.put("code", "TRANSPORT_LOCKED");
+                                err.put("message", "Another explorer is already leading this animal.");
+                                sendTo(playerId, "ERROR", err);
+                                return;
+                            }
+                        } else if ("CART_DRIVER_LOCK".equals(ev) && eventData.optBoolean("locked", false)) {
+                            String cid = eventData.optString("cartId", "");
+                            JSONObject cart = cid.isEmpty() ? null : room.carts.get(cid);
+                            String existingDriver = optNullableString(cart, "driverPlayerId");
+                            if (existingDriver != null && !playerId.equals(existingDriver)) {
+                                JSONObject err = new JSONObject();
+                                err.put("code", "TRANSPORT_LOCKED");
+                                err.put("message", "Another explorer is already driving this cart.");
+                                sendTo(playerId, "ERROR", err);
+                                return;
+                            }
+                        } else if ("CART_PACK".equals(ev)) {
+                            String cid = eventData.optString("cartId", "");
+                            JSONObject cart = cid.isEmpty() ? null : room.carts.get(cid);
+                            if (cart != null) {
+                                String existingDriver = optNullableString(cart, "driverPlayerId");
+                                if (existingDriver != null && !playerId.equals(existingDriver)) {
+                                    JSONObject err = new JSONObject();
+                                    err.put("code", "TRANSPORT_LOCKED");
+                                    err.put("message", "Another explorer is currently driving this cart.");
+                                    sendTo(playerId, "ERROR", err);
+                                    return;
+                                }
+                                JSONArray inv = cart.optJSONArray("inventory");
+                                if (inv != null) {
+                                    for (int i = 0; i < inv.length(); i++) {
+                                        JSONObject s = inv.optJSONObject(i);
+                                        if (s != null && s.optInt("quantity", 0) > 0) {
+                                            JSONObject err = new JSONObject();
+                                            err.put("code", "CART_NOT_EMPTY");
+                                            err.put("message", "Empty the cart cargo before packing it up.");
+                                            sendTo(playerId, "ERROR", err);
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                        } else if ("CART_HITCH".equals(ev) && eventData.optBoolean("hitched", false)) {
+                            String cid = eventData.optString("cartId", "");
+                            String aid = eventData.optString("animalId", "");
+                            JSONObject cart = cid.isEmpty() ? null : room.carts.get(cid);
+                            if (cart != null && !aid.isEmpty()) {
+                                String cartSize = cart.optString("sizeClass", "small");
+                                int maxPullers = "large".equals(cartSize) ? 4 : ("medium".equals(cartSize) ? 2 : 1);
+                                JSONArray hitchedArr = cart.optJSONArray("hitchedAnimalIds");
+                                boolean already = false;
+                                int curCount = hitchedArr != null ? hitchedArr.length() : 0;
+                                if (hitchedArr != null) {
+                                    for (int i = 0; i < hitchedArr.length(); i++) {
+                                        if (aid.equals(hitchedArr.optString(i, ""))) {
+                                            already = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (!already && curCount >= maxPullers) {
+                                    JSONObject err = new JSONObject();
+                                    err.put("code", "CART_FULL");
+                                    err.put("message", "Cart harness slots are already full.");
+                                    sendTo(playerId, "ERROR", err);
+                                    return;
+                                }
+                            }
                         }
 
                         recordWorldStateGameEvent(ev, eventData, playerId, now);

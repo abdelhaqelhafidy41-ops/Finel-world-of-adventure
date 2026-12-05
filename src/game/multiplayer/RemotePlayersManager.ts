@@ -48,6 +48,9 @@ export interface InterpolatedRemoteSample {
   bowCharging: boolean;
   bowCharge: number;
   reloading: boolean;
+  mountedAnimalId: string | null;
+  mountPose: 'riding' | 'cart' | null;
+  drivenCartId: string | null;
   isDead: boolean;
   isExtrapolating: boolean;
 }
@@ -240,6 +243,9 @@ export class RemoteSnapshotInterpolator {
       out.bowCharging = Boolean(active.bowCharging);
       out.bowCharge = bowCharge;
       out.reloading = Boolean(active.reloading);
+      out.mountedAnimalId = active.mountedAnimalId ?? null;
+      out.mountPose = active.mountPose ?? null;
+      out.drivenCartId = active.drivenCartId ?? null;
       out.isDead = Boolean(active.isDead);
       out.isExtrapolating = false;
       return out;
@@ -265,6 +271,9 @@ export class RemoteSnapshotInterpolator {
       bowCharging: Boolean(active.bowCharging),
       bowCharge,
       reloading: Boolean(active.reloading),
+      mountedAnimalId: active.mountedAnimalId ?? null,
+      mountPose: active.mountPose ?? null,
+      drivenCartId: active.drivenCartId ?? null,
       isDead: Boolean(active.isDead),
       isExtrapolating: false,
     };
@@ -325,6 +334,9 @@ export class RemoteSnapshotInterpolator {
       out.bowCharging = Boolean(state.bowCharging);
       out.bowCharge = state.bowCharge ?? 0;
       out.reloading = Boolean(state.reloading);
+      out.mountedAnimalId = state.mountedAnimalId ?? null;
+      out.mountPose = state.mountPose ?? null;
+      out.drivenCartId = state.drivenCartId ?? null;
       out.isDead = Boolean(state.isDead);
       out.isExtrapolating = extrapSec > 0.001;
       return out;
@@ -350,6 +362,9 @@ export class RemoteSnapshotInterpolator {
       bowCharging: Boolean(state.bowCharging),
       bowCharge: state.bowCharge ?? 0,
       reloading: Boolean(state.reloading),
+      mountedAnimalId: state.mountedAnimalId ?? null,
+      mountPose: state.mountPose ?? null,
+      drivenCartId: state.drivenCartId ?? null,
       isDead: Boolean(state.isDead),
       isExtrapolating: extrapSec > 0.001,
     };
@@ -461,6 +476,9 @@ export class RemotePlayersManager {
     bowCharging: false,
     bowCharge: 0,
     reloading: false,
+    mountedAnimalId: null,
+    mountPose: null,
+    drivenCartId: null,
     isDead: false,
     isExtrapolating: false,
   };
@@ -980,6 +998,18 @@ export class RemotePlayersManager {
           ? 'swimming'
           : sample.movementState;
       const horizSpeed = isDead ? 0 : sample.horizontalSpeed;
+
+      const isMountedRiding = !isDead && sample.mountPose === 'riding';
+      const isDrivingCart = !isDead && sample.mountPose === 'cart';
+      entity.character.setMountPose(
+        isMountedRiding || isDrivingCart
+          ? {
+              active: true,
+              inCart: isDrivingCart,
+              speedRatio: Math.min(1, horizSpeed / 9.5),
+            }
+          : { active: false, inCart: false, speedRatio: 0 },
+      );
 
       entity.character.updateAnimation(
         dt,

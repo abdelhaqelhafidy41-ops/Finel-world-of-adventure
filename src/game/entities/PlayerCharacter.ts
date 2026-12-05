@@ -8,6 +8,7 @@ import type { PlayerMovementState } from '../types';
 import {
   AnimationStateMachine,
   type GatherAnimKind,
+  type MountPoseState,
 } from '../player/AnimationStateMachine';
 import { releaseCharacterMaterials } from '../characters/CharacterAssetCache';
 import {
@@ -154,6 +155,26 @@ export class PlayerCharacter {
     this.firstPersonPitch = pitch;
     this.anim.setFirstPersonMode(enabled);
     this.applyFirstPersonVisibility();
+  }
+
+  public setMountPose(pose: Partial<MountPoseState>): void {
+    this.anim.setMountPose(pose);
+  }
+
+  public getRightHandWorldPosition(out: THREE.Vector3): THREE.Vector3 {
+    this.root.updateMatrixWorld(true);
+    if (!this.firstPersonMode) {
+      this.builtRig.weaponMount.getWorldPosition(out);
+      return out;
+    }
+    // First-person camera view: offset cleanly from chest/right side
+    const yaw = this.root.rotation.y;
+    out.set(
+      this.root.position.x + Math.cos(yaw) * 0.28 + Math.sin(yaw) * 0.35,
+      this.root.position.y + 1.15,
+      this.root.position.z - Math.sin(yaw) * 0.28 + Math.cos(yaw) * 0.35,
+    );
+    return out;
   }
 
   public setLocalCrouch(crouching: boolean, dt: number): void {
