@@ -1051,7 +1051,10 @@ export class PlayerController {
       this.onSteepSlope = false;
     } else {
       const supportDelta = solidSupportY - this.position.y;
-      const maxStepDownSnap = this.grounded ? 0.28 : 0.04;
+      const onSlopedDeck =
+        this.grounded &&
+        this.isOnSlopedWalkableSurface(this.position.x, this.position.z, this.position.y);
+      const maxStepDownSnap = onSlopedDeck ? 0.58 : this.grounded ? 0.28 : 0.04;
       const canSnapToSupport =
         this.position.y <= solidSupportY + maxStepDownSnap &&
         this.velocity.y <= 0 &&
@@ -1520,6 +1523,37 @@ export class PlayerController {
       }
     }
     return highest;
+  }
+
+  private isOnSlopedWalkableSurface(x: number, z: number, currentY: number): boolean {
+    const nearbyColliders = this.callbacks.queryCollidersNear(x, z);
+    const pad = 0.32;
+    for (let i = 0; i < nearbyColliders.length; i++) {
+      const c = nearbyColliders[i];
+      if (
+        c.kind !== 'box' ||
+        !c.walkableTop ||
+        c.slopeStartY === undefined ||
+        c.slopeEndY === undefined ||
+        c.halfD <= 0.001
+      ) {
+        continue;
+      }
+      const dx = x - c.x;
+      const dz = z - c.z;
+      const cos = Math.cos(c.yaw);
+      const sin = Math.sin(c.yaw);
+      const lx = dx * cos - dz * sin;
+      const lz = dx * sin + dz * cos;
+      if (Math.abs(lx) <= c.halfW + pad && Math.abs(lz) <= c.halfD + pad) {
+        const t = Math.max(0, Math.min(1, (lz + c.halfD) / (2 * c.halfD)));
+        const topY = c.slopeStartY + (c.slopeEndY - c.slopeStartY) * t;
+        if (currentY >= topY - 0.65 && currentY <= topY + 0.65) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private getRockTopSupportY(): number {

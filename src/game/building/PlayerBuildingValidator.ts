@@ -23,8 +23,91 @@ export interface PlacementEnvironmentContext {
   landmarks: ReadonlyArray<WorldLandmark>;
   npcSpawns: ReadonlyArray<{ x: number; z: number }>;
   queryCollidersNear: (x: number, z: number) => readonly WorldCollider[];
+  queryStructuresNear?: (x: number, z: number, radius: number) => readonly PlayerBuiltStructure[];
   existingStructures: ReadonlyArray<PlayerBuiltStructure>;
   playerPos?: { x: number; y: number; z: number };
+}
+
+function round3(v: number): number {
+  return Math.round(v * 1000) / 1000;
+}
+
+function normalizeYaw(yaw: number): number {
+  return Math.atan2(Math.sin(yaw), Math.cos(yaw));
+}
+
+/** Matches Three.js Object3D rotation.set(0, yaw, 0) */
+function localToWorldXZ(lx: number, lz: number, yaw: number): { x: number; z: number } {
+  const cos = Math.cos(yaw);
+  const sin = Math.sin(yaw);
+  return {
+    x: lx * cos + lz * sin,
+    z: -lx * sin + lz * cos,
+  };
+}
+
+/** Inverse of Three.js rotation.set(0, yaw, 0) */
+function worldToLocalXZ(dx: number, dz: number, yaw: number): { x: number; z: number } {
+  const cos = Math.cos(yaw);
+  const sin = Math.sin(yaw);
+  return {
+    x: dx * cos - dz * sin,
+    z: dx * sin + dz * cos,
+  };
+}
+
+function boxesOverlap2D(
+  ax: number,
+  az: number,
+  ahw: number,
+  ahd: number,
+  ayaw: number,
+  bx: number,
+  bz: number,
+  bhw: number,
+  bhd: number,
+  byaw: number,
+): boolean {
+  if (ahw <= 0 || ahd <= 0 || bhw <= 0 || bhd <= 0) return false;
+  const dx = bx - ax;
+  const dz = bz - az;
+
+  const ac = Math.cos(ayaw);
+  const as = Math.sin(ayaw);
+  const bc = Math.cos(byaw);
+  const bs = Math.sin(byaw);
+
+  // Axis basis matching Three.js R_y(yaw): local +X = (cos, -sin), local +Z = (sin, cos)
+  const axx = ac;
+  const axz = -as;
+  const azx = as;
+  const azz = ac;
+
+  const bxx = bc;
+  const bxz = -bs;
+  const bzx = bs;
+  const bzz = bc;
+
+  const axes: ReadonlyArray<readonly [number, number]> = [
+    [axx, axz],
+    [azx, azz],
+    [bxx, bxz],
+    [bzx, bzz],
+  ];
+
+  for (let i = 0; i < axes.length; i++) {
+    const ux = axes[i][0];
+    const uz = axes[i][1];
+    const dist = Math.abs(dx * ux + dz * uz);
+    const projA =
+      ahw * Math.abs(axx * ux + axz * uz) + ahd * Math.abs(azx * ux + azz * uz);
+    const projB =
+      bhw * Math.abs(bxx * ux + bxz * uz) + bhd * Math.abs(bzx * ux + bzz * uz);
+    if (dist >= projA + projB) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function pointToSegmentDistSq(
@@ -75,99 +158,152 @@ function isBlockingOakhollowRoads(
   return false;
 }
 
-function findBestSnapTarget(
+function isOccupiedAnchorSlot(
   bp: BuildingBlueprint,
-  targetX: number,
-  targetZ: number,
-  targetYaw: number,
-  existingStructures: ReadonlyArray<PlayerBuiltStructure>,
-): {
+  wx: number,
+  wy: number,
+  wz: number,
+  nearbyStructures: ReadonlyArray<PlayerBuiltStructure>,
+): boolean {
+  for (let i = 0; i < nearbyStructures.length; i++) {
+    const st = nearbyStructures[i];
+    const dx = st.x - wx;
+    const dz = st.z - wz;
+    const dy = st.y - wy;
+    if (dx * dx + dz * dz > 0.42 * 0.42 || Math.abs(dy) > 0.42) continue;
+
+    const stBp = getBlueprintById(st.blueprintId);
+    if (!stBp) continue;
+
+    if (bp.isRoofAccessory) {
+      if (st.blueprintId === bp.id || stBp.snapType === bp.snapType) return true;
+    } else if (bp.isRoofPiece) {
+      if (stBp.isRoofPiece && !stBp.isRoofAccessory) return true;
+    } else if (bp.isFloorPiece) {
+      if (stBp.isFloorPiece) return true;
+    } else if (bp.isWallPiece || bp.isDoorPiece || bp.isWindowPiece) {
+      if (stBp.isWallPiece || stBp.isDoorPiece || stBp.isWindowPiece) return true;
+    } else if (bp.isStairsPiece) {
+      if (stBp.isStairsPiece) return true;
+    } else if (bp.isPillarPiece) {
+      if (stBp.isPillarPiece) return true;
+    } else if (st.blueprintId === bp.id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+interface SnapCandidate {
   x: number;
   y: number;
   z: number;
   yaw: number;
   snappedToId: string;
   snappedType: SnapAnchorType;
-} | null {
+}
+
+function findBestSnapTarget(
+  bp: BuildingBlueprint,
+  targetX: number,
+  targetZ: number,
+  targetYaw: number,
+  nearbyStructures: ReadonlyArray<PlayerBuiltStructure>,
+  playerPos?: { x: number; y: number; z: number },
+): SnapCandidate | null {
   if (!bp.snapType) return null;
 
-  const maxSnapDist = bp.isRoofPiece ? 2.85 : 2.35;
+  const maxSnapDist = bp.isRoofPiece ? 3.2 : bp.isStairsPiece ? 2.75 : 2.4;
   const maxSnapDistSq = maxSnapDist * maxSnapDist;
-  let bestDistSq = maxSnapDistSq;
-  let best: {
-    x: number;
-    y: number;
-    z: number;
-    yaw: number;
-    snappedToId: string;
-    snappedType: SnapAnchorType;
-  } | null = null;
+  let bestOpenScore = Infinity;
+  let bestOpen: SnapCandidate | null = null;
+  let bestAnyScore = Infinity;
+  let bestAny: SnapCandidate | null = null;
 
-  for (let i = 0; i < existingStructures.length; i++) {
-    const st = existingStructures[i];
+  const isMainRoof = Boolean(bp.isRoofPiece && !bp.isRoofAccessory);
+  const playerBaseY = playerPos?.y ?? groundHeightAt(targetX, targetZ);
+
+  for (let i = 0; i < nearbyStructures.length; i++) {
+    const st = nearbyStructures[i];
     const dxCenter = targetX - st.x;
     const dzCenter = targetZ - st.z;
-    if (dxCenter * dxCenter + dzCenter * dzCenter > 130) continue;
+    if (dxCenter * dxCenter + dzCenter * dzCenter > 165) continue;
 
     const stBp = getBlueprintById(st.blueprintId);
     if (!stBp?.snapAnchors || stBp.snapAnchors.length === 0) continue;
-
-    const cos = Math.cos(st.yaw);
-    const sin = Math.sin(st.yaw);
 
     for (let a = 0; a < stBp.snapAnchors.length; a++) {
       const anchor = stBp.snapAnchors[a];
       if (!anchor.accepts.includes(bp.snapType)) continue;
 
-      const wx = st.x + anchor.localX * cos - anchor.localZ * sin;
-      const wz = st.z + anchor.localX * sin + anchor.localZ * cos;
+      const offset = localToWorldXZ(anchor.localX, anchor.localZ, st.yaw);
+      const wx = st.x + offset.x;
+      const wz = st.z + offset.z;
       const wy = st.y + anchor.localY;
 
-      const dSq = (targetX - wx) * (targetX - wx) + (targetZ - wz) * (targetZ - wz);
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq;
-        const baseYaw = anchor.yawOffset !== undefined ? st.yaw + anchor.yawOffset : targetYaw;
-        // Align walls/doors/windows/roofs/fences cleanly onto modular grid orientation if near-parallel
-        const snapYaw =
-          anchor.yawOffset !== undefined
-            ? baseYaw
-            : Math.round((targetYaw - st.yaw) / (Math.PI * 0.5)) * (Math.PI * 0.5) + st.yaw;
-        best = {
-          x: wx,
-          y: wy,
-          z: wz,
-          yaw: snapYaw,
-          snappedToId: st.id,
-          snappedType: anchor.anchorType,
-        };
+      // Reject underground descending stair/floor anchors
+      if (wy < groundHeightAt(wx, wz) - 0.35) continue;
+
+      const horizDistSq = (targetX - wx) * (targetX - wx) + (targetZ - wz) * (targetZ - wz);
+      if (horizDistSq > maxSnapDistSq) continue;
+
+      // Disambiguate stacked anchors (1st story vs wall-top roof level vs 2nd story)
+      let score = horizDistSq;
+      if (isMainRoof) {
+        // Strongly prefer elevated wall-top / roof-level anchors over low floor decks
+        score -= Math.min(4.0, Math.max(0, wy - groundHeightAt(wx, wz))) * 0.22;
+      } else if (bp.isRoofAccessory) {
+        score += Math.abs(wy - (playerBaseY + 2.8)) * 0.08;
+      } else {
+        score += Math.abs(wy - playerBaseY) * 0.14;
+      }
+
+      const snapYaw =
+        anchor.yawOffset !== undefined
+          ? normalizeYaw(st.yaw + anchor.yawOffset)
+          : normalizeYaw(
+              Math.round((targetYaw - st.yaw) / (Math.PI * 0.5)) * (Math.PI * 0.5) + st.yaw,
+            );
+
+      const candidate: SnapCandidate = {
+        x: round3(wx),
+        y: round3(wy),
+        z: round3(wz),
+        yaw: round3(snapYaw),
+        snappedToId: st.id,
+        snappedType: anchor.anchorType,
+      };
+
+      const occupied = isOccupiedAnchorSlot(bp, wx, wy, wz, nearbyStructures);
+      if (!occupied && score < bestOpenScore) {
+        bestOpenScore = score;
+        bestOpen = candidate;
+      }
+      if (score < bestAnyScore) {
+        bestAnyScore = score;
+        bestAny = candidate;
       }
     }
   }
 
-  return best;
+  return bestOpen ?? bestAny;
 }
 
 function findSupportingFloorY(
   x: number,
   z: number,
-  existingStructures: ReadonlyArray<PlayerBuiltStructure>,
+  nearbyStructures: ReadonlyArray<PlayerBuiltStructure>,
 ): number | null {
   let highestTop: number | null = null;
-  for (let i = 0; i < existingStructures.length; i++) {
-    const st = existingStructures[i];
+  for (let i = 0; i < nearbyStructures.length; i++) {
+    const st = nearbyStructures[i];
     const bp = getBlueprintById(st.blueprintId);
     if (!bp || (!bp.isFloorPiece && !bp.isHouse)) continue;
 
-    const dx = x - st.x;
-    const dz = z - st.z;
-    const cos = Math.cos(-st.yaw);
-    const sin = Math.sin(-st.yaw);
-    const lx = dx * cos - dz * sin;
-    const lz = dx * sin + dz * cos;
-
-    const halfW = bp.width * 0.5 - 0.15;
-    const halfD = bp.depth * 0.5 - 0.15;
-    if (Math.abs(lx) <= halfW && Math.abs(lz) <= halfD) {
+    const local = worldToLocalXZ(x - st.x, z - st.z, st.yaw);
+    const halfW = bp.width * 0.5 - 0.12;
+    const halfD = bp.depth * 0.5 - 0.12;
+    if (Math.abs(local.x) <= halfW && Math.abs(local.z) <= halfD) {
       const topY = st.y + (bp.isHouse ? 0.42 : bp.height);
       if (highestTop === null || topY > highestTop) {
         highestTop = topY;
@@ -175,6 +311,121 @@ function findSupportingFloorY(
     }
   }
   return highestTop;
+}
+
+function hasRoofStructuralSupport(
+  bp: BuildingBlueprint,
+  x: number,
+  y: number,
+  z: number,
+  yaw: number,
+  nearbyStructures: ReadonlyArray<PlayerBuiltStructure>,
+  snappedToId?: string,
+): boolean {
+  if (snappedToId) return true;
+
+  const hw = bp.width * 0.5;
+  const hd = bp.depth * 0.5;
+
+  for (let i = 0; i < nearbyStructures.length; i++) {
+    const st = nearbyStructures[i];
+    const stBp = getBlueprintById(st.blueprintId);
+    if (!stBp) continue;
+
+    if (bp.isRoofAccessory) {
+      const dXZ = Math.hypot(x - st.x, z - st.z);
+      if (
+        dXZ <= Math.max(bp.width, bp.depth) + Math.max(stBp.width, stBp.depth) &&
+        Math.abs(y - st.y) <= Math.max(stBp.height, bp.height) + 1.8 &&
+        (stBp.isRoofPiece ||
+          stBp.isWallPiece ||
+          stBp.isDoorPiece ||
+          stBp.isWindowPiece ||
+          stBp.isPillarPiece ||
+          stBp.isStairsPiece ||
+          stBp.isFloorPiece)
+      ) {
+        return true;
+      }
+      continue;
+    }
+
+    // Walls, doors, windows, pillars, and roof beams supporting roof edges/corners underneath
+    if (
+      stBp.isWallPiece ||
+      stBp.isDoorPiece ||
+      stBp.isWindowPiece ||
+      stBp.isPillarPiece ||
+      stBp.id === 'roof-beam'
+    ) {
+      const stTop = st.y + stBp.height;
+      if (Math.abs(y - stTop) <= 0.58) {
+        if (
+          boxesOverlap2D(
+            x,
+            z,
+            hw + 0.35,
+            hd + 0.35,
+            yaw,
+            st.x,
+            st.z,
+            stBp.width * 0.5 + 0.2,
+            stBp.depth * 0.5 + 0.2,
+            st.yaw,
+          )
+        ) {
+          return true;
+        }
+      }
+    }
+
+    // Floors / foundations directly supporting roof at ground/upper deck level
+    if (stBp.isFloorPiece) {
+      const stTop = st.y + stBp.height;
+      if (Math.abs(y - stTop) <= 0.58) {
+        if (
+          boxesOverlap2D(
+            x,
+            z,
+            hw,
+            hd,
+            yaw,
+            st.x,
+            st.z,
+            stBp.width * 0.5 + 0.15,
+            stBp.depth * 0.5 + 0.15,
+            st.yaw,
+          )
+        ) {
+          return true;
+        }
+      }
+    }
+
+    // Connected non-accessory roof modules sharing an edge or stacked pitch
+    if (stBp.isRoofPiece && !stBp.isRoofAccessory) {
+      if (Math.abs(y - st.y) <= Math.max(bp.height, stBp.height) + 0.25) {
+        if (
+          boxesOverlap2D(
+            x,
+            z,
+            hw + 0.35,
+            hd + 0.35,
+            yaw,
+            st.x,
+            st.z,
+            stBp.width * 0.5 + 0.35,
+            stBp.depth * 0.5 + 0.35,
+            st.yaw,
+          )
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
 }
 
 export function validatePlayerPlacement(
@@ -186,19 +437,23 @@ export function validatePlayerPlacement(
   ctx: PlacementEnvironmentContext,
   ignoreStructureId?: string,
 ): PlacementValidationResult {
-  const structures = ignoreStructureId
-    ? ctx.existingStructures.filter((s) => s.id !== ignoreStructureId)
+  const sourceStructures = ctx.queryStructuresNear
+    ? ctx.queryStructuresNear(rawX, rawZ, 22)
     : ctx.existingStructures;
 
-  let x = rawX;
-  let z = rawZ;
-  let yaw = rawYaw;
-  let y = groundHeightAt(x, z);
+  const structures = ignoreStructureId
+    ? sourceStructures.filter((s) => s.id !== ignoreStructureId)
+    : sourceStructures;
+
+  let x = round3(rawX);
+  let z = round3(rawZ);
+  let yaw = round3(normalizeYaw(rawYaw));
+  let y = round3(groundHeightAt(x, z));
   let snappedToId: string | undefined;
   let snappedType: SnapAnchorType | undefined;
 
   if (snapEnabled) {
-    const snap = findBestSnapTarget(bp, x, z, yaw, structures);
+    const snap = findBestSnapTarget(bp, x, z, yaw, structures, ctx.playerPos);
     if (snap) {
       x = snap.x;
       z = snap.z;
@@ -213,12 +468,12 @@ export function validatePlayerPlacement(
   if (!snappedToId && bp.allowOnFloor) {
     const floorTop = findSupportingFloorY(x, z, structures);
     if (floorTop !== null) {
-      y = Math.max(groundHeightAt(x, z), floorTop);
+      y = round3(Math.max(groundHeightAt(x, z), floorTop));
     } else {
-      y = groundHeightAt(x, z);
+      y = round3(groundHeightAt(x, z));
     }
   } else if (!snappedToId) {
-    y = groundHeightAt(x, z);
+    y = round3(groundHeightAt(x, z));
   }
 
   const fail = (
@@ -243,7 +498,7 @@ export function validatePlayerPlacement(
     return fail('out_of_bounds');
   }
 
-  // Water & ocean validation (allow slightly closer docks/walls than full villages, never inside water)
+  // Water & ocean validation
   const centerGroundY = groundHeightAt(x, z);
   if (centerGroundY <= WATER_LEVEL + 0.35 || isWater(x, z, centerGroundY)) {
     return fail('in_water');
@@ -253,11 +508,9 @@ export function validatePlayerPlacement(
     return fail('near_water');
   }
 
-  // Sample 4 footprint corners for water, slope, and relief
+  // Sample 4 footprint corners for water, slope, and relief using exact Three.js Ry(yaw)
   const hw = bp.width * 0.5;
   const hd = bp.depth * 0.5;
-  const cos = Math.cos(yaw);
-  const sin = Math.sin(yaw);
   let minCornerY = centerGroundY;
   let maxCornerY = centerGroundY;
 
@@ -269,8 +522,9 @@ export function validatePlayerPlacement(
   ];
 
   for (let i = 0; i < corners.length; i++) {
-    const wx = x + corners[i][0] * cos - corners[i][1] * sin;
-    const wz = z + corners[i][0] * sin + corners[i][1] * cos;
+    const worldCorner = localToWorldXZ(corners[i][0], corners[i][1], yaw);
+    const wx = x + worldCorner.x;
+    const wz = z + worldCorner.z;
     const wy = groundHeightAt(wx, wz);
     if (wy <= WATER_LEVEL + 0.25 || isWater(wx, wz, wy)) {
       return fail('in_water');
@@ -279,10 +533,17 @@ export function validatePlayerPlacement(
     if (wy > maxCornerY) maxCornerY = wy;
   }
 
-  // Slope & relief checks (relaxed for elevated pieces snapped onto floors/walls)
+  // Slope & relief checks (relaxed for elevated modular pieces snapped onto floors/walls/roofs/stairs)
   const isElevatedModular =
     Boolean(snappedToId) &&
-    (bp.isRoofPiece || bp.isWallPiece || bp.isDoorPiece || bp.isWindowPiece || bp.isFloorPiece);
+    (bp.isRoofPiece ||
+      bp.isRoofAccessory ||
+      bp.isWallPiece ||
+      bp.isDoorPiece ||
+      bp.isWindowPiece ||
+      bp.isFloorPiece ||
+      bp.isStairsPiece ||
+      bp.isPillarPiece);
 
   if (!isElevatedModular) {
     const slope = groundSlopeAt(x, z, centerGroundY);
@@ -342,12 +603,17 @@ export function validatePlayerPlacement(
     }
   }
 
+  // Enforce structural support for roofs & roof/stair trims (cannot float in empty air)
+  if (bp.isRoofPiece && !hasRoofStructuralSupport(bp, x, y, z, yaw, structures, snappedToId)) {
+    return fail('no_structural_support');
+  }
+
   // Check world colliders (trees, rocks, existing world buildings, other placed buildings)
   const colliders = ctx.queryCollidersNear(x, z);
   const myMinY = y + (bp.isRoofPiece || bp.isWallPiece ? 0.15 : 0.2);
   const myMaxY = y + bp.height - 0.12;
-  // Slightly inset horizontal footprint so snapped adjacent walls/floors/props fit cleanly side by side
-  const checkR = Math.max(0.28, Math.min(hw, hd) - 0.18);
+  const checkW = Math.max(0.18, hw - (bp.isStairsPiece ? 0.22 : 0.16));
+  const checkD = Math.max(0.18, hd - (bp.isStairsPiece ? 0.22 : 0.16));
 
   for (let i = 0; i < colliders.length; i++) {
     const c = colliders[i];
@@ -358,17 +624,30 @@ export function validatePlayerPlacement(
       if (bp.isRoofPiece && (c.tag === 'wall' || c.tag === 'door')) {
         continue;
       }
+      if (
+        bp.isRoofAccessory &&
+        snappedToId &&
+        (c.tag === 'roof' || c.tag === 'wall' || c.tag === 'door' || c.tag === 'floor')
+      ) {
+        continue;
+      }
       if (myMaxY <= c.minY + 0.1 || myMinY >= c.maxY - 0.1) continue;
 
-      const dx = x - c.x;
-      const dz = z - c.z;
-      const cc = Math.cos(-c.yaw);
-      const ss = Math.sin(-c.yaw);
-      const lx = dx * cc - dz * ss;
-      const lz = dx * ss + dz * cc;
-      // Tight tolerance so snapped walls & doors touch edge-to-edge without false collision
-      const tol = isElevatedModular ? -0.16 : 0.02;
-      if (Math.abs(lx) < c.halfW + checkR + tol && Math.abs(lz) < c.halfD + checkR + tol) {
+      const tol = isElevatedModular ? -0.14 : 0.02;
+      if (
+        boxesOverlap2D(
+          x,
+          z,
+          checkW + tol,
+          checkD + tol,
+          yaw,
+          c.x,
+          c.z,
+          c.halfW,
+          c.halfD,
+          c.yaw,
+        )
+      ) {
         return fail('colliding_structure');
       }
     } else if (c.kind === 'cylinder') {
@@ -381,27 +660,74 @@ export function validatePlayerPlacement(
     }
   }
 
-  // Prevent placing duplicate structure directly on top of identical coordinate
+  // Prevent overlapping same-layer roofs/floors/stairs and duplicate placements at same spot
   for (let i = 0; i < structures.length; i++) {
     const st = structures[i];
     const dx = x - st.x;
     const dy = y - st.y;
     const dz = z - st.z;
-    if (dx * dx + dy * dy + dz * dz < 0.25 * 0.25) {
-      return fail('colliding_structure');
+    const stBp = getBlueprintById(st.blueprintId);
+    if (!stBp) continue;
+
+    const restingOnFloorTop =
+      Boolean(stBp.isFloorPiece) && Math.abs(y - (st.y + stBp.height)) <= 0.08;
+    if (!restingOnFloorTop && dx * dx + dy * dy + dz * dz < 0.25 * 0.25) {
+      if (!bp.isRoofAccessory || !stBp.isRoofAccessory || st.blueprintId === bp.id) {
+        return fail('colliding_structure');
+      }
+    }
+
+    const stMinY = st.y + 0.08;
+    const stMaxY = st.y + Math.max(0.28, stBp.height) - 0.08;
+    const sameRoofLayer =
+      Boolean(bp.isRoofPiece && !bp.isRoofAccessory) &&
+      Boolean(stBp.isRoofPiece && !stBp.isRoofAccessory) &&
+      myMinY < stMaxY &&
+      myMaxY > stMinY;
+    const sameFloorLayer =
+      Boolean(bp.isFloorPiece) && Boolean(stBp.isFloorPiece) && Math.abs(dy) < 0.35;
+    const sameStairLayer =
+      Boolean(bp.isStairsPiece) &&
+      Boolean(stBp.isStairsPiece) &&
+      myMinY < stMaxY &&
+      myMaxY > stMinY;
+
+    if (sameRoofLayer || sameFloorLayer || sameStairLayer) {
+      if (
+        boxesOverlap2D(
+          x,
+          z,
+          Math.max(0.2, hw - 0.24),
+          Math.max(0.2, hd - 0.24),
+          yaw,
+          st.x,
+          st.z,
+          Math.max(0.2, stBp.width * 0.5 - 0.24),
+          Math.max(0.2, stBp.depth * 0.5 - 0.24),
+          st.yaw,
+        )
+      ) {
+        return fail('colliding_structure');
+      }
     }
   }
 
   // Prevent burying the player directly inside solid box during placement of solid props/blocks
-  if (ctx.playerPos && !bp.isFloorPiece && !bp.isRoofPiece && !bp.isFarmPlot) {
-    const pdx = ctx.playerPos.x - x;
-    const pdz = ctx.playerPos.z - z;
-    const cc = Math.cos(-yaw);
-    const ss = Math.sin(-yaw);
-    const lx = pdx * cc - pdz * ss;
-    const lz = pdx * ss + pdz * cc;
+  if (
+    ctx.playerPos &&
+    !bp.isFloorPiece &&
+    !bp.isRoofPiece &&
+    !bp.isRoofAccessory &&
+    !bp.isStairsPiece &&
+    !bp.isFarmPlot
+  ) {
+    const localP = worldToLocalXZ(ctx.playerPos.x - x, ctx.playerPos.z - z, yaw);
     const pFootR = 0.25;
-    if (!bp.isHouse && Math.abs(lx) < Math.max(0.3, hw - 0.15) + pFootR && Math.abs(lz) < Math.max(0.3, hd - 0.15) + pFootR) {
+    if (
+      !bp.isHouse &&
+      Math.abs(localP.x) < Math.max(0.3, hw - 0.15) + pFootR &&
+      Math.abs(localP.z) < Math.max(0.3, hd - 0.15) + pFootR
+    ) {
       if (ctx.playerPos.y < y + bp.height && ctx.playerPos.y + 1.7 > y) {
         return fail('colliding_structure');
       }

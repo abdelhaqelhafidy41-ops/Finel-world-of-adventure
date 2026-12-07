@@ -334,6 +334,110 @@ export class BuildingMeshFactory {
     return geo;
   }
 
+  private cornerRoofGeo(
+    width: number,
+    height: number,
+    depth: number,
+    thickness = 0.16,
+  ): THREE.BufferGeometry {
+    const key = `cornerRoof:${width.toFixed(3)}:${height.toFixed(3)}:${depth.toFixed(3)}:${thickness.toFixed(3)}`;
+    let geo = this.geoCache.get(key);
+    if (!geo) {
+      const hw = width * 0.5;
+      const hd = depth * 0.5;
+      // Peak at (-hw, -hd), eaves along +Z and +X edges at y = 0
+      const nwT: [number, number, number] = [-hw, height + thickness, -hd];
+      const neT: [number, number, number] = [hw, thickness, -hd];
+      const swT: [number, number, number] = [-hw, thickness, hd];
+      const seT: [number, number, number] = [hw, thickness, hd];
+
+      const nwB: [number, number, number] = [-hw, height, -hd];
+      const neB: [number, number, number] = [hw, 0, -hd];
+      const swB: [number, number, number] = [-hw, 0, hd];
+      const seB: [number, number, number] = [hw, 0, hd];
+
+      const positions: number[] = [];
+      const uvs: number[] = [];
+      const pushTri = (
+        a: [number, number, number],
+        b: [number, number, number],
+        c: [number, number, number],
+      ) => {
+        positions.push(...a, ...b, ...c);
+        uvs.push(
+          a[0] / width + 0.5,
+          a[2] / depth + 0.5,
+          b[0] / width + 0.5,
+          b[2] / depth + 0.5,
+          c[0] / width + 0.5,
+          c[2] / depth + 0.5,
+        );
+      };
+      const pushQuad = (
+        at: [number, number, number],
+        ab: [number, number, number],
+        bb: [number, number, number],
+        bt: [number, number, number],
+      ) => {
+        pushTri(at, ab, bb);
+        pushTri(at, bb, bt);
+      };
+
+      // Top slopes (outward/upward normals)
+      pushTri(nwT, swT, seT);
+      pushTri(nwT, seT, neT);
+      // Underside slopes (downward normals)
+      pushTri(nwB, seB, swB);
+      pushTri(nwB, neB, seB);
+      // Four perimeter thickness edges
+      pushQuad(nwT, nwB, swB, swT);
+      pushQuad(swT, swB, seB, seT);
+      pushQuad(seT, seB, neB, neT);
+      pushQuad(neT, neB, nwB, nwT);
+
+      geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      geo.computeVertexNormals();
+      this.geoCache.set(key, geo);
+      this.disposables.push(geo);
+    }
+    return geo;
+  }
+
+  private coneGeo(radius: number, height: number, radialSeg = 4): THREE.BufferGeometry {
+    const key = `cone:${radius.toFixed(3)}:${height.toFixed(3)}:${radialSeg}`;
+    let geo = this.geoCache.get(key);
+    if (!geo) {
+      geo = new THREE.ConeGeometry(radius, height, radialSeg);
+      geo.computeVertexNormals();
+      this.geoCache.set(key, geo);
+      this.disposables.push(geo);
+    }
+    return geo;
+  }
+
+  private addOrientedBeam(
+    group: THREE.Group,
+    start: THREE.Vector3,
+    end: THREE.Vector3,
+    width: number,
+    height: number,
+    mat: THREE.Material,
+  ): void {
+    const dir = new THREE.Vector3().subVectors(end, start);
+    const len = dir.length();
+    if (len < 0.001) return;
+    const beam = this.makeBox(width, height, len, mat, 0, 0, 0);
+    beam.position.copy(start).addScaledVector(dir, 0.5);
+    const quat = new THREE.Quaternion().setFromUnitVectors(
+      new THREE.Vector3(0, 0, 1),
+      dir.clone().normalize(),
+    );
+    beam.quaternion.copy(quat);
+    group.add(beam);
+  }
+
   private makeBox(
     w: number,
     h: number,
@@ -432,38 +536,452 @@ export class BuildingMeshFactory {
         break;
       }
 
-      case 'pitched-roof': {
-        const overhang = 0.28;
-        const spanW = bp.width + overhang * 2;
-        const spanD = bp.depth + overhang * 2;
-        const slopeLen = Math.hypot(spanW * 0.5 + 0.15, bp.height);
+      case 'pitched-roof':
+      case 'stone-gable-roof':
+      case 'small-roof':
+      case 'large-roof': {
+        const isStone = bp.id === 'stone-gable-roof' || bp.id === 'large-roof';
+        const slopeMat = isStone ? this.palette.roofSlate : this.palette.roofCedar;
+        const gableMat = isStone ? this.palette.stoneBrick : this.palette.woodWarm;
+        const ridgeMat = isStone ? this.palette.iron : this.palette.woodDark;
+        const eavesW = bp.id === 'small-roof' ? 0.14 : bp.id === 'large-roof' ? 0.36 : 0.22;
+        const spanW = bp.width + eavesW * 2;
+        const spanD = bp.depth;
         const angle = Math.atan2(bp.height, spanW * 0.5);
-        const leftSlope = this.makeBox(slopeLen, 0.18, spanD, this.palette.roofCedar, -spanW * 0.25, bp.height * 0.5, 0);
+        const slopeLen = Math.hypot(spanW * 0.5, bp.height) + 0.08;
+        const liftX = Math.sin(angle) * 0.06;
+        const liftY = Math.cos(angle) * 0.06;
+
+        const leftSlope = this.makeBox(
+          slopeLen,
+          0.16,
+          spanD,
+          slopeMat,
+          -spanW * 0.25 - liftX,
+          bp.height * 0.5 + liftY,
+          0,
+        );
         leftSlope.rotation.z = angle;
-        const rightSlope = this.makeBox(slopeLen, 0.18, spanD, this.palette.roofCedar, spanW * 0.25, bp.height * 0.5, 0);
+        const rightSlope = this.makeBox(
+          slopeLen,
+          0.16,
+          spanD,
+          slopeMat,
+          spanW * 0.25 + liftX,
+          bp.height * 0.5 + liftY,
+          0,
+        );
         rightSlope.rotation.z = -angle;
-        const gable = new THREE.Mesh(this.gableGeo(bp.width, bp.height, bp.depth), this.palette.woodWarm);
-        gable.castShadow = true;
-        gable.receiveShadow = true;
-        const ridge = this.makeBox(0.24, 0.22, spanD + 0.08, this.palette.woodDark, 0, bp.height + 0.02, 0);
-        group.add(leftSlope, rightSlope, gable, ridge);
+        group.add(leftSlope, rightSlope);
+
+        if (bp.id === 'small-roof') {
+          const gable = new THREE.Mesh(
+            this.gableGeo(bp.width - 0.06, bp.height - 0.03, Math.max(0.2, bp.depth - 0.04)),
+            gableMat,
+          );
+          gable.castShadow = true;
+          gable.receiveShadow = true;
+          group.add(gable);
+        } else {
+          // Slightly inset front/back gable panels + open interior trusses for clean tiling with zero z-fighting
+          const gableThick = 0.22;
+          const gableW = bp.width - 0.08;
+          const gableH = bp.height - 0.04;
+          const zOff = bp.depth * 0.5 - gableThick * 0.5 - 0.02;
+          for (const gz of [-zOff, zOff]) {
+            const gMesh = new THREE.Mesh(this.gableGeo(gableW, gableH, gableThick), gableMat);
+            gMesh.position.z = gz;
+            gMesh.castShadow = true;
+            gMesh.receiveShadow = true;
+            group.add(gMesh);
+          }
+          // Underside eaves plates & truss tie beams
+          group.add(
+            this.makeBox(0.18, 0.14, spanD - 0.04, this.palette.woodDark, -bp.width * 0.5 + 0.1, 0.07, 0),
+            this.makeBox(0.18, 0.14, spanD - 0.04, this.palette.woodDark, bp.width * 0.5 - 0.1, 0.07, 0),
+            this.makeBox(bp.width - 0.16, 0.16, 0.2, this.palette.woodDark, 0, 0.12, 0),
+          );
+          if (bp.id === 'large-roof') {
+            for (const tz of [-1.8, 0, 1.8]) {
+              group.add(
+                this.makeBox(bp.width - 0.24, 0.18, 0.22, this.palette.woodDark, 0, 0.16, tz),
+                this.makeBox(0.2, bp.height - 0.3, 0.2, this.palette.woodDark, 0, bp.height * 0.5, tz),
+              );
+            }
+          }
+        }
+
+        const ridge = this.makeBox(0.24, 0.22, spanD, ridgeMat, 0, bp.height + 0.05, 0);
+        group.add(ridge);
         break;
       }
 
-      case 'wood-stairs': {
-        const steps = 8;
+      case 'wood-flat-roof':
+      case 'stone-flat-roof': {
+        const isStone = bp.id === 'stone-flat-roof';
+        const deckMat = isStone ? this.palette.stoneBrick : this.palette.plankOak;
+        const trimMat = isStone ? this.palette.stone : this.palette.woodDark;
+        const deckH = Math.max(0.16, bp.height - 0.08);
+        group.add(
+          this.makeBox(bp.width, deckH, bp.depth, deckMat, 0, deckH * 0.5 + 0.04, 0),
+          this.makeBox(bp.width + 0.1, 0.1, 0.16, trimMat, 0, bp.height - 0.05, bp.depth * 0.5 - 0.04),
+          this.makeBox(bp.width + 0.1, 0.1, 0.16, trimMat, 0, bp.height - 0.05, -bp.depth * 0.5 + 0.04),
+          this.makeBox(0.16, 0.1, bp.depth + 0.1, trimMat, -bp.width * 0.5 + 0.04, bp.height - 0.05, 0),
+          this.makeBox(0.16, 0.1, bp.depth + 0.1, trimMat, bp.width * 0.5 - 0.04, bp.height - 0.05, 0),
+        );
+        for (const jz of [-1.2, 0, 1.2]) {
+          group.add(this.makeBox(bp.width - 0.1, 0.08, 0.16, trimMat, 0, 0.04, jz, false));
+        }
+        break;
+      }
+
+      case 'wood-sloped-roof':
+      case 'tile-sloped-roof': {
+        const isTile = bp.id === 'tile-sloped-roof';
+        const topMat = isTile ? this.palette.roofTerracotta : this.palette.roofCedar;
+        const trimMat = isTile ? this.palette.stoneBrick : this.palette.woodDark;
+        const angle = Math.atan2(bp.height, bp.depth);
+        const slopeLen = Math.hypot(bp.depth, bp.height) + 0.08;
+        const liftY = Math.cos(angle) * 0.07;
+        const liftZ = Math.sin(angle) * 0.07;
+
+        const panel = this.makeBox(
+          bp.width,
+          0.16,
+          slopeLen,
+          topMat,
+          0,
+          bp.height * 0.5 + liftY,
+          liftZ,
+        );
+        panel.rotation.x = angle;
+        group.add(panel);
+
+        if (isTile) {
+          for (let r = 0; r < 5; r++) {
+            const frac = (r + 0.5) / 5;
+            const zPos = -bp.depth * 0.5 + bp.depth * frac;
+            const yPos = bp.height * (1 - frac) + 0.16;
+            const batten = this.makeBox(bp.width - 0.04, 0.07, 0.24, this.palette.roofTerracotta, 0, yPos, zPos);
+            batten.rotation.x = angle;
+            group.add(batten);
+          }
+        }
+
+        for (const rx of [-bp.width * 0.45, 0, bp.width * 0.45]) {
+          const rafter = this.makeBox(
+            0.16,
+            0.16,
+            Math.hypot(bp.depth, bp.height),
+            trimMat,
+            rx,
+            bp.height * 0.5 - 0.04,
+            0,
+          );
+          rafter.rotation.x = angle;
+          group.add(rafter);
+        }
+        // Top crest plate & bottom eaves fascia
+        group.add(
+          this.makeBox(bp.width, 0.16, 0.22, trimMat, 0, bp.height + 0.02, -bp.depth * 0.5 + 0.09),
+          this.makeBox(bp.width, 0.14, 0.2, trimMat, 0, 0.07, bp.depth * 0.5 - 0.08),
+        );
+        break;
+      }
+
+      case 'corner-roof':
+      case 'stone-corner-roof': {
+        const isStone = bp.id === 'stone-corner-roof';
+        const slopeMat = isStone ? this.palette.roofSlate : this.palette.roofCedar;
+        const hipMat = isStone ? this.palette.stoneBrick : this.palette.woodDark;
+        const cornerMesh = new THREE.Mesh(
+          this.cornerRoofGeo(bp.width, bp.height, bp.depth, 0.16),
+          slopeMat,
+        );
+        cornerMesh.castShadow = true;
+        cornerMesh.receiveShadow = true;
+        group.add(cornerMesh);
+
+        // Diagonal hip ridge beam & two low outer eaves fascia bars
+        this.addOrientedBeam(
+          group,
+          new THREE.Vector3(-bp.width * 0.5, bp.height + 0.14, -bp.depth * 0.5),
+          new THREE.Vector3(bp.width * 0.5, 0.14, bp.depth * 0.5),
+          0.22,
+          0.16,
+          hipMat,
+        );
+        group.add(
+          this.makeBox(bp.width, 0.14, 0.18, hipMat, 0, 0.07, bp.depth * 0.5 - 0.06),
+          this.makeBox(0.18, 0.14, bp.depth, hipMat, bp.width * 0.5 - 0.06, 0.07, 0),
+        );
+        break;
+      }
+
+      case 'hip-roof':
+      case 'stone-hip-roof': {
+        const isStone = bp.id === 'stone-hip-roof';
+        const hipMat = isStone ? this.palette.roofSlate : this.palette.roofCedar;
+        const trimMat = isStone ? this.palette.stoneBrick : this.palette.woodDark;
+        const coneRadius = (bp.width * 0.5 + 0.14) * Math.SQRT2;
+        const cone = new THREE.Mesh(
+          this.coneGeo(coneRadius, bp.height, 4),
+          hipMat,
+        );
+        cone.position.y = bp.height * 0.5 + 0.06;
+        cone.rotation.y = Math.PI * 0.25;
+        cone.castShadow = true;
+        cone.receiveShadow = true;
+        group.add(
+          cone,
+          this.makeBox(bp.width + 0.12, 0.12, bp.depth + 0.12, trimMat, 0, 0.06, 0),
+          this.makeBox(0.28, 0.24, 0.28, isStone ? this.palette.iron : trimMat, 0, bp.height + 0.08, 0),
+        );
+        break;
+      }
+
+      case 'roof-ridge': {
+        const len = bp.depth;
+        group.add(
+          this.makeBox(0.24, 0.24, len, this.palette.woodDark, 0, 0.18, 0),
+          this.makeBox(0.28, 0.1, len + 0.04, this.palette.iron, 0, 0.34, 0),
+        );
+        const leftFlap = this.makeBox(0.36, 0.08, len, this.palette.roofCedar, -0.18, 0.12, 0);
+        leftFlap.rotation.z = 0.44;
+        const rightFlap = this.makeBox(0.36, 0.08, len, this.palette.roofCedar, 0.18, 0.12, 0);
+        rightFlap.rotation.z = -0.44;
+        group.add(leftFlap, rightFlap);
+        break;
+      }
+
+      case 'roof-edge': {
+        group.add(
+          this.makeBox(bp.width, 0.26, 0.16, this.palette.woodDark, 0, 0.16, 0.12),
+          this.makeBox(bp.width + 0.06, 0.1, bp.depth, this.palette.roofCedar, 0, 0.28, 0),
+          this.makeBox(0.18, 0.22, 0.28, this.palette.iron, -bp.width * 0.42, 0.14, 0),
+          this.makeBox(0.18, 0.22, 0.28, this.palette.iron, bp.width * 0.42, 0.14, 0),
+        );
+        break;
+      }
+
+      case 'roof-cap': {
+        const gable = new THREE.Mesh(
+          this.gableGeo(bp.width - 0.04, bp.height, bp.depth - 0.02),
+          this.palette.plankOak,
+        );
+        gable.castShadow = true;
+        gable.receiveShadow = true;
+        group.add(
+          gable,
+          this.makeBox(bp.width, 0.14, bp.depth + 0.04, this.palette.woodDark, 0, 0.07, 0),
+          this.makeBox(0.16, bp.height * 0.9, bp.depth + 0.04, this.palette.woodDark, 0, bp.height * 0.45, 0),
+        );
+        break;
+      }
+
+      case 'roof-beam': {
+        group.add(
+          this.makeBox(bp.width, 0.26, 0.28, this.palette.woodDark, 0, 0.22, 0),
+          this.makeBox(bp.width * 0.35, 0.14, 0.32, this.palette.iron, 0, 0.22, 0),
+        );
+        for (const sx of [-1, 1]) {
+          this.addOrientedBeam(
+            group,
+            new THREE.Vector3(sx * (bp.width * 0.5 - 0.08), -0.45, 0),
+            new THREE.Vector3(sx * (bp.width * 0.28), 0.18, 0),
+            0.22,
+            0.18,
+            this.palette.woodWarm,
+          );
+        }
+        break;
+      }
+
+      case 'roof-overhang': {
+        const pitch = Math.atan2(0.45, bp.depth);
+        const slopeLen = Math.hypot(bp.depth, 0.45) + 0.08;
+        const canopy = this.makeBox(bp.width, 0.14, slopeLen, this.palette.roofCedar, 0, 0.44, 0.14);
+        canopy.rotation.x = pitch;
+        group.add(canopy);
+        group.add(
+          this.makeBox(bp.width, 0.14, 0.18, this.palette.woodDark, 0, 0.62, -bp.depth * 0.38),
+          this.makeBox(bp.width + 0.04, 0.14, 0.14, this.palette.woodDark, 0, 0.2, bp.depth * 0.52),
+        );
+        for (const bx of [-bp.width * 0.42, 0, bp.width * 0.42]) {
+          this.addOrientedBeam(
+            group,
+            new THREE.Vector3(bx, -0.24, -bp.depth * 0.38),
+            new THREE.Vector3(bx, 0.24, bp.depth * 0.36),
+            0.16,
+            0.16,
+            this.palette.woodDark,
+          );
+        }
+        break;
+      }
+
+      case 'roof-trim': {
+        group.add(
+          this.makeBox(bp.width, 0.22, 0.22, this.palette.woodDark, 0, 0.24, 0),
+          this.makeBox(bp.width, 0.08, 0.3, this.palette.iron, 0, 0.36, 0),
+        );
+        for (let tx = -1.44; tx <= 1.45; tx += 0.72) {
+          group.add(this.makeBox(0.24, 0.18, 0.26, this.palette.plankOak, tx, 0.1, 0.04));
+        }
+        break;
+      }
+
+      case 'wood-stairs':
+      case 'wide-wood-stairs':
+      case 'narrow-wood-stairs':
+      case 'short-stairs': {
+        const steps = bp.id === 'short-stairs' ? 5 : 10;
         const stepH = bp.height / steps;
         const stepD = bp.depth / steps;
+        const hasRails = bp.id === 'wide-wood-stairs';
+        const treadW = hasRails ? bp.width - 0.24 : bp.width;
         for (let i = 0; i < steps; i++) {
           const y = stepH * (i + 0.5);
           const z = bp.depth * 0.5 - stepD * (i + 0.5);
-          group.add(this.makeBox(bp.width, stepH, stepD + 0.08, this.palette.plankOak, 0, y, z));
+          group.add(this.makeBox(treadW, stepH, stepD + 0.06, this.palette.plankOak, 0, y, z));
         }
-        // Stringers
-        for (const sx of [-bp.width * 0.46, bp.width * 0.46]) {
-          const beam = this.makeBox(0.14, 0.24, Math.hypot(bp.depth, bp.height), this.palette.woodDark, sx, bp.height * 0.45, 0);
+        for (const sx of [-treadW * 0.45, treadW * 0.45]) {
+          const beam = this.makeBox(
+            0.14,
+            0.26,
+            Math.hypot(bp.depth, bp.height),
+            this.palette.woodDark,
+            sx,
+            bp.height * 0.45,
+            0,
+          );
           beam.rotation.x = Math.atan2(bp.height, bp.depth);
           group.add(beam);
+        }
+        if (hasRails) {
+          const railX = bp.width * 0.5 - 0.1;
+          for (const sx of [-railX, railX]) {
+            group.add(
+              this.makeBox(0.14, 0.96, 0.14, this.palette.woodDark, sx, 0.48, bp.depth * 0.5 - 0.12),
+              this.makeBox(0.14, 0.96, 0.14, this.palette.woodDark, sx, bp.height + 0.44, -bp.depth * 0.5 + 0.12),
+            );
+            this.addOrientedBeam(
+              group,
+              new THREE.Vector3(sx, 0.92, bp.depth * 0.5 - 0.08),
+              new THREE.Vector3(sx, bp.height + 0.9, -bp.depth * 0.5 + 0.08),
+              0.12,
+              0.12,
+              this.palette.woodWarm,
+            );
+          }
+        }
+        break;
+      }
+
+      case 'stone-stairs': {
+        const steps = 10;
+        const stepH = bp.height / steps;
+        const stepD = bp.depth / steps;
+        const innerW = bp.width - 0.36;
+        for (let i = 0; i < steps; i++) {
+          const blockTop = stepH * (i + 1);
+          const z = bp.depth * 0.5 - stepD * (i + 0.5);
+          group.add(
+            this.makeBox(innerW, blockTop, stepD + 0.02, this.palette.stone, 0, blockTop * 0.5, z),
+            this.makeBox(innerW + 0.04, 0.08, stepD + 0.06, this.palette.stoneBrick, 0, blockTop - 0.03, z),
+          );
+        }
+        for (const sx of [-bp.width * 0.5 + 0.11, bp.width * 0.5 - 0.11]) {
+          const cheek = this.makeBox(
+            0.22,
+            0.44,
+            Math.hypot(bp.depth, bp.height),
+            this.palette.stoneBrick,
+            sx,
+            bp.height * 0.5 + 0.16,
+            0,
+          );
+          cheek.rotation.x = Math.atan2(bp.height, bp.depth);
+          group.add(cheek);
+        }
+        break;
+      }
+
+      case 'corner-stairs': {
+        const midY = 1.55;
+        const flightSteps = 5;
+        // Lower flight at x = -0.9 climbing from z = +1.8 (y = 0) toward z = 0 (y = midY)
+        const lowStepH = midY / flightSteps;
+        const lowStepD = 1.8 / flightSteps;
+        for (let i = 0; i < flightSteps; i++) {
+          const y = lowStepH * (i + 0.5);
+          const z = 1.8 - lowStepD * (i + 0.5);
+          group.add(this.makeBox(1.66, lowStepH, lowStepD + 0.06, this.palette.plankOak, -0.9, y, z));
+        }
+        const lowStr = this.makeBox(0.16, 0.24, Math.hypot(1.8, midY), this.palette.woodDark, -1.68, midY * 0.45, 0.9);
+        lowStr.rotation.x = Math.atan2(midY, 1.8);
+        group.add(lowStr);
+
+        // Mid-landing platform at (-0.9, y=0..1.55, -0.9)
+        group.add(
+          this.makeBox(1.78, 0.28, 1.78, this.palette.plankOak, -0.9, midY - 0.14, -0.9),
+          this.makeBox(0.28, midY - 0.2, 0.28, this.palette.woodDark, -1.6, (midY - 0.2) * 0.5, -1.6),
+          this.makeBox(0.24, midY - 0.2, 0.24, this.palette.woodDark, -0.2, (midY - 0.2) * 0.5, -1.6),
+        );
+
+        // Upper flight at z = -0.9 climbing from x = 0 (y = midY) toward x = +1.8 (y = bp.height)
+        const upSpanH = bp.height - midY;
+        const upStepH = upSpanH / flightSteps;
+        const upStepW = 1.8 / flightSteps;
+        for (let i = 0; i < flightSteps; i++) {
+          const y = midY + upStepH * (i + 0.5);
+          const x = upStepW * (i + 0.5);
+          group.add(this.makeBox(upStepW + 0.06, upStepH, 1.66, this.palette.plankOak, x, y, -0.9));
+        }
+        // Outer corner guard post & handrail framing
+        group.add(
+          this.makeBox(0.16, 0.96, 0.16, this.palette.woodDark, -1.7, midY + 0.45, -1.7),
+          this.makeBox(0.16, 0.96, 0.16, this.palette.woodDark, -1.7, 0.48, 1.7),
+          this.makeBox(0.16, 0.96, 0.16, this.palette.woodDark, 1.7, bp.height + 0.44, -1.7),
+        );
+        this.addOrientedBeam(
+          group,
+          new THREE.Vector3(-1.7, 0.92, 1.7),
+          new THREE.Vector3(-1.7, midY + 0.9, -1.7),
+          0.12,
+          0.12,
+          this.palette.woodWarm,
+        );
+        this.addOrientedBeam(
+          group,
+          new THREE.Vector3(-1.7, midY + 0.9, -1.7),
+          new THREE.Vector3(1.7, bp.height + 0.9, -1.7),
+          0.12,
+          0.12,
+          this.palette.woodWarm,
+        );
+        break;
+      }
+
+      case 'stair-railing': {
+        const rise = 3.15;
+        group.add(
+          this.makeBox(0.14, 1.0, 0.14, this.palette.woodDark, 0, 0.5, bp.depth * 0.5 - 0.12),
+          this.makeBox(0.14, 1.0, 0.14, this.palette.woodDark, 0, rise + 0.46, -bp.depth * 0.5 + 0.12),
+        );
+        this.addOrientedBeam(
+          group,
+          new THREE.Vector3(0, 0.96, bp.depth * 0.5 - 0.1),
+          new THREE.Vector3(0, rise + 0.92, -bp.depth * 0.5 + 0.1),
+          0.12,
+          0.12,
+          this.palette.woodWarm,
+        );
+        for (let b = 1; b <= 5; b++) {
+          const frac = b / 6;
+          const bz = bp.depth * 0.5 - bp.depth * frac;
+          const baseY = rise * frac;
+          group.add(this.makeBox(0.08, 0.88, 0.08, this.palette.plankOak, 0, baseY + 0.44, bz));
         }
         break;
       }

@@ -11,6 +11,15 @@ export type BuildingCategory =
 
 export type StructureMaterialTier = 'wood' | 'stone' | 'reinforced';
 
+export type StructureSubGroup = 'core' | 'roof' | 'stairs' | 'house';
+
+export const BUILDING_GRID_CELL_SIZE = 3.6;
+export const BUILDING_WALL_HEIGHT = 3.0;
+export const BUILDING_WALL_HALF_OFFSET = 1.72;
+export const BUILDING_STAIR_FULL_HEIGHT = 3.15;
+export const BUILDING_STAIR_HALF_HEIGHT = 1.45;
+export const BUILDING_ROOF_HEIGHT = 1.6;
+
 export type BuildingPermissionScope =
   | 'owner'
   | 'friends'
@@ -25,9 +34,13 @@ export type SnapAnchorType =
   | 'wall'
   | 'door'
   | 'window'
+  | 'pillar'
   | 'roof'
+  | 'roof_ridge'
+  | 'roof_edge'
   | 'fence'
-  | 'stairs';
+  | 'stairs'
+  | 'stair_railing';
 
 export interface BuildingCostItem {
   itemId: string;
@@ -47,6 +60,7 @@ export interface BuildingBlueprint {
   id: string;
   category: BuildingCategory;
   tier: StructureMaterialTier;
+  structureSubGroup?: StructureSubGroup;
   nameEn: string;
   nameAr: string;
   descEn: string;
@@ -68,6 +82,7 @@ export interface BuildingBlueprint {
   /** Modular roof / upper piece that elevates to wall top when snapped or placed */
   isFloorPiece?: boolean;
   isRoofPiece?: boolean;
+  isRoofAccessory?: boolean;
   isHouse?: boolean;
   isWallPiece?: boolean;
   isDoorPiece?: boolean;
@@ -172,6 +187,7 @@ export type PlacementValidationReason =
   | 'slope_too_steep'
   | 'uneven_terrain'
   | 'colliding_structure'
+  | 'no_structural_support'
   | 'inside_village_protected'
   | 'blocking_road'
   | 'near_npc_spawn'

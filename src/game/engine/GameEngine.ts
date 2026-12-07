@@ -4310,11 +4310,27 @@ export class GameEngine {
   }
 
   public rotateBuildPreview(dir: 1 | -1): void {
-    const stepRad = (this.buildRotationStep * Math.PI) / 180;
-    this.buildYaw = Math.atan2(
-      Math.sin(this.buildYaw + dir * stepRad),
-      Math.cos(this.buildYaw + dir * stepRad),
-    );
+    const bp = getBlueprintById(this.selectedBlueprintId);
+    const useQuarterTurn =
+      this.buildSnapEnabled &&
+      Boolean(
+        bp &&
+          (bp.isRoofPiece ||
+            bp.isStairsPiece ||
+            bp.isFloorPiece ||
+            bp.isWallPiece ||
+            bp.isDoorPiece ||
+            bp.isWindowPiece),
+      ) &&
+      !bp?.isRoofAccessory;
+    const stepRad = useQuarterTurn
+      ? Math.PI * 0.5
+      : (this.buildRotationStep * Math.PI) / 180;
+    const nextYaw = this.buildYaw + dir * stepRad;
+    this.buildYaw = useQuarterTurn
+      ? Math.round(nextYaw / (Math.PI * 0.5)) * (Math.PI * 0.5)
+      : nextYaw;
+    this.buildYaw = Math.atan2(Math.sin(this.buildYaw), Math.cos(this.buildYaw));
     this.sound.playUiClick();
     this.updateBuildPreview();
     this.emitHud();

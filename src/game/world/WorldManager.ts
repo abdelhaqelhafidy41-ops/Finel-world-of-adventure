@@ -255,6 +255,8 @@ export class WorldManager {
   private readonly disposables: Array<{ dispose: () => void }> = [];
   private readonly queryCollidersCb = (x: number, z: number) =>
     this.queryCollidersNear(x, z);
+  private readonly queryStructuresCb = (x: number, z: number, radius: number) =>
+    this.buildings.queryStructuresNear(x, z, radius);
   private readonly isVillageClearanceCb = (x: number, z: number) =>
     this.isInsideVillageClearance(x, z);
   private readonly isSoftwareGl: boolean;
@@ -4244,6 +4246,7 @@ export class WorldManager {
       landmarks: this.landmarks,
       npcSpawns,
       queryCollidersNear: this.queryCollidersCb,
+      queryStructuresNear: this.queryStructuresCb,
       existingStructures: this.buildings.getAllStructures(),
       ...(playerPos ? { playerPos } : {}),
     };

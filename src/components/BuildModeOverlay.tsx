@@ -85,6 +85,9 @@ export const BuildModeOverlay: React.FC<BuildModeOverlayProps> = ({
   const isPortraitMobile =
     isPortrait && (showMobileControls || isAndroid || viewportWidth <= 640);
   const [mobileCatalogOpen, setMobileCatalogOpen] = useState(true);
+  const [structureSubFilter, setStructureSubFilter] = useState<
+    'all' | 'core' | 'roof' | 'stairs' | 'house'
+  >('all');
   const [defaultPermission, setDefaultPermission] =
     useState<BuildingPermissionScope>('friends');
   const itemManager = useMemo(() => new ItemManager(), []);
@@ -93,10 +96,16 @@ export const BuildModeOverlay: React.FC<BuildModeOverlayProps> = ({
     () => getBlueprintById(buildMode.selectedBlueprintId),
     [buildMode.selectedBlueprintId],
   );
-  const categoryBlueprints = useMemo(
-    () => getBlueprintsByCategory(buildMode.category),
-    [buildMode.category],
-  );
+  const categoryBlueprints = useMemo(() => {
+    const all = getBlueprintsByCategory(buildMode.category);
+    if (buildMode.category !== 'structures' || structureSubFilter === 'all') {
+      return all;
+    }
+    return all.filter((bp) => {
+      const group = bp.structureSubGroup ?? (bp.isHouse ? 'house' : 'core');
+      return group === structureSubFilter;
+    });
+  }, [buildMode.category, structureSubFilter]);
 
   const selectedName = selectedBlueprint
     ? isRtl
@@ -300,6 +309,33 @@ export const BuildModeOverlay: React.FC<BuildModeOverlayProps> = ({
                 );
               })}
             </div>
+
+            {/* Structures Sub-Filter Strip */}
+            {buildMode.category === 'structures' && (
+              <div
+                className="shrink-0 flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-1"
+                style={{ touchAction: 'pan-x' }}
+              >
+                {(['all', 'core', 'roof', 'stairs', 'house'] as const).map((sub) => {
+                  const active = structureSubFilter === sub;
+                  return (
+                    <button
+                      key={sub}
+                      type="button"
+                      data-testid={`build-subcat-${sub}`}
+                      onClick={() => setStructureSubFilter(sub)}
+                      className={`min-h-[32px] px-2.5 py-1 rounded-md border text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer shrink-0 ${
+                        active
+                          ? 'bg-[#2a4a38] border-[#7fe094]/80 text-[#ffffff]'
+                          : 'bg-[#111e17] border-white/10 text-[#9db4a2] hover:bg-[#1a2e23]'
+                      }`}
+                    >
+                      {t.buildStructureSubGroupLabels[sub]}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {/* Blueprint Cards (full-width 1-col on narrow portrait phones, 2-col on wider portrait screens) */}
             <div
@@ -669,6 +705,33 @@ export const BuildModeOverlay: React.FC<BuildModeOverlayProps> = ({
               );
             })}
           </div>
+
+          {/* Structures Sub-Filter Strip */}
+          {buildMode.category === 'structures' && (
+            <div
+              className="shrink-0 flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5"
+              style={{ touchAction: 'pan-x' }}
+            >
+              {(['all', 'core', 'roof', 'stairs', 'house'] as const).map((sub) => {
+                const active = structureSubFilter === sub;
+                return (
+                  <button
+                    key={sub}
+                    type="button"
+                    data-testid={`build-subcat-${sub}`}
+                    onClick={() => setStructureSubFilter(sub)}
+                    className={`min-h-[30px] px-2.5 py-1 rounded-md border text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer shrink-0 ${
+                      active
+                        ? 'bg-[#2a4a38] border-[#7fe094]/80 text-[#ffffff]'
+                        : 'bg-[#111e17] border-white/10 text-[#9db4a2] hover:bg-[#1a2e23]'
+                    }`}
+                  >
+                    {t.buildStructureSubGroupLabels[sub]}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* Blueprint Selector Strip */}
           <div

@@ -1576,6 +1576,7 @@ export interface UiStrings {
   buildFarmHarvestedNotice: (count: number) => string;
   buildControlsHint: string;
   buildDefaultPermLabel: string;
+  buildStructureSubGroupLabels: Record<'all' | 'core' | 'roof' | 'stairs' | 'house', string>;
   // Farming, Animals, Village Development & Trade
   farmPlotTitle: string;
   farmSoilReady: string;
@@ -2942,6 +2943,7 @@ export const UI_TEXT: Record<Language, UiStrings> = {
       slope_too_steep: 'Terrain slope is too steep',
       uneven_terrain: 'Ground is too uneven here',
       colliding_structure: 'Blocked by terrain object or structure',
+      no_structural_support: 'Needs a wall, pillar, floor, or roof support',
       inside_village_protected: 'Protected village grounds',
       blocking_road: 'Cannot block village roads or trails',
       near_npc_spawn: 'Too close to an NPC station',
@@ -2982,6 +2984,13 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     buildFarmHarvestedNotice: (count) => `Harvested Golden Wheat ×${count}!`,
     buildControlsHint: 'R Rotate · Tab Snap · F / Click Place · B Exit',
     buildDefaultPermLabel: 'Access',
+    buildStructureSubGroupLabels: {
+      all: 'All',
+      core: 'Foundations & Walls',
+      roof: 'Roofs',
+      stairs: 'Stairs',
+      house: 'Houses & Towers',
+    },
     farmPlotTitle: 'Farm Bed Management',
     farmSoilReady: 'Fertile Tilled Soil',
     farmSoilUntilled: 'Untilled Soil — Till before planting',
@@ -4375,6 +4384,7 @@ export const UI_TEXT: Record<Language, UiStrings> = {
       slope_too_steep: 'انحدار الأرض شديد جدًا هنا',
       uneven_terrain: 'الأرض غير مستوية بما يكفي',
       colliding_structure: 'يعترضه عائق أو منشأ آخر',
+      no_structural_support: 'يتطلب جدارًا أو عمودًا أو أرضية أو سقفًا داعمًا',
       inside_village_protected: 'منطقة قرية محمية',
       blocking_road: 'لا يمكن سد طرق القرية أو مساراتها',
       near_npc_spawn: 'قريب جدًا من موقع أحد الشخصيات',
@@ -4415,6 +4425,13 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     buildFarmHarvestedNotice: (count) => `تم حصاد قمح ذهبي ×${count}!`,
     buildControlsHint: 'R تدوير · Tab التقاط · F / نقر للتثبيت · B خروج',
     buildDefaultPermLabel: 'الصلاحية',
+    buildStructureSubGroupLabels: {
+      all: 'الكل',
+      core: 'الأساسات والجدران',
+      roof: 'الأسقف',
+      stairs: 'السلالم',
+      house: 'المنازل والأبراج',
+    },
     farmPlotTitle: 'إدارة الحوض الزراعي',
     farmSoilReady: 'تربة محروثة وجاهزة للزراعة',
     farmSoilUntilled: 'تربة غير محروثة — احرثها قبل البذر',

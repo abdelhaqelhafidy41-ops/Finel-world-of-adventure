@@ -100,6 +100,33 @@ export class BuildingManager {
     return this.structures.get(id);
   }
 
+  public queryStructuresNear(x: number, z: number, radius = 22): PlayerBuiltStructure[] {
+    const out: PlayerBuiltStructure[] = [];
+    const seen = new Set<string>();
+    const minC = worldToChunkCoords(x - radius, z - radius, 120);
+    const maxC = worldToChunkCoords(x + radius, z + radius, 120);
+    const maxDistSq = (radius + 10) * (radius + 10);
+
+    for (let cz = minC.cz; cz <= maxC.cz; cz++) {
+      for (let cx = minC.cx; cx <= maxC.cx; cx++) {
+        const ids = this.chunkIndex.get(toChunkKey(cx, cz));
+        if (!ids) continue;
+        ids.forEach((id) => {
+          if (seen.has(id)) return;
+          seen.add(id);
+          const st = this.structures.get(id);
+          if (!st) return;
+          const dx = st.x - x;
+          const dz = st.z - z;
+          if (dx * dx + dz * dz <= maxDistSq) {
+            out.push(st);
+          }
+        });
+      }
+    }
+    return out;
+  }
+
   public getStructureByDoorId(doorId: string): PlayerBuiltStructure | undefined {
     const sid = this.doorToStructure.get(doorId);
     return sid ? this.structures.get(sid) : undefined;
@@ -895,9 +922,9 @@ export class BuildingManager {
     const sly = ly * sy;
     const slz = lz * sz;
     return {
-      x: baseX + slx * cos - slz * sin,
+      x: baseX + slx * cos + slz * sin,
       y: baseY + sly,
-      z: baseZ + slx * sin + slz * cos,
+      z: baseZ - slx * sin + slz * cos,
     };
   }
 
@@ -1006,20 +1033,132 @@ export class BuildingManager {
         colliderOwnerKey,
       );
     } else if (bp.isRoofPiece) {
-      this.callbacks.registerCollider(
-        {
-          kind: 'box',
-          x: st.x,
-          z: st.z,
-          halfW: bp.width * 0.52 * asx,
-          halfD: bp.depth * 0.52 * asz,
-          minY: st.y,
-          maxY: st.y + bp.height * asy,
-          yaw: st.yaw,
-          tag: 'roof',
-        },
-        colliderOwnerKey,
-      );
+      if (bp.id === 'wood-flat-roof' || bp.id === 'stone-flat-roof') {
+        this.callbacks.registerCollider(
+          {
+            kind: 'box',
+            x: st.x,
+            z: st.z,
+            halfW: bp.width * 0.5 * asx,
+            halfD: bp.depth * 0.5 * asz,
+            minY: st.y,
+            maxY: st.y + bp.height * asy,
+            yaw: st.yaw,
+            walkableTop: true,
+            tag: 'roof',
+          },
+          colliderOwnerKey,
+        );
+      } else if (!bp.isRoofAccessory || bp.id === 'roof-cap' || bp.id === 'roof-overhang') {
+        this.callbacks.registerCollider(
+          {
+            kind: 'box',
+            x: st.x,
+            z: st.z,
+            halfW: bp.width * 0.52 * asx,
+            halfD: bp.depth * 0.52 * asz,
+            minY: st.y,
+            maxY: st.y + bp.height * asy,
+            yaw: st.yaw,
+            tag: 'roof',
+          },
+          colliderOwnerKey,
+        );
+      }
+    } else if (bp.isStairsPiece) {
+      if (bp.id === 'corner-stairs') {
+        const midY = 1.55 * asy;
+        const lowPos = this.toWorldPos(st.x, st.y, st.z, st.yaw, -0.9, 0, 0.9, asx, asy, asz);
+        this.callbacks.registerCollider(
+          {
+            kind: 'box',
+            x: lowPos.x,
+            z: lowPos.z,
+            halfW: 0.86 * asx,
+            halfD: 0.9 * asz,
+            minY: st.y - 0.3 * asy,
+            maxY: st.y + midY,
+            yaw: st.yaw,
+            walkableTop: true,
+            slopeStartY: st.y + midY,
+            slopeEndY: st.y,
+            tag: 'floor',
+          },
+          colliderOwnerKey,
+        );
+        const midPos = this.toWorldPos(st.x, st.y, st.z, st.yaw, -0.9, 0, -0.9, asx, asy, asz);
+        this.callbacks.registerCollider(
+          {
+            kind: 'box',
+            x: midPos.x,
+            z: midPos.z,
+            halfW: 0.92 * asx,
+            halfD: 0.92 * asz,
+            minY: st.y - 0.3 * asy,
+            maxY: st.y + midY,
+            yaw: st.yaw,
+            walkableTop: true,
+            tag: 'floor',
+          },
+          colliderOwnerKey,
+        );
+        const upPos = this.toWorldPos(st.x, st.y, st.z, st.yaw, 0.9, 0, -0.9, asx, asy, asz);
+        this.callbacks.registerCollider(
+          {
+            kind: 'box',
+            x: upPos.x,
+            z: upPos.z,
+            halfW: 0.86 * asx,
+            halfD: 0.9 * asz,
+            minY: st.y,
+            maxY: st.y + bp.height * asy,
+            yaw: st.yaw - Math.PI * 0.5,
+            walkableTop: true,
+            slopeStartY: st.y + bp.height * asy,
+            slopeEndY: st.y + midY,
+            tag: 'floor',
+          },
+          colliderOwnerKey,
+        );
+      } else {
+        const treadHalfW = bp.id === 'wide-wood-stairs' ? 1.52 : bp.width * 0.5;
+        this.callbacks.registerCollider(
+          {
+            kind: 'box',
+            x: st.x,
+            z: st.z,
+            halfW: treadHalfW * asx,
+            halfD: bp.depth * 0.5 * asz,
+            minY: st.y - 0.3 * asy,
+            maxY: st.y + bp.height * asy,
+            yaw: st.yaw,
+            walkableTop: true,
+            slopeStartY: st.y + bp.height * asy,
+            slopeEndY: st.y,
+            tag: 'floor',
+          },
+          colliderOwnerKey,
+        );
+        if (bp.id === 'wide-wood-stairs') {
+          for (const sx of [-1.62, 1.62]) {
+            const railPos = this.toWorldPos(st.x, st.y, st.z, st.yaw, sx, 0, 0, asx, asy, asz);
+            this.callbacks.registerCollider(
+              {
+                kind: 'box',
+                x: railPos.x,
+                z: railPos.z,
+                halfW: 0.08 * asx,
+                halfD: bp.depth * 0.5 * asz,
+                minY: st.y,
+                maxY: st.y + bp.height * asy + 0.95,
+                yaw: st.yaw,
+                tag: 'wall',
+              },
+              colliderOwnerKey,
+            );
+          }
+        }
+      }
     } else if (bp.isDoorPiece && bp.doorOffset) {
       const openingHalfW = bp.doorOffset.halfW * asx;
       const sideHalfW = Math.max(0.25 * asx, (bp.width * 0.5 * asx - openingHalfW) * 0.5);
@@ -1052,7 +1191,7 @@ export class BuildingManager {
           minY: st.y - 0.3 * asy,
           maxY: st.y + bp.height * asy,
           yaw: st.yaw,
-          walkableTop: Boolean(bp.isStairsPiece),
+          walkableTop: false,
           tag: bp.isWallPiece ? 'wall' : 'prop',
         },
         colliderOwnerKey,
