@@ -1757,6 +1757,14 @@ export interface UiStrings {
   transportNeedFoodNotice: (foodHint: string) => string;
   transportDismountBlockedNotice: string;
   transportBusyOtherPlayerNotice: string;
+  transportAnimalFullNotice: string;
+  transportCartFullNotice: string;
+  transportSeatUnavailableNotice: string;
+  transportPromotedDriverNotice: string;
+  transportDriverRoleTag: string;
+  transportPassengerRoleTag: string;
+  transportCartPassengerLabel: string;
+  transportSeatsTag: (used: number, cap: number) => string;
   startupDiagNone: string;
   startupDiagStatusInit: string;
   startupDiagStatusReady: string;
@@ -3203,6 +3211,14 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     transportNeedFoodNotice: (foodHint) => `Carry preferred food (${foodHint}) to feed or tame this animal.`,
     transportDismountBlockedNotice: 'Find a clear, flat spot before dismounting.',
     transportBusyOtherPlayerNotice: 'Another traveler is currently handling that mount or cart.',
+    transportAnimalFullNotice: 'This animal is full.',
+    transportCartFullNotice: 'This cart is full.',
+    transportSeatUnavailableNotice: 'Seat unavailable.',
+    transportPromotedDriverNotice: 'You are now at the reins.',
+    transportDriverRoleTag: 'Driver',
+    transportPassengerRoleTag: 'Passenger',
+    transportCartPassengerLabel: 'Riding in Cart',
+    transportSeatsTag: (used, cap) => `Seats ${used}/${cap}`,
   },
   ar: {
     gameTitle: 'عالم المغامرة',
@@ -4628,5 +4644,13 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     transportNeedFoodNotice: (foodHint) => `احمل طعامًا مناسبًا (${foodHint}) لإطعام الحيوان وترويضه.`,
     transportDismountBlockedNotice: 'ابحث عن بقعة مستوية خالية من العوائق للنزول.',
     transportBusyOtherPlayerNotice: 'لاعب آخر يستخدم هذه الدابة أو العربة حاليًا.',
+    transportAnimalFullNotice: 'هذا الحيوان ممتلئ.',
+    transportCartFullNotice: 'هذه العربة ممتلئة.',
+    transportSeatUnavailableNotice: 'المقعد غير متاح.',
+    transportPromotedDriverNotice: 'أصبحت الآن تقود المركبة.',
+    transportDriverRoleTag: 'السائق',
+    transportPassengerRoleTag: 'راكب',
+    transportCartPassengerLabel: 'ركوب في العربة',
+    transportSeatsTag: (used, cap) => `المقاعد ${used}/${cap}`,
   },
 };

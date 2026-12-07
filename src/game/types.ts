@@ -102,6 +102,10 @@ export interface TransportHudSnapshot {
     cargoUsed: number;
     cargoSlots: number;
     pullingCartSize?: CartSizeClass | null;
+    seatIndex?: number;
+    seatRole?: 'driver' | 'passenger';
+    seatOccupiedCount?: number;
+    seatCapacity?: number;
   } | null;
   leashedAnimal: {
     id: string;
@@ -124,10 +128,17 @@ export interface TransportHudSnapshot {
     overloaded: boolean;
     usedSlots: number;
     totalSlots: number;
+    seatIndex?: number;
+    seatRole?: 'driver' | 'passenger';
+    seatOccupiedCount?: number;
+    seatCapacity?: number;
   } | null;
   nearbyTargetLabel: string | null;
   nearbyTargetLabelAr: string | null;
   nearbyTargetMeta: string | null;
+  nearbySeatOccupied?: number;
+  nearbySeatCapacity?: number;
+  nearbyTargetFull?: boolean;
   actions: TransportHudActionButton[];
 }
 

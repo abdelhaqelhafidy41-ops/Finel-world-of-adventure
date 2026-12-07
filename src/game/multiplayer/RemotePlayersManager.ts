@@ -51,6 +51,8 @@ export interface InterpolatedRemoteSample {
   mountedAnimalId: string | null;
   mountPose: 'riding' | 'cart' | null;
   drivenCartId: string | null;
+  mountSeatIndex: number | null;
+  mountRole: 'driver' | 'passenger' | null;
   isDead: boolean;
   isExtrapolating: boolean;
 }
@@ -223,6 +225,15 @@ export class RemoteSnapshotInterpolator {
     const movementState = active.movementState ?? this.inferMovementState(active, horizontalSpeed);
     const bowCharge = THREE.MathUtils.lerp(sa.bowCharge ?? 0, sb.bowCharge ?? 0, t);
 
+    const mountSeatIndex =
+      typeof active.mountSeatIndex === 'number' ? active.mountSeatIndex : null;
+    const mountRole: 'driver' | 'passenger' | null =
+      active.mountRole === 'driver' || active.mountRole === 'passenger'
+        ? active.mountRole
+        : mountSeatIndex !== null
+          ? (mountSeatIndex === 0 ? 'driver' : 'passenger')
+          : null;
+
     if (out) {
       out.x = THREE.MathUtils.lerp(sa.x, sb.x, t);
       out.y = THREE.MathUtils.lerp(sa.y, sb.y, t);
@@ -246,6 +257,8 @@ export class RemoteSnapshotInterpolator {
       out.mountedAnimalId = active.mountedAnimalId ?? null;
       out.mountPose = active.mountPose ?? null;
       out.drivenCartId = active.drivenCartId ?? null;
+      out.mountSeatIndex = mountSeatIndex;
+      out.mountRole = mountRole;
       out.isDead = Boolean(active.isDead);
       out.isExtrapolating = false;
       return out;
@@ -274,6 +287,8 @@ export class RemoteSnapshotInterpolator {
       mountedAnimalId: active.mountedAnimalId ?? null,
       mountPose: active.mountPose ?? null,
       drivenCartId: active.drivenCartId ?? null,
+      mountSeatIndex,
+      mountRole,
       isDead: Boolean(active.isDead),
       isExtrapolating: false,
     };
@@ -337,6 +352,13 @@ export class RemoteSnapshotInterpolator {
       out.mountedAnimalId = state.mountedAnimalId ?? null;
       out.mountPose = state.mountPose ?? null;
       out.drivenCartId = state.drivenCartId ?? null;
+      out.mountSeatIndex = typeof state.mountSeatIndex === 'number' ? state.mountSeatIndex : null;
+      out.mountRole =
+        state.mountRole === 'driver' || state.mountRole === 'passenger'
+          ? state.mountRole
+          : typeof state.mountSeatIndex === 'number'
+            ? (state.mountSeatIndex === 0 ? 'driver' : 'passenger')
+            : null;
       out.isDead = Boolean(state.isDead);
       out.isExtrapolating = extrapSec > 0.001;
       return out;
@@ -365,6 +387,13 @@ export class RemoteSnapshotInterpolator {
       mountedAnimalId: state.mountedAnimalId ?? null,
       mountPose: state.mountPose ?? null,
       drivenCartId: state.drivenCartId ?? null,
+      mountSeatIndex: typeof state.mountSeatIndex === 'number' ? state.mountSeatIndex : null,
+      mountRole:
+        state.mountRole === 'driver' || state.mountRole === 'passenger'
+          ? state.mountRole
+          : typeof state.mountSeatIndex === 'number'
+            ? (state.mountSeatIndex === 0 ? 'driver' : 'passenger')
+            : null,
       isDead: Boolean(state.isDead),
       isExtrapolating: extrapSec > 0.001,
     };
@@ -456,6 +485,13 @@ export class RemotePlayersManager {
   private readonly boltFletchMat: THREE.MeshStandardMaterial;
   private localPlayerId: string | null = null;
   private showPlayerNames = true;
+  private transportSeatPoseResolver?: (opts: {
+    playerId: string;
+    mountedAnimalId: string | null;
+    drivenCartId: string | null;
+    mountSeatIndex: number | null;
+    mountRole: 'driver' | 'passenger' | null;
+  }) => { x: number; y: number; z: number; yaw: number } | null;
   private readonly remoteSampleScratch: InterpolatedRemoteSample = {
     x: 0,
     y: 0,
@@ -479,6 +515,8 @@ export class RemotePlayersManager {
     mountedAnimalId: null,
     mountPose: null,
     drivenCartId: null,
+    mountSeatIndex: null,
+    mountRole: null,
     isDead: false,
     isExtrapolating: false,
   };
@@ -558,6 +596,18 @@ export class RemotePlayersManager {
     for (const entity of this.entities.values()) {
       entity.nameplateSprite.visible = enabled;
     }
+  }
+
+  public setTransportSeatWorldPoseResolver(
+    resolver: (opts: {
+      playerId: string;
+      mountedAnimalId: string | null;
+      drivenCartId: string | null;
+      mountSeatIndex: number | null;
+      mountRole: 'driver' | 'passenger' | null;
+    }) => { x: number; y: number; z: number; yaw: number } | null,
+  ): void {
+    this.transportSeatPoseResolver = resolver;
   }
 
   public getRemotePlayerCount(): number {
@@ -985,8 +1035,27 @@ export class RemotePlayersManager {
         sample.pitch,
       );
 
-      const groundY = groundHeightAt(entity.displayPos.x, entity.displayPos.z);
       const isDead = entity.isDead || sample.isDead;
+      const isMountedRiding = !isDead && sample.mountPose === 'riding';
+      const isDrivingCart = !isDead && sample.mountPose === 'cart';
+
+      if ((isMountedRiding || isDrivingCart) && this.transportSeatPoseResolver) {
+        const resolvedPose = this.transportSeatPoseResolver({
+          playerId: entity.playerId,
+          mountedAnimalId: sample.mountedAnimalId,
+          drivenCartId: sample.drivenCartId,
+          mountSeatIndex: sample.mountSeatIndex,
+          mountRole: sample.mountRole,
+        });
+        if (resolvedPose) {
+          entity.displayPos.set(resolvedPose.x, resolvedPose.y, resolvedPose.z);
+          entity.displayYaw = resolvedPose.yaw;
+          entity.character.root.position.copy(entity.displayPos);
+          entity.character.root.rotation.y = entity.displayYaw;
+        }
+      }
+
+      const groundY = groundHeightAt(entity.displayPos.x, entity.displayPos.z);
       const remoteWaterDepth = Math.max(0, WATER_LEVEL - groundY);
       const remoteSubmerged = Math.max(0, WATER_LEVEL - entity.displayPos.y);
       const remoteSwimming =
@@ -999,16 +1068,18 @@ export class RemotePlayersManager {
           : sample.movementState;
       const horizSpeed = isDead ? 0 : sample.horizontalSpeed;
 
-      const isMountedRiding = !isDead && sample.mountPose === 'riding';
-      const isDrivingCart = !isDead && sample.mountPose === 'cart';
+      const isPassengerRole =
+        sample.mountRole === 'passenger' ||
+        (typeof sample.mountSeatIndex === 'number' && sample.mountSeatIndex > 0);
       entity.character.setMountPose(
         isMountedRiding || isDrivingCart
           ? {
               active: true,
               inCart: isDrivingCart,
+              isPassenger: isPassengerRole,
               speedRatio: Math.min(1, horizSpeed / 9.5),
             }
-          : { active: false, inCart: false, speedRatio: 0 },
+          : { active: false, inCart: false, isPassenger: false, speedRatio: 0 },
       );
 
       entity.character.updateAnimation(

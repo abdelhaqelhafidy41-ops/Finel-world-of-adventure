@@ -686,6 +686,62 @@ export const SERVER_NPC_MAX_HP: Record<string, number> = {
   default: 100,
 };
 
+export type TransportSeatRole = 'driver' | 'passenger';
+
+export interface TransportSeatAssignment {
+  seatIndex: number;
+  playerId: string;
+  role: TransportSeatRole;
+}
+
+export const ANIMAL_SEAT_CAPACITIES: Record<string, number> = {
+  horse: 2,
+  pony: 2,
+  donkey: 2,
+  mule: 2,
+  camel: 2,
+  dromedary: 2,
+  elephant: 2,
+  ox: 1,
+  bull: 1,
+  water_buffalo: 1,
+  reindeer: 1,
+  elk: 1,
+  moose: 1,
+  zebra: 1,
+  giraffe: 1,
+};
+
+export function getAuthoritativeAnimalCapacity(species: string): number {
+  const clean = species.trim().toLowerCase();
+  const cap = ANIMAL_SEAT_CAPACITIES[clean];
+  return typeof cap === 'number' && cap > 0 ? cap : 0;
+}
+
+export function isAuthoritativeAnimalRideable(species: string): boolean {
+  return getAuthoritativeAnimalCapacity(species) > 0;
+}
+
+export interface AuthoritativeCartSpec {
+  sizeClass: 'small' | 'medium' | 'large';
+  seatCapacity: number;
+  minPullers: number;
+  maxPullers: number;
+  requiredAnimalCount: number;
+}
+
+export const CART_SEAT_CAPACITIES: Record<'small' | 'medium' | 'large', AuthoritativeCartSpec> = {
+  small: { sizeClass: 'small', seatCapacity: 4, minPullers: 1, maxPullers: 1, requiredAnimalCount: 1 },
+  medium: { sizeClass: 'medium', seatCapacity: 4, minPullers: 1, maxPullers: 2, requiredAnimalCount: 1 },
+  large: { sizeClass: 'large', seatCapacity: 4, minPullers: 2, maxPullers: 4, requiredAnimalCount: 2 },
+};
+
+export function getAuthoritativeCartSpec(sizeClass: string): AuthoritativeCartSpec {
+  if (sizeClass === 'large') return CART_SEAT_CAPACITIES.large;
+  if (sizeClass === 'medium') return CART_SEAT_CAPACITIES.medium;
+  return CART_SEAT_CAPACITIES.small;
+}
+
 export interface ServerItemSpec {
   id: string;
   maxStack: number;
@@ -1486,6 +1542,10 @@ export interface SyncedTamedAnimalState {
   ownershipState: string;
   ownerPlayerId: string | null;
   riderPlayerId: string | null;
+  capacity?: number;
+  driverPlayerId?: string | null;
+  passengerPlayerIds?: string[];
+  seatAssignments?: TransportSeatAssignment[];
   leaderPlayerId: string | null;
   cartId: string | null;
   ageStage: 'young' | 'adult';
@@ -1511,6 +1571,9 @@ export interface SyncedCartState {
   yaw: number;
   ownerPlayerId: string | null;
   driverPlayerId: string | null;
+  capacity?: number;
+  passengerPlayerIds?: string[];
+  seatAssignments?: TransportSeatAssignment[];
   hitchedAnimalIds: string[];
   inventory: Array<{ itemId: string; quantity: number } | null>;
 }
@@ -1732,6 +1795,8 @@ export interface PlayerNetworkState {
   mountedAnimalId?: string | null;
   mountPose?: 'riding' | 'cart' | null;
   drivenCartId?: string | null;
+  mountSeatIndex?: number | null;
+  mountRole?: TransportSeatRole | null;
   seq?: number;
   // Server-stamped authoritative fields (stripped/rejected if sent by clients)
   networkEntityId?: string;
@@ -2002,6 +2067,11 @@ export const CLIENT_COORDINATE_EVENTS = new Set<string>([
   'CART_HITCH',
   'CART_DRIVER_LOCK',
   'TRANSPORT_CARGO_TRANSFER',
+  'MOUNT_REQUEST',
+  'DISMOUNT_REQUEST',
+  'CART_ENTER_REQUEST',
+  'CART_EXIT_REQUEST',
+  'TRANSPORT_VEHICLE_SYNC',
 ]);
 
 export const SERVER_ONLY_GAME_EVENTS = new Set<string>([
@@ -2015,6 +2085,15 @@ export const SERVER_ONLY_GAME_EVENTS = new Set<string>([
   'LOOT_GRANTED',
   'BOSS_STATE_UPDATED',
   'COOP_QUEST_UPDATED',
+  'MOUNT_ACCEPTED',
+  'MOUNT_REJECTED',
+  'DRIVER_CHANGED',
+  'PASSENGER_JOINED',
+  'PASSENGER_LEFT',
+  'CART_ENTERED',
+  'CART_EXITED',
+  'CART_DRIVER_CHANGED',
+  'CART_ATTACHMENT_CHANGED',
 ]);
 
 export const ALLOWED_GAME_EVENTS = new Set<string>([
@@ -2248,6 +2327,23 @@ function parseCorePlayerMotionFields(
       state.drivenCartId = cleanCart;
     }
   }
+  if (obj.mountSeatIndex === null) {
+    state.mountSeatIndex = null;
+  } else if (
+    typeof obj.mountSeatIndex === 'number' &&
+    Number.isInteger(obj.mountSeatIndex) &&
+    obj.mountSeatIndex >= 0 &&
+    obj.mountSeatIndex <= 7
+  ) {
+    state.mountSeatIndex = obj.mountSeatIndex;
+  }
+  if (
+    obj.mountRole === null ||
+    obj.mountRole === 'driver' ||
+    obj.mountRole === 'passenger'
+  ) {
+    state.mountRole = obj.mountRole;
+  }
   if (typeof obj.seq === 'number' && Number.isInteger(obj.seq) && obj.seq >= 0) {
     state.seq = obj.seq;
   }
@@ -2352,7 +2448,9 @@ export function validateGameEventPayload(
     if (!obj.data || typeof obj.data !== 'object' || Array.isArray(obj.data)) {
       return { ok: false, reason: 'GAME_EVENT data must be a flat record.' };
     }
-    const entries = Object.entries(obj.data as Record<string, unknown>).slice(0, 18);
+    const maxEntries = allowServerBroadcastFields ? 24 : 18;
+    const maxStringLen = allowServerBroadcastFields ? 1024 : 160;
+    const entries = Object.entries(obj.data as Record<string, unknown>).slice(0, maxEntries);
     for (const [key, val] of entries) {
       if (key.length === 0 || key.length > 32) continue;
       if (!allowServerBroadcastFields) {
@@ -2371,7 +2469,7 @@ export function validateGameEventPayload(
         }
       }
       if (typeof val === 'string') {
-        sanitizedData[key] = val.slice(0, 160);
+        sanitizedData[key] = val.slice(0, maxStringLen);
       } else if (typeof val === 'number' && Number.isFinite(val)) {
         if (
           (key === 'x' || key === 'z' || key === 'originX' || key === 'originZ') &&

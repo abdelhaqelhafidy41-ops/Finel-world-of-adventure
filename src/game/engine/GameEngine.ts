@@ -96,6 +96,9 @@ import { AnimalLeashSystem } from '../wildlife/AnimalLeashSystem';
 import {
   AnimalCartSystem,
   CART_SPECS,
+  computeCartSeatWorldPose,
+  getCartOccupiedSeatCount,
+  isCartFull,
   type WorldCartEntity,
 } from '../wildlife/AnimalCartSystem';
 import {
@@ -216,6 +219,7 @@ import {
   type SyncedCartState,
   type SyncedEntityDelta,
   type SyncedTamedAnimalState,
+  type TransportSeatAssignment,
   type VillageDevelopmentSyncRecord,
   type WorldSettingsPermission,
 } from '../../../shared/multiplayerProtocol';
@@ -486,6 +490,8 @@ export class GameEngine {
   private isApplyingRemoteTimeWeather = false;
   private isApplyingRemoteWorldEvent = false;
   private lastSyncedWeatherState = '';
+  private transportVehicleSyncTimer = 0;
+  private readonly _remoteSeatPosScratch = new THREE.Vector3();
   private worldSettingsPermission: WorldSettingsPermission = 'HOST_ONLY';
   private lastInteractedBed: { id: string; x: number; z: number } | null = null;
   private hasAppliedInitialSpawnSnapshot = false;
@@ -6592,6 +6598,12 @@ export class GameEngine {
     this.mpPendingShootFlag = false;
     this.mpPendingAnimState = undefined;
     this.lastSyncedWeatherState = '';
+    this.transportVehicleSyncTimer = 0;
+    if (this.world) {
+      for (const a of this.world.wildlife.getAnimals()) {
+        a.isRemotelyDrivenMount = false;
+      }
+    }
     this.lastInteractedBed = null;
     this.hasAppliedInitialSpawnSnapshot = false;
     this.cachedPartyState = { party: null, pendingInvites: [], outgoingInvites: [] };
@@ -6811,6 +6823,47 @@ export class GameEngine {
       this.isSoftwareGl,
     );
     this.remotePlayersManager.setShowPlayerNames(this.showPlayerNamesSetting);
+    this.remotePlayersManager.setTransportSeatWorldPoseResolver((opts) => {
+      if (opts.mountedAnimalId && this.world) {
+        const animal = this.world.wildlife.getAnimalById(opts.mountedAnimalId);
+        if (animal && !animal.isDead) {
+          const authIdx = animal.getPlayerSeatIndex(opts.playerId);
+          const seatIdx =
+            typeof opts.mountSeatIndex === 'number' && opts.mountSeatIndex >= 0
+              ? opts.mountSeatIndex
+              : authIdx >= 0
+                ? authIdx
+                : 0;
+          animal.getSeatWorldPosition(seatIdx, this._remoteSeatPosScratch);
+          return {
+            x: this._remoteSeatPosScratch.x,
+            y: this._remoteSeatPosScratch.y - 0.62,
+            z: this._remoteSeatPosScratch.z,
+            yaw: animal.yaw,
+          };
+        }
+      }
+      if (opts.drivenCartId && this.animalCartSystem) {
+        const cart = this.animalCartSystem.getCartById(opts.drivenCartId);
+        if (cart) {
+          const authIdx = cart.seatAssignments.indexOf(opts.playerId);
+          const seatIdx =
+            typeof opts.mountSeatIndex === 'number' && opts.mountSeatIndex >= 0
+              ? opts.mountSeatIndex
+              : authIdx >= 0
+                ? authIdx
+                : 0;
+          const pose = computeCartSeatWorldPose(cart, seatIdx, this._remoteSeatPosScratch);
+          return {
+            x: pose.position.x,
+            y: pose.position.y,
+            z: pose.position.z,
+            yaw: pose.yaw,
+          };
+        }
+      }
+      return null;
+    });
     this.remotePlayersManager.syncRoster(players, localPlayerId);
     const initialPartyState = this.multiplayerService?.getPartyState?.() ?? {
       party: null,
@@ -7172,10 +7225,10 @@ export class GameEngine {
           this.callbacks.onWorldNotice(ev.message);
         } else if (ev.code === 'TRANSPORT_LOCKED') {
           const pid = this.getTransportPlayerId();
-          if (this.animalMountSystem?.isMounted() || this.animalCartSystem?.getActiveDrivenCart(pid)) {
-            this.animalMountSystem?.restoreMountedAnimalId(null, pid);
-            if (this.animalCartSystem?.getActiveDrivenCart(pid)) {
-              this.animalCartSystem.exitDriverSeat(pid);
+          if (this.animalMountSystem?.isMounted() || this.animalCartSystem?.getActiveSeatedCart(pid)) {
+            this.animalMountSystem?.dismount(pid);
+            if (this.animalCartSystem?.getActiveSeatedCart(pid)) {
+              this.animalCartSystem.exitSeat(pid);
             }
             this.controller?.clearMountedPose();
           }
@@ -7583,8 +7636,14 @@ export class GameEngine {
     if (this.isLocalMultiplayerHost()) return;
 
     if (payload.entities.length > 0) {
+      const localPid = this.getTransportPlayerId();
       const npcDeltas = payload.entities.filter((e) => e.kind === 'npc');
-      const animalDeltas = payload.entities.filter((e) => e.kind === 'animal');
+      const animalDeltas = payload.entities.filter((e) => {
+        if (e.kind !== 'animal') return false;
+        const existing = this.world.wildlife.getAnimalById(e.id);
+        if (existing && existing.getDriverPlayerId() === localPid) return false;
+        return true;
+      });
       const enemyDeltas = payload.entities.filter((e) => e.kind === 'enemy');
       if (npcDeltas.length > 0) this.world.npcs.applySyncDeltas(npcDeltas);
       if (animalDeltas.length > 0) this.world.wildlife.applySyncDeltas(animalDeltas);
@@ -8408,6 +8467,52 @@ export class GameEngine {
 
       case 'ANIMAL_MOUNT_LOCK': {
         this.applyRemoteAnimalMountLock(senderPlayerId, data);
+        break;
+      }
+
+      case 'MOUNT_ACCEPTED':
+      case 'PASSENGER_JOINED': {
+        this.applyRemoteTransportSeatJoined(data);
+        break;
+      }
+
+      case 'PASSENGER_LEFT': {
+        this.applyRemoteAnimalPassengerLeft(data);
+        break;
+      }
+
+      case 'DRIVER_CHANGED': {
+        this.applyRemoteAnimalDriverChanged(data);
+        break;
+      }
+
+      case 'CART_ENTERED': {
+        this.applyRemoteCartSeatEntered(data);
+        break;
+      }
+
+      case 'CART_EXITED': {
+        this.applyRemoteCartSeatExited(data);
+        break;
+      }
+
+      case 'CART_DRIVER_CHANGED': {
+        this.applyRemoteCartDriverChanged(data);
+        break;
+      }
+
+      case 'CART_ATTACHMENT_CHANGED': {
+        this.applyRemoteCartAttachmentChanged(data);
+        break;
+      }
+
+      case 'MOUNT_REJECTED': {
+        this.applyRemoteMountRejected(data);
+        break;
+      }
+
+      case 'TRANSPORT_VEHICLE_SYNC': {
+        this.applyRemoteTransportVehicleSync(senderPlayerId, data);
         break;
       }
 
@@ -10495,7 +10600,7 @@ export class GameEngine {
     if (crouchPressed && !this.buildModeActive && !this.isSleeping) {
       if (
         this.animalMountSystem?.isMounted() ||
-        this.animalCartSystem?.getActiveDrivenCart(this.getTransportPlayerId())
+        this.animalCartSystem?.getActiveSeatedCart(this.getTransportPlayerId())
       ) {
         this.dismountOrExitCart();
       }
@@ -10525,14 +10630,22 @@ export class GameEngine {
         grounded: cartPose.grounded,
         hasLeadRope,
         inCart: true,
-        hipPitch: -1.12,
-        spineLean: 0.05,
-        straddleAngle: 0.14,
+        isPassenger: cartPose.role === 'passenger',
+        hipPitch: cartPose.hipPitch,
+        spineLean: cartPose.spineLean,
+        straddleAngle: cartPose.straddleAngle,
         cameraEyeLift: cartPose.cameraEyeLift,
         cameraDistanceFactor: cartPose.cameraDistanceFactor,
       });
     } else if (this.animalMountSystem?.isMounted()) {
-      const mountPose = this.animalMountSystem.stepMountedRiding(dt, input, camYaw, 1, 0);
+      const mountPose = this.animalMountSystem.stepMountedRiding(
+        dt,
+        input,
+        camYaw,
+        1,
+        0,
+        transportPid,
+      );
       if (mountPose) {
         this.controller.updateMounted(dt, input, {
           seatX: mountPose.seatX,
@@ -10546,6 +10659,7 @@ export class GameEngine {
           verticalVel: mountPose.verticalVel,
           hasLeadRope,
           inCart: false,
+          isPassenger: mountPose.role === 'passenger',
           straddleAngle: mountPose.straddleAngle,
           hipPitch: mountPose.hipPitch,
           spineLean: mountPose.spineLean,
@@ -10557,6 +10671,40 @@ export class GameEngine {
       }
     } else {
       this.controller.update(dt, input);
+    }
+
+    if (this.multiplayerSessionActive && this.multiplayerService) {
+      this.transportVehicleSyncTimer += dt;
+      if (this.transportVehicleSyncTimer >= 0.05) {
+        const activeSeatedCart = this.animalCartSystem?.getActiveSeatedCart(transportPid) ?? null;
+        const activeMount = this.animalMountSystem?.getActiveMount() ?? null;
+        if (cartPose && cartPose.role === 'driver' && activeSeatedCart) {
+          this.transportVehicleSyncTimer = 0;
+          const c = activeSeatedCart.cart;
+          this.multiplayerService.sendGameEvent('TRANSPORT_VEHICLE_SYNC', {
+            targetKind: 'cart',
+            targetId: c.id,
+            x: Math.round(c.position.x * 1000) / 1000,
+            y: Math.round(c.position.y * 1000) / 1000,
+            z: Math.round(c.position.z * 1000) / 1000,
+            yaw: Math.round(c.yaw * 1000) / 1000,
+            pitch: Math.round(c.pitch * 1000) / 1000,
+            speed: Math.round(c.speed * 100) / 100,
+          });
+        } else if (!cartPose && activeMount && activeMount.getDriverPlayerId() === transportPid) {
+          this.transportVehicleSyncTimer = 0;
+          const spd = Math.hypot(activeMount.velocity.x, activeMount.velocity.z);
+          this.multiplayerService.sendGameEvent('TRANSPORT_VEHICLE_SYNC', {
+            targetKind: 'animal',
+            targetId: activeMount.id,
+            x: Math.round(activeMount.position.x * 1000) / 1000,
+            y: Math.round(activeMount.position.y * 1000) / 1000,
+            z: Math.round(activeMount.position.z * 1000) / 1000,
+            yaw: Math.round(activeMount.yaw * 1000) / 1000,
+            speed: Math.round(spd * 100) / 100,
+          });
+        }
+      }
     }
 
     if (this.animalLeashSystem) {
@@ -11362,18 +11510,28 @@ export class GameEngine {
       };
     }
 
+    const transportPidNear = this.getTransportPlayerId();
+    const seatedCartNear = this.animalCartSystem?.getActiveSeatedCart(transportPidNear) ?? null;
     const nearCart = this.animalCartSystem?.findNearestCart(this.controller.position, 4.1) ?? null;
-    if (nearCart && nearCart.id !== this.animalCartSystem?.getActiveDrivenCart(this.getTransportPlayerId())?.id) {
+    if (nearCart && nearCart.id !== seatedCartNear?.cart.id) {
       const cdx = px - nearCart.position.x;
       const cdz = pz - nearCart.position.z;
       const cDistSq = cdx * cdx + cdz * cdz;
       if (cDistSq < bestDistSq) {
         bestDistSq = cDistSq;
         const spec = CART_SPECS[nearCart.sizeClass];
+        const verb =
+          nearCart.hitchedAnimalIds.length > 0
+            ? isCartFull(nearCart)
+              ? 'Cart Full'
+              : nearCart.seatAssignments[0]
+                ? 'Ride Cart'
+                : 'Drive'
+            : 'Open Cargo';
         best = {
           id: `tcart_${nearCart.id}`,
           label: spec.name,
-          actionVerb: nearCart.hitchedAnimalIds.length > 0 ? 'Drive' : 'Open Cargo',
+          actionVerb: verb,
           kind: 'transport_cart',
           x: nearCart.position.x,
           y: nearCart.position.y,
@@ -11394,9 +11552,19 @@ export class GameEngine {
       if (aDistSq < bestDistSq) {
         bestDistSq = aDistSq;
         const spInfo = ANIMAL_SPECIES_INFO[nearAnimal.species];
-        const canRideNow = this.animalMountSystem?.canMountAnimal(nearAnimal, this.getTransportPlayerId()).ok ?? false;
+        const mountCheck = this.animalMountSystem?.canMountAnimal(nearAnimal, transportPidNear);
+        const canRideNow = mountCheck?.ok ?? false;
+        const isFullMount = mountCheck?.reason === 'animal_full' || mountCheck?.reason === 'locked_by_other';
         const hasFood = Boolean(this.findAvailableFoodForAnimal(nearAnimal));
-        const verb = canRideNow ? 'Mount' : hasFood ? 'Feed' : nearAnimal.hasSaddlebags || nearAnimal.hasCapability('packAnimal') ? 'Open Cargo' : 'Inspect';
+        const verb = canRideNow
+          ? (mountCheck?.role === 'passenger' ? 'Ride Passenger' : 'Mount')
+          : isFullMount
+            ? 'Animal Full'
+            : hasFood
+              ? 'Feed'
+              : nearAnimal.hasSaddlebags || nearAnimal.hasCapability('packAnimal')
+                ? 'Open Cargo'
+                : 'Inspect';
         best = {
           id: `tanimal_${nearAnimal.id}`,
           label: nearAnimal.customName || spInfo?.name || nearAnimal.species,
@@ -12626,14 +12794,21 @@ export class GameEngine {
     const animState = this.mpPendingAnimState;
     const transportPid = this.getTransportPlayerId();
     const mountedAnimal = this.animalMountSystem?.getActiveMount() ?? null;
-    const drivenCart = this.animalCartSystem?.getActiveDrivenCart(transportPid) ?? null;
-    const mountPose: 'riding' | 'cart' | null = drivenCart
+    const seatedCart = this.animalCartSystem?.getActiveSeatedCart(transportPid) ?? null;
+    const mountPose: 'riding' | 'cart' | null = seatedCart
       ? 'cart'
       : mountedAnimal
         ? 'riding'
         : null;
     const mountedAnimalId = mountedAnimal ? mountedAnimal.id : null;
-    const drivenCartId = drivenCart ? drivenCart.id : null;
+    const drivenCartId = seatedCart ? seatedCart.cart.id : null;
+    const mountSeatIndex = seatedCart
+      ? seatedCart.seatIndex
+      : mountedAnimal
+        ? (this.animalMountSystem?.getActiveMountSeatIndex(transportPid) ?? 0)
+        : null;
+    const mountRole: 'driver' | 'passenger' | null =
+      mountSeatIndex === null ? null : mountSeatIndex === 0 ? 'driver' : 'passenger';
 
     const urgent = forceImmediate || shooting || Boolean(animState);
     const isConstrainedDevice =
@@ -12651,7 +12826,7 @@ export class GameEngine {
       this.mpSyncTimer >= activeSendInterval ||
       this.mpKeepaliveTimer >= idleKeepaliveInterval
     ) {
-      const digest = `${Math.round(pos.x * 100)}|${Math.round(pos.y * 100)}|${Math.round(pos.z * 100)}|${Math.round(yaw * 100)}|${Math.round(aimYaw * 100)}|${Math.round(pitch * 100)}|${movementState}|${sprinting ? 1 : 0}|${jumping ? 1 : 0}|${crouching ? 1 : 0}|${grounded ? 1 : 0}|${weaponId ?? ''}|${bowCharging ? 1 : 0}|${Math.round(bowCharge * 25)}|${reloading ? 1 : 0}|${this.selectedCharacterId}|${mountPose ?? ''}|${mountedAnimalId ?? ''}|${drivenCartId ?? ''}`;
+      const digest = `${Math.round(pos.x * 100)}|${Math.round(pos.y * 100)}|${Math.round(pos.z * 100)}|${Math.round(yaw * 100)}|${Math.round(aimYaw * 100)}|${Math.round(pitch * 100)}|${movementState}|${sprinting ? 1 : 0}|${jumping ? 1 : 0}|${crouching ? 1 : 0}|${grounded ? 1 : 0}|${weaponId ?? ''}|${bowCharging ? 1 : 0}|${Math.round(bowCharge * 25)}|${reloading ? 1 : 0}|${this.selectedCharacterId}|${mountPose ?? ''}|${mountedAnimalId ?? ''}|${drivenCartId ?? ''}|${mountSeatIndex ?? ''}`;
       const changed = digest !== this.mpLastSentDigest;
       const shouldSend =
         urgent ||
@@ -12685,6 +12860,8 @@ export class GameEngine {
           mountedAnimalId,
           mountPose,
           drivenCartId,
+          mountSeatIndex,
+          mountRole,
           seq: this.mpOutboundSeq,
         };
 
@@ -12735,7 +12912,11 @@ export class GameEngine {
         const animalLimit = this.simThrottleScale >= 2 ? 4 : 7;
         const npcLimit = this.simThrottleScale >= 2 ? 4 : 7;
         const enemyDeltas = this.combat.exportSyncDeltas(centers, enemyLimit, 80);
-        const animalDeltas = this.world.wildlife.exportSyncDeltas(centers, animalLimit, 75);
+        const animalDeltas = this.world.wildlife.exportSyncDeltas(centers, animalLimit, 75).filter((d) => {
+          const a = this.world.wildlife.getAnimalById(d.id);
+          const drv = a?.getDriverPlayerId();
+          return !drv || drv === transportPid;
+        });
         const npcDeltas = this.world.npcs.exportSyncDeltas(centers, npcLimit, 75);
 
         const combined = this.mpCombinedDeltasScratch;
@@ -13231,8 +13412,8 @@ export class GameEngine {
 
   private resolveTargetCartForAction(): WorldCartEntity | null {
     if (!this.animalCartSystem || !this.controller) return null;
-    const driven = this.animalCartSystem.getActiveDrivenCart(this.getTransportPlayerId());
-    if (driven) return driven;
+    const seated = this.animalCartSystem.getActiveSeatedCart(this.getTransportPlayerId());
+    if (seated) return seated.cart;
     if (this.nearbyInteractable?.kind === 'transport_cart') {
       const id = this.nearbyInteractable.id.startsWith('tcart_')
         ? this.nearbyInteractable.id.slice('tcart_'.length)
@@ -13247,22 +13428,20 @@ export class GameEngine {
     if (!this.controller) return false;
     const t = UI_TEXT[this.language];
     const pid = this.getTransportPlayerId();
-    const driven = this.animalCartSystem?.getActiveDrivenCart(pid);
-    if (driven && this.animalCartSystem) {
-      const drivenId = driven.id;
-      const exitPos = this.animalCartSystem.exitDriverSeat(pid);
-      if (exitPos) {
+    const seatedCart = this.animalCartSystem?.getActiveSeatedCart(pid);
+    if (seatedCart && this.animalCartSystem) {
+      const exitRes = this.animalCartSystem.exitSeat(pid);
+      if (exitRes) {
         this.controller.clearMountedPose();
-        this.controller.position.copy(exitPos);
+        this.controller.position.copy(exitRes.exitPos);
         this.controller.velocity.set(0, 0, 0);
         if (this.multiplayerSessionActive && !this.isApplyingRemoteWorldEvent) {
-          this.multiplayerService?.sendGameEvent('CART_DRIVER_LOCK', {
-            cartId: drivenId,
-            locked: false,
-            x: Math.round(driven.position.x * 1000) / 1000,
-            y: Math.round(driven.position.y * 1000) / 1000,
-            z: Math.round(driven.position.z * 1000) / 1000,
-            yaw: Math.round(driven.yaw * 1000) / 1000,
+          this.multiplayerService?.sendGameEvent('CART_EXIT_REQUEST', {
+            cartId: exitRes.cart.id,
+            x: Math.round(exitRes.cart.position.x * 1000) / 1000,
+            y: Math.round(exitRes.cart.position.y * 1000) / 1000,
+            z: Math.round(exitRes.cart.position.z * 1000) / 1000,
+            yaw: Math.round(exitRes.cart.yaw * 1000) / 1000,
           });
           this.syncLocalMultiplayerState(0, true);
         }
@@ -13273,21 +13452,20 @@ export class GameEngine {
       }
     }
     if (this.animalMountSystem?.isMounted()) {
-      const activeMount = this.animalMountSystem.getActiveMount();
-      const mountedId = activeMount?.id ?? null;
-      const dismountPos = this.animalMountSystem.dismount(pid);
-      if (dismountPos) {
+      const dismountRes = this.animalMountSystem.dismountWithDetails(pid);
+      if (dismountRes) {
+        const nextDriver = dismountRes.animal.getDriverPlayerId();
+        dismountRes.animal.isRemotelyDrivenMount = Boolean(nextDriver && nextDriver !== pid);
         this.controller.clearMountedPose();
-        this.controller.position.copy(dismountPos);
+        this.controller.position.copy(dismountRes.exitPos);
         this.controller.velocity.set(0, 0, 0);
-        if (mountedId && this.multiplayerSessionActive && !this.isApplyingRemoteWorldEvent) {
-          this.multiplayerService?.sendGameEvent('ANIMAL_MOUNT_LOCK', {
-            animalId: mountedId,
-            locked: false,
-            x: Math.round((activeMount?.position.x ?? dismountPos.x) * 1000) / 1000,
-            y: Math.round((activeMount?.position.y ?? dismountPos.y) * 1000) / 1000,
-            z: Math.round((activeMount?.position.z ?? dismountPos.z) * 1000) / 1000,
-            yaw: Math.round((activeMount?.yaw ?? 0) * 1000) / 1000,
+        if (this.multiplayerSessionActive && !this.isApplyingRemoteWorldEvent) {
+          this.multiplayerService?.sendGameEvent('DISMOUNT_REQUEST', {
+            animalId: dismountRes.animal.id,
+            x: Math.round(dismountRes.animal.position.x * 1000) / 1000,
+            y: Math.round(dismountRes.animal.position.y * 1000) / 1000,
+            z: Math.round(dismountRes.animal.position.z * 1000) / 1000,
+            yaw: Math.round(dismountRes.animal.yaw * 1000) / 1000,
           });
           this.syncLocalMultiplayerState(0, true);
         }
@@ -13302,10 +13480,7 @@ export class GameEngine {
 
   private releaseTransportOnLocalDeath(): void {
     const pid = this.getTransportPlayerId();
-    const driven = this.animalCartSystem?.getActiveDrivenCart(pid);
-    if (driven) {
-      this.dismountOrExitCart();
-    } else if (this.animalMountSystem?.isMounted()) {
+    if (this.animalCartSystem?.getActiveSeatedCart(pid) || this.animalMountSystem?.isMounted()) {
       this.dismountOrExitCart();
     }
     const leashedId = this.animalLeashSystem?.getLeashedAnimalId();
@@ -13331,11 +13506,24 @@ export class GameEngine {
 
   private releaseRemoteTransportLocksForPlayer(playerId: string): void {
     if (!playerId) return;
+    const localPid = this.getTransportPlayerId();
     if (this.world) {
       for (const animal of this.world.wildlife.getAnimals()) {
-        if (animal.riderPlayerId === playerId) {
-          animal.riderPlayerId = null;
-          if (animal.behaviorState === 'mounted') animal.behaviorState = 'idle';
+        const rel = animal.releaseSeat(playerId);
+        if (rel.removed) {
+          if (animal.getOccupiedSeatCount() === 0) {
+            if (animal.behaviorState === 'mounted') {
+              animal.behaviorState = animal.leaderPlayerId ? 'led' : 'idle';
+            }
+            animal.isRemotelyDrivenMount = false;
+          } else {
+            const drv = animal.getDriverPlayerId();
+            animal.isRemotelyDrivenMount = Boolean(drv && drv !== localPid);
+            if (drv === localPid) {
+              this.animalMountSystem?.applyAuthoritativeMount(animal, localPid, 0);
+            }
+          }
+          animal.syncEquipmentToRig();
         }
         if (animal.leaderPlayerId === playerId) {
           animal.leaderPlayerId = null;
@@ -13344,10 +13532,9 @@ export class GameEngine {
       }
     }
     if (this.animalCartSystem) {
-      for (const cart of this.animalCartSystem.getCarts()) {
-        if (cart.driverPlayerId === playerId) {
-          cart.driverPlayerId = null;
-        }
+      const exitRes = this.animalCartSystem.exitSeat(playerId);
+      if (exitRes && exitRes.promotedDriverId === localPid) {
+        this.animalCartSystem.enterSeat(exitRes.cart.id, localPid, 0);
       }
     }
   }
@@ -13360,6 +13547,11 @@ export class GameEngine {
     const mountCheck = this.animalMountSystem?.canMountAnimal(animal, pid);
     if (mountCheck?.ok) {
       this.tryMountAnimal(animal);
+      return;
+    }
+    if (mountCheck?.reason === 'animal_full' || mountCheck?.reason === 'locked_by_other') {
+      this.sound.playBuildError();
+      this.callbacks.onWorldNotice(UI_TEXT[this.language].transportAnimalFullNotice);
       return;
     }
     if (animal.ageStage === 'young') {
@@ -13391,26 +13583,56 @@ export class GameEngine {
     }
   }
 
+  private tryEnterCart(cart: WorldCartEntity): boolean {
+    if (!this.animalCartSystem || !this.controller) return false;
+    const t = UI_TEXT[this.language];
+    const pid = this.getTransportPlayerId();
+    if (this.animalMountSystem?.isMounted()) {
+      this.dismountOrExitCart();
+    }
+    if (isCartFull(cart)) {
+      this.sound.playBuildError();
+      this.callbacks.onWorldNotice(t.transportCartFullNotice);
+      return false;
+    }
+    const res = this.animalCartSystem.enterSeat(cart.id, pid);
+    if (!res.ok) {
+      this.sound.playBuildError();
+      if (res.reason === 'cart_full') {
+        this.callbacks.onWorldNotice(t.transportCartFullNotice);
+      } else if (res.reason === 'no_pullers') {
+        this.callbacks.onWorldNotice(t.transportCartIncompatibleNotice);
+      } else {
+        this.callbacks.onWorldNotice(t.transportSeatUnavailableNotice);
+      }
+      return false;
+    }
+    if (this.multiplayerSessionActive && !this.isApplyingRemoteWorldEvent) {
+      this.multiplayerService?.sendGameEvent('CART_ENTER_REQUEST', {
+        cartId: cart.id,
+        x: Math.round(cart.position.x * 1000) / 1000,
+        y: Math.round(cart.position.y * 1000) / 1000,
+        z: Math.round(cart.position.z * 1000) / 1000,
+        yaw: Math.round(cart.yaw * 1000) / 1000,
+      });
+      this.syncLocalMultiplayerState(0, true);
+    }
+    this.sound.playHitchCue(true, cart.position);
+    this.emitHud();
+    return true;
+  }
+
   private interactWithTransportCart(cartId: string): void {
     const cart = this.animalCartSystem?.getCartById(cartId);
     if (!cart || !this.animalCartSystem) return;
     const pid = this.getTransportPlayerId();
-    if (cart.hitchedAnimalIds.length > 0 && (!cart.driverPlayerId || cart.driverPlayerId === pid)) {
-      const res = this.animalCartSystem.enterDriverSeat(cart.id, pid);
-      if (res.ok) {
-        if (this.multiplayerSessionActive && !this.isApplyingRemoteWorldEvent) {
-          this.multiplayerService?.sendGameEvent('CART_DRIVER_LOCK', {
-            cartId: cart.id,
-            locked: true,
-            x: Math.round(cart.position.x * 1000) / 1000,
-            y: Math.round(cart.position.y * 1000) / 1000,
-            z: Math.round(cart.position.z * 1000) / 1000,
-            yaw: Math.round(cart.yaw * 1000) / 1000,
-          });
-          this.syncLocalMultiplayerState(0, true);
-        }
-        this.sound.playHitchCue(true, cart.position);
-        this.emitHud();
+    if (cart.hitchedAnimalIds.length > 0 && this.animalCartSystem.getActiveSeatedCart(pid)?.cart.id !== cart.id) {
+      if (isCartFull(cart)) {
+        this.sound.playBuildError();
+        this.callbacks.onWorldNotice(UI_TEXT[this.language].transportCartFullNotice);
+        return;
+      }
+      if (this.tryEnterCart(cart)) {
         return;
       }
     }
@@ -13421,7 +13643,7 @@ export class GameEngine {
     if (!this.animalMountSystem || !this.controller) return false;
     const t = UI_TEXT[this.language];
     const pid = this.getTransportPlayerId();
-    if (this.animalCartSystem?.getActiveDrivenCart(pid)) {
+    if (this.animalCartSystem?.getActiveSeatedCart(pid)) {
       this.dismountOrExitCart();
     }
     const wasLeashedHere = this.animalLeashSystem?.getLeashedAnimalId() === animal.id;
@@ -13433,8 +13655,10 @@ export class GameEngine {
         this.callbacks.onWorldNotice(
           t.transportYoungBlockedNotice(this.getLocalizedAnimalName(animal), remH),
         );
-      } else if (res.reason === 'locked_by_other') {
-        this.callbacks.onWorldNotice(t.transportBusyOtherPlayerNotice);
+      } else if (res.reason === 'animal_full' || res.reason === 'locked_by_other') {
+        this.callbacks.onWorldNotice(t.transportAnimalFullNotice);
+      } else if (res.reason === 'seat_unavailable') {
+        this.callbacks.onWorldNotice(t.transportSeatUnavailableNotice);
       } else {
         this.callbacks.onWorldNotice(t.transportNeedAdultMountNotice);
       }
@@ -13451,9 +13675,8 @@ export class GameEngine {
           locked: false,
         });
       }
-      this.multiplayerService?.sendGameEvent('ANIMAL_MOUNT_LOCK', {
+      this.multiplayerService?.sendGameEvent('MOUNT_REQUEST', {
         animalId: animal.id,
-        locked: true,
         species: animal.species,
         x: Math.round(animal.position.x * 1000) / 1000,
         y: Math.round(animal.position.y * 1000) / 1000,
@@ -13463,6 +13686,7 @@ export class GameEngine {
         hp: Math.round(animal.hp),
         ownershipState: animal.ownershipState,
         ownerPlayerId: animal.ownerPlayerId,
+        ageStage: animal.ageStage,
         hasSaddle: animal.hasSaddle,
         hasSaddlebags: animal.hasSaddlebags,
       });
@@ -13802,7 +14026,7 @@ export class GameEngine {
       // Fallback: find nearest compatible draft animal within 8m of cart
       let bestDistSq = 64;
       for (const a of this.world.wildlife.getAnimals()) {
-        if (a.isDead || a.cartId !== null || a.riderPlayerId !== null || a.ageStage === 'young') continue;
+        if (a.isDead || a.cartId !== null || a.getOccupiedSeatCount() > 0 || a.ageStage === 'young') continue;
         if (!a.hasCapability('cartPulling')) continue;
         const def = getAnimalDefinition(a.species);
         if (!def.cartCompatibility.includes(cart.sizeClass)) continue;
@@ -13914,8 +14138,8 @@ export class GameEngine {
         return a ? this.tryEquipGearOnAnimal(a, 'saddlebags', 'saddlebags') : false;
       }
       case 'open_cargo': {
-        const driven = this.animalCartSystem?.getActiveDrivenCart(pid);
-        if (driven) return this.openCartCargo(driven);
+        const seated = this.animalCartSystem?.getActiveSeatedCart(pid)?.cart;
+        if (seated) return this.openCartCargo(seated);
         const mounted = this.animalMountSystem?.getActiveMount();
         if (mounted && (mounted.hasSaddlebags || mounted.hasCapability('packAnimal'))) {
           return this.openAnimalPackCargo(mounted);
@@ -13958,29 +14182,16 @@ export class GameEngine {
       case 'drive_cart': {
         const cart = this.resolveTargetCartForAction();
         if (!cart || !this.animalCartSystem) return false;
-        const res = this.animalCartSystem.enterDriverSeat(cart.id, pid);
-        if (!res.ok) {
-          this.sound.playBuildError();
-          return false;
-        }
-        if (this.multiplayerSessionActive && !this.isApplyingRemoteWorldEvent) {
-          this.multiplayerService?.sendGameEvent('CART_DRIVER_LOCK', {
-            cartId: cart.id,
-            locked: true,
-            x: Math.round(cart.position.x * 1000) / 1000,
-            y: Math.round(cart.position.y * 1000) / 1000,
-            z: Math.round(cart.position.z * 1000) / 1000,
-            yaw: Math.round(cart.yaw * 1000) / 1000,
-          });
-          this.syncLocalMultiplayerState(0, true);
-        }
-        this.sound.playHitchCue(true, cart.position);
-        this.emitHud();
-        return true;
+        return this.tryEnterCart(cart);
       }
       case 'pack_cart': {
         const cart = this.resolveTargetCartForAction();
         if (!cart || !this.animalCartSystem) return false;
+        if (cart.seatAssignments.some(Boolean)) {
+          this.sound.playBuildError();
+          this.callbacks.onWorldNotice(t.transportBusyOtherPlayerNotice);
+          return false;
+        }
         const spec = CART_SPECS[cart.sizeClass];
         if (!this.inventoryManager.canAccept(spec.itemId, 1)) {
           this.sound.playBuildError();
@@ -14268,12 +14479,21 @@ export class GameEngine {
         packInventory: sa.packInventory,
         customName: sa.customName,
       });
-      animal.riderPlayerId = sa.riderPlayerId ?? null;
+      if (Array.isArray(sa.seatAssignments) && sa.seatAssignments.length > 0) {
+        animal.applyAuthoritativeSeatList(sa.seatAssignments);
+      } else if (sa.riderPlayerId) {
+        animal.applyAuthoritativeSeatList([{ seatIndex: 0, playerId: sa.riderPlayerId }]);
+      } else {
+        animal.clearAllSeats();
+      }
+      const drvId = animal.getDriverPlayerId();
+      animal.isRemotelyDrivenMount = Boolean(drvId && drvId !== pid);
       animal.leaderPlayerId = sa.leaderPlayerId ?? null;
       animal.cartId = sa.cartId ?? null;
       animal.syncEquipmentToRig();
-      if (sa.riderPlayerId === pid) {
-        this.animalMountSystem?.restoreMountedAnimalId(sa.id, pid);
+      const localSeatIdx = animal.getPlayerSeatIndex(pid);
+      if (localSeatIdx !== -1) {
+        this.animalMountSystem?.applyAuthoritativeMount(animal, pid, localSeatIdx);
       }
       if (sa.leaderPlayerId === pid) {
         this.animalLeashSystem?.restoreLeashedAnimalId(sa.id, pid);
@@ -14298,10 +14518,13 @@ export class GameEngine {
         hitchedAnimalIds: sc.hitchedAnimalIds ?? [],
         inventory: sc.inventory ?? [],
       });
-      cart.driverPlayerId = sc.driverPlayerId ?? null;
-      if (sc.driverPlayerId === pid) {
-        this.animalCartSystem.enterDriverSeat(cart.id, pid);
-      }
+      const seats: Array<{ seatIndex: number; playerId: string }> =
+        Array.isArray(sc.seatAssignments) && sc.seatAssignments.length > 0
+          ? sc.seatAssignments
+          : sc.driverPlayerId
+            ? [{ seatIndex: 0, playerId: sc.driverPlayerId }]
+            : [];
+      this.animalCartSystem.applyAuthoritativeSeatList(cart.id, seats, pid);
     }
   }
 
@@ -14370,6 +14593,412 @@ export class GameEngine {
     }
   }
 
+  private parseSeatAssignmentsJson(raw: unknown): TransportSeatAssignment[] {
+    if (typeof raw !== 'string' || !raw.trim()) return [];
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      const out: TransportSeatAssignment[] = [];
+      for (const item of parsed) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        if (typeof rec.seatIndex !== 'number' || typeof rec.playerId !== 'string' || !rec.playerId) {
+          continue;
+        }
+        out.push({
+          seatIndex: rec.seatIndex,
+          playerId: rec.playerId,
+          role: rec.seatIndex === 0 ? 'driver' : 'passenger',
+        });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  private parseStringArrayJson(raw: unknown): string[] | null {
+    if (typeof raw !== 'string' || !raw.trim()) return null;
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return null;
+      return parsed.filter((v): v is string => typeof v === 'string' && v.length > 0);
+    } catch {
+      return null;
+    }
+  }
+
+  private applyRemoteTransportSeatJoined(
+    data: Record<string, string | number | boolean | null>,
+  ): void {
+    if (data.targetKind === 'cart') {
+      this.applyRemoteCartSeatEntered(data);
+      return;
+    }
+    this.isApplyingRemoteWorldEvent = true;
+    try {
+      const animal = this.ensureAnimalFromRemoteEvent(data);
+      if (!animal) return;
+      const localPid = this.getTransportPlayerId();
+      const targetPlayerId = typeof data.playerId === 'string' ? data.playerId : '';
+      const assignments = this.parseSeatAssignmentsJson(data.seatAssignmentsJson);
+      if (assignments.length > 0) {
+        animal.applyAuthoritativeSeatList(assignments);
+      } else if (targetPlayerId) {
+        const seatHint = typeof data.seatIndex === 'number' ? data.seatIndex : undefined;
+        animal.assignSeat(targetPlayerId, seatHint);
+        animal.behaviorState = 'mounted';
+      }
+
+      const driverId = animal.getDriverPlayerId();
+      animal.isRemotelyDrivenMount = Boolean(driverId && driverId !== localPid);
+      if (driverId !== localPid && typeof data.x === 'number' && typeof data.z === 'number') {
+        const y = typeof data.y === 'number' ? data.y : groundHeightAt(data.x, data.z);
+        animal.position.set(data.x, y, data.z);
+        if (typeof data.yaw === 'number') animal.yaw = data.yaw;
+      }
+
+      if (targetPlayerId === localPid) {
+        if (this.animalLeashSystem?.getLeashedAnimalId() === animal.id) {
+          this.animalLeashSystem.releaseLeash(localPid);
+        }
+        const resolvedIdx =
+          typeof data.seatIndex === 'number'
+            ? data.seatIndex
+            : Math.max(0, animal.getPlayerSeatIndex(localPid));
+        this.animalMountSystem?.applyAuthoritativeMount(animal, localPid, resolvedIdx);
+        this.syncLocalMultiplayerState(0, true);
+      } else if (
+        this.animalMountSystem?.getActiveMountId() === animal.id &&
+        animal.getPlayerSeatIndex(localPid) === -1
+      ) {
+        this.animalMountSystem.dismount(localPid);
+        this.controller?.clearMountedPose();
+      }
+      animal.syncEquipmentToRig();
+      this.emitHud();
+    } finally {
+      this.isApplyingRemoteWorldEvent = false;
+    }
+  }
+
+  private applyRemoteAnimalPassengerLeft(
+    data: Record<string, string | number | boolean | null>,
+  ): void {
+    if (!this.world) return;
+    this.isApplyingRemoteWorldEvent = true;
+    try {
+      const animalId = typeof data.animalId === 'string' ? data.animalId : '';
+      if (!animalId) return;
+      const animal = this.world.wildlife.getAnimalById(animalId);
+      if (!animal) return;
+      const localPid = this.getTransportPlayerId();
+      const leftPlayerId = typeof data.playerId === 'string' ? data.playerId : '';
+      const assignments = this.parseSeatAssignmentsJson(data.seatAssignmentsJson);
+      animal.applyAuthoritativeSeatList(assignments);
+
+      const driverId = animal.getDriverPlayerId();
+      animal.isRemotelyDrivenMount = Boolean(driverId && driverId !== localPid);
+      if (
+        animal.getOccupiedSeatCount() === 0 &&
+        typeof data.x === 'number' &&
+        typeof data.z === 'number'
+      ) {
+        const y = typeof data.y === 'number' ? data.y : groundHeightAt(data.x, data.z);
+        animal.position.set(data.x, y, data.z);
+        if (typeof data.yaw === 'number') animal.yaw = data.yaw;
+      }
+
+      if (leftPlayerId === localPid && this.animalMountSystem?.getActiveMountId() === animalId) {
+        const exitPos = this.animalMountSystem.dismount(localPid);
+        this.controller?.clearMountedPose();
+        if (exitPos && this.controller) {
+          this.controller.position.copy(exitPos);
+          this.controller.velocity.set(0, 0, 0);
+        }
+      }
+      animal.syncEquipmentToRig();
+      this.emitHud();
+    } finally {
+      this.isApplyingRemoteWorldEvent = false;
+    }
+  }
+
+  private applyRemoteAnimalDriverChanged(
+    data: Record<string, string | number | boolean | null>,
+  ): void {
+    if (!this.world) return;
+    this.isApplyingRemoteWorldEvent = true;
+    try {
+      const animalId = typeof data.animalId === 'string' ? data.animalId : '';
+      if (!animalId) return;
+      const animal = this.world.wildlife.getAnimalById(animalId);
+      if (!animal) return;
+      const localPid = this.getTransportPlayerId();
+      const assignments = this.parseSeatAssignmentsJson(data.seatAssignmentsJson);
+      if (assignments.length > 0) {
+        animal.applyAuthoritativeSeatList(assignments);
+      }
+      const newDriverId =
+        typeof data.newDriverPlayerId === 'string'
+          ? data.newDriverPlayerId
+          : animal.getDriverPlayerId() ?? '';
+      animal.isRemotelyDrivenMount = Boolean(newDriverId && newDriverId !== localPid);
+      if (newDriverId && newDriverId === localPid) {
+        this.animalMountSystem?.applyAuthoritativeMount(animal, localPid, 0);
+        this.callbacks.onWorldNotice(UI_TEXT[this.language].transportPromotedDriverNotice);
+        this.syncLocalMultiplayerState(0, true);
+      }
+      animal.syncEquipmentToRig();
+      this.emitHud();
+    } finally {
+      this.isApplyingRemoteWorldEvent = false;
+    }
+  }
+
+  private applyRemoteCartSeatEntered(
+    data: Record<string, string | number | boolean | null>,
+  ): void {
+    if (!this.animalCartSystem) return;
+    this.isApplyingRemoteWorldEvent = true;
+    try {
+      const cartId = typeof data.cartId === 'string' ? data.cartId : '';
+      if (!cartId) return;
+      let cart = this.animalCartSystem.getCartById(cartId);
+      if (!cart && typeof data.x === 'number' && typeof data.z === 'number') {
+        const sizeRaw = data.sizeClass;
+        const sizeClass: CartSizeClass =
+          sizeRaw === 'medium' || sizeRaw === 'large' ? sizeRaw : 'small';
+        const hitchedIds = this.parseStringArrayJson(data.hitchedAnimalIdsJson) ?? [];
+        cart = this.animalCartSystem.spawnCart({
+          id: cartId,
+          sizeClass,
+          x: data.x,
+          y: typeof data.y === 'number' ? data.y : groundHeightAt(data.x, data.z),
+          z: data.z,
+          yaw: typeof data.yaw === 'number' ? data.yaw : 0,
+          ownerPlayerId: typeof data.playerId === 'string' ? data.playerId : null,
+          hitchedAnimalIds: hitchedIds,
+        });
+      }
+      if (!cart) return;
+
+      const localPid = this.getTransportPlayerId();
+      const targetPlayerId = typeof data.playerId === 'string' ? data.playerId : '';
+      const assignments = this.parseSeatAssignmentsJson(data.seatAssignmentsJson);
+      if (assignments.length > 0) {
+        this.animalCartSystem.applyAuthoritativeSeatList(cartId, assignments, localPid);
+      } else if (targetPlayerId) {
+        const seatHint = typeof data.seatIndex === 'number' ? data.seatIndex : undefined;
+        this.animalCartSystem.enterSeat(cartId, targetPlayerId, seatHint);
+      }
+
+      if (targetPlayerId === localPid) {
+        const resolvedIdx =
+          typeof data.seatIndex === 'number'
+            ? data.seatIndex
+            : Math.max(0, cart.seatAssignments.indexOf(localPid));
+        this.animalCartSystem.enterSeat(cartId, localPid, resolvedIdx);
+        this.syncLocalMultiplayerState(0, true);
+      } else if (
+        this.animalCartSystem.getActiveSeatedCart(localPid)?.cart.id === cartId &&
+        !cart.seatAssignments.includes(localPid)
+      ) {
+        this.animalCartSystem.exitSeat(localPid);
+        this.controller?.clearMountedPose();
+      }
+      this.emitHud();
+    } finally {
+      this.isApplyingRemoteWorldEvent = false;
+    }
+  }
+
+  private applyRemoteCartSeatExited(
+    data: Record<string, string | number | boolean | null>,
+  ): void {
+    if (!this.animalCartSystem) return;
+    this.isApplyingRemoteWorldEvent = true;
+    try {
+      const cartId = typeof data.cartId === 'string' ? data.cartId : '';
+      if (!cartId) return;
+      const localPid = this.getTransportPlayerId();
+      const leftPlayerId = typeof data.playerId === 'string' ? data.playerId : '';
+      const assignments = this.parseSeatAssignmentsJson(data.seatAssignmentsJson);
+      this.animalCartSystem.applyAuthoritativeSeatList(cartId, assignments, localPid);
+      if (
+        leftPlayerId === localPid &&
+        this.animalCartSystem.getActiveSeatedCart(localPid)?.cart.id === cartId
+      ) {
+        const exitRes = this.animalCartSystem.exitSeat(localPid);
+        this.controller?.clearMountedPose();
+        if (exitRes && this.controller) {
+          this.controller.position.copy(exitRes.exitPos);
+          this.controller.velocity.set(0, 0, 0);
+        }
+      }
+      this.emitHud();
+    } finally {
+      this.isApplyingRemoteWorldEvent = false;
+    }
+  }
+
+  private applyRemoteCartDriverChanged(
+    data: Record<string, string | number | boolean | null>,
+  ): void {
+    if (!this.animalCartSystem) return;
+    this.isApplyingRemoteWorldEvent = true;
+    try {
+      const cartId = typeof data.cartId === 'string' ? data.cartId : '';
+      if (!cartId) return;
+      const localPid = this.getTransportPlayerId();
+      const assignments = this.parseSeatAssignmentsJson(data.seatAssignmentsJson);
+      if (assignments.length > 0) {
+        this.animalCartSystem.applyAuthoritativeSeatList(cartId, assignments, localPid);
+      }
+      const newDriverId =
+        typeof data.newDriverPlayerId === 'string' ? data.newDriverPlayerId : '';
+      if (newDriverId && newDriverId === localPid) {
+        this.animalCartSystem.enterSeat(cartId, localPid, 0);
+        this.callbacks.onWorldNotice(UI_TEXT[this.language].transportPromotedDriverNotice);
+        this.syncLocalMultiplayerState(0, true);
+      }
+      this.emitHud();
+    } finally {
+      this.isApplyingRemoteWorldEvent = false;
+    }
+  }
+
+  private applyRemoteCartAttachmentChanged(
+    data: Record<string, string | number | boolean | null>,
+  ): void {
+    if (!this.animalCartSystem || !this.world) return;
+    this.isApplyingRemoteWorldEvent = true;
+    try {
+      const cartId = typeof data.cartId === 'string' ? data.cartId : '';
+      const cart = this.animalCartSystem.getCartById(cartId);
+      if (!cart) return;
+      const authoritativeIds = this.parseStringArrayJson(data.hitchedAnimalIdsJson);
+      if (!authoritativeIds) return;
+      for (const prevId of [...cart.hitchedAnimalIds]) {
+        if (!authoritativeIds.includes(prevId)) {
+          this.animalCartSystem.unhitchAnimal(cartId, prevId);
+        }
+      }
+      const pid = this.getTransportPlayerId();
+      for (const aid of authoritativeIds) {
+        if (!cart.hitchedAnimalIds.includes(aid)) {
+          const animal = this.world.wildlife.getAnimalById(aid);
+          if (animal) {
+            this.animalCartSystem.hitchAnimal(cartId, animal, pid);
+          } else {
+            cart.hitchedAnimalIds.push(aid);
+          }
+        }
+      }
+      this.emitHud();
+    } finally {
+      this.isApplyingRemoteWorldEvent = false;
+    }
+  }
+
+  private applyRemoteMountRejected(
+    data: Record<string, string | number | boolean | null>,
+  ): void {
+    const t = UI_TEXT[this.language];
+    const targetKind = data.targetKind === 'cart' ? 'cart' : 'animal';
+    const targetId = typeof data.targetId === 'string' ? data.targetId : '';
+    const reason = typeof data.reason === 'string' ? data.reason : '';
+    const localPid = this.getTransportPlayerId();
+
+    this.isApplyingRemoteWorldEvent = true;
+    try {
+      if (targetKind === 'animal') {
+        if (
+          this.animalMountSystem &&
+          (this.animalMountSystem.getActiveMountId() === targetId ||
+            (targetId === '' && this.animalMountSystem.isMounted()))
+        ) {
+          const exitPos = this.animalMountSystem.dismount(localPid);
+          this.controller?.clearMountedPose();
+          if (exitPos && this.controller) {
+            this.controller.position.copy(exitPos);
+            this.controller.velocity.set(0, 0, 0);
+          }
+        }
+      } else if (this.animalCartSystem) {
+        const seated = this.animalCartSystem.getActiveSeatedCart(localPid);
+        if (seated && (seated.cart.id === targetId || targetId === '')) {
+          const exitRes = this.animalCartSystem.exitSeat(localPid);
+          this.controller?.clearMountedPose();
+          if (exitRes && this.controller) {
+            this.controller.position.copy(exitRes.exitPos);
+            this.controller.velocity.set(0, 0, 0);
+          }
+        }
+      }
+    } finally {
+      this.isApplyingRemoteWorldEvent = false;
+    }
+
+    if (reason === 'ANIMAL_FULL') {
+      this.callbacks.onWorldNotice(t.transportAnimalFullNotice);
+    } else if (reason === 'CART_FULL') {
+      this.callbacks.onWorldNotice(t.transportCartFullNotice);
+    } else if (reason === 'ANIMAL_TOO_YOUNG') {
+      this.callbacks.onWorldNotice(t.transportNeedAdultMountNotice);
+    } else if (reason === 'ALREADY_MOUNTED') {
+      this.callbacks.onWorldNotice(t.transportBusyOtherPlayerNotice);
+    } else if (
+      reason === 'NO_PULLERS' ||
+      reason === 'ANIMAL_HITCHED_TO_CART' ||
+      reason === 'NOT_RIDEABLE'
+    ) {
+      this.callbacks.onWorldNotice(t.transportCartIncompatibleNotice);
+    } else {
+      this.callbacks.onWorldNotice(t.transportSeatUnavailableNotice);
+    }
+    this.sound.playBuildError();
+    this.emitHud();
+  }
+
+  private applyRemoteTransportVehicleSync(
+    senderPlayerId: string,
+    data: Record<string, string | number | boolean | null>,
+  ): void {
+    if (senderPlayerId === this.localMultiplayerPlayerId) return;
+    const targetKind = data.targetKind === 'cart' ? 'cart' : 'animal';
+    const targetId = typeof data.targetId === 'string' ? data.targetId : '';
+    const x = typeof data.x === 'number' ? data.x : null;
+    const y = typeof data.y === 'number' ? data.y : null;
+    const z = typeof data.z === 'number' ? data.z : null;
+    const yaw = typeof data.yaw === 'number' ? data.yaw : null;
+    if (!targetId || x === null || y === null || z === null || yaw === null) return;
+
+    const localPid = this.getTransportPlayerId();
+    if (targetKind === 'animal') {
+      const animal = this.world?.wildlife.getAnimalById(targetId);
+      if (!animal || animal.getDriverPlayerId() === localPid) return;
+      animal.isRemotelyDrivenMount = true;
+      animal.applyRemoteSync({
+        x,
+        y,
+        z,
+        yaw,
+        state: 'mounted',
+      });
+    } else {
+      if (this.animalCartSystem?.getActiveDrivenCart(localPid)?.id === targetId) return;
+      this.animalCartSystem?.applyRemoteCartSync(targetId, {
+        x,
+        y,
+        z,
+        yaw,
+        pitch: typeof data.pitch === 'number' ? data.pitch : undefined,
+        speed: typeof data.speed === 'number' ? data.speed : undefined,
+      });
+    }
+  }
+
   private applyRemoteAnimalMountLock(
     senderPlayerId: string,
     data: Record<string, string | number | boolean | null>,
@@ -14381,12 +15010,20 @@ export class GameEngine {
       const animal = this.ensureAnimalFromRemoteEvent(data);
       if (!animal) return;
       const localPid = this.getTransportPlayerId();
-      if (locked && this.animalMountSystem?.getActiveMountId() === animal.id) {
-        this.animalMountSystem.dismount(localPid);
-        this.controller?.clearMountedPose();
+      if (locked) {
+        if (animal.getPlayerSeatIndex(senderPlayerId) === -1) {
+          animal.assignSeat(senderPlayerId);
+        }
+        animal.behaviorState = 'mounted';
+        const drv = animal.getDriverPlayerId();
+        animal.isRemotelyDrivenMount = Boolean(drv && drv !== localPid);
+      } else {
+        animal.releaseSeat(senderPlayerId);
+        if (animal.getOccupiedSeatCount() === 0) {
+          animal.behaviorState = animal.leaderPlayerId ? 'led' : 'idle';
+          animal.isRemotelyDrivenMount = false;
+        }
       }
-      animal.riderPlayerId = locked ? senderPlayerId : null;
-      animal.behaviorState = locked ? 'mounted' : 'idle';
       if (typeof data.x === 'number' && typeof data.z === 'number') {
         const y = typeof data.y === 'number' ? data.y : groundHeightAt(data.x, data.z);
         animal.position.set(data.x, y, data.z);
@@ -14549,11 +15186,14 @@ export class GameEngine {
       const cart = this.animalCartSystem.getCartById(cartId);
       if (!cart) return;
       const localPid = this.getTransportPlayerId();
-      if (locked && cart.driverPlayerId === localPid) {
-        this.animalCartSystem.exitDriverSeat(localPid);
-        this.controller?.clearMountedPose();
+      if (locked) {
+        this.animalCartSystem.enterSeat(cartId, senderPlayerId);
+      } else {
+        const res = this.animalCartSystem.exitSeat(senderPlayerId);
+        if (res && res.promotedDriverId === localPid) {
+          this.animalCartSystem.enterSeat(cartId, localPid, 0);
+        }
       }
-      cart.driverPlayerId = locked ? senderPlayerId : null;
       if (typeof data.x === 'number' && typeof data.z === 'number') {
         const y = typeof data.y === 'number' ? data.y : groundHeightAt(data.x, data.z);
         cart.position.set(data.x, y, data.z);
@@ -14621,13 +15261,28 @@ export class GameEngine {
     const pid = this.getTransportPlayerId();
     const m = this.animalMountSystem?.getActiveMount();
     const l = this.animalLeashSystem?.getLeashedAnimal();
-    const d = this.animalCartSystem?.getActiveDrivenCart(pid);
+    const seatedCart = this.animalCartSystem?.getActiveSeatedCart(pid) ?? null;
+    const d = seatedCart?.cart ?? null;
     const nearId = this.nearbyInteractable?.id ?? '';
+    const nearAnimalObj =
+      !m && nearId.startsWith('tanimal_')
+        ? this.world?.wildlife.getAnimalById(nearId.slice('tanimal_'.length))
+        : null;
+    const nearCartObj =
+      !d && nearId.startsWith('tcart_')
+        ? this.animalCartSystem?.getCartById(nearId.slice('tcart_'.length))
+        : null;
     return [
-      m ? `${m.id}:${Math.round(m.staminaState.stamina)}:${m.hasSaddle ? 1 : 0}:${m.hasSaddlebags ? 1 : 0}` : '-',
+      m
+        ? `${m.id}:${m.getPlayerSeatIndex(pid)}:${m.getOccupiedSeatCount()}:${Math.round(m.staminaState.stamina)}:${m.hasSaddle ? 1 : 0}:${m.hasSaddlebags ? 1 : 0}`
+        : '-',
       l ? `${l.id}:${Math.round(l.staminaState.stamina)}` : '-',
-      d ? `${d.id}:${d.hitchedAnimalIds.length}:${Math.round(this.animalCartSystem?.getCartWeightKg(d) ?? 0)}` : '-',
+      d
+        ? `${d.id}:${seatedCart?.seatIndex ?? 0}:${getCartOccupiedSeatCount(d)}:${d.hitchedAnimalIds.length}:${Math.round(this.animalCartSystem?.getCartWeightKg(d) ?? 0)}`
+        : '-',
       nearId.startsWith('tanimal_') || nearId.startsWith('tcart_') ? nearId : '-',
+      nearAnimalObj ? `${nearAnimalObj.getOccupiedSeatCount()}/${nearAnimalObj.getSeatCapacity()}` : '-',
+      nearCartObj ? `${getCartOccupiedSeatCount(nearCartObj)}/${CART_SPECS[nearCartObj.sizeClass].seatCapacity}:${nearCartObj.hitchedAnimalIds.length}` : '-',
       this.inventoryManager.getItemCount('rope-lead') > 0 ? 1 : 0,
       this.inventoryManager.getItemCount('saddle') > 0 ? 1 : 0,
       this.inventoryManager.getItemCount('saddlebags') > 0 ? 1 : 0,
@@ -14641,7 +15296,8 @@ export class GameEngine {
 
     const mounted = this.animalMountSystem?.getActiveMount() ?? null;
     const leashed = this.animalLeashSystem?.getLeashedAnimal() ?? null;
-    const driven = this.animalCartSystem?.getActiveDrivenCart(pid) ?? null;
+    const seatedCartEntry = this.animalCartSystem?.getActiveSeatedCart(pid) ?? null;
+    const driven = seatedCartEntry?.cart ?? null;
 
     let nearAnimal: Animal | null = null;
     if (!mounted && this.nearbyInteractable?.kind === 'transport_animal') {
@@ -14670,6 +15326,7 @@ export class GameEngine {
     const mountedSnap: TransportHudSnapshot['mountedAnimal'] = mounted
       ? (() => {
           const spInfo = ANIMAL_SPECIES_INFO[mounted.species];
+          const seatIndex = Math.max(0, mounted.getPlayerSeatIndex(pid));
           return {
             id: mounted.id,
             species: mounted.species,
@@ -14682,6 +15339,10 @@ export class GameEngine {
             hasSaddlebags: mounted.hasSaddlebags,
             cargoUsed: countUsedCargoSlots(mounted.packInventory),
             cargoSlots: mounted.packInventory.length,
+            seatIndex,
+            seatRole: seatIndex === 0 ? 'driver' : 'passenger',
+            seatOccupiedCount: Math.max(1, mounted.getOccupiedSeatCount()),
+            seatCapacity: Math.max(1, mounted.getSeatCapacity()),
           };
         })()
       : null;
@@ -14716,6 +15377,7 @@ export class GameEngine {
           }
           if (activePullers > 0) avgStam = Math.round(sumStam / activePullers);
           const kg = computeCargoWeightKg(driven.inventory, getCategory);
+          const seatIndex = seatedCartEntry?.seatIndex ?? 0;
           return {
             id: driven.id,
             sizeClass: driven.sizeClass,
@@ -14728,6 +15390,10 @@ export class GameEngine {
             overloaded: kg > spec.maxWeightKg,
             usedSlots: countUsedCargoSlots(driven.inventory),
             totalSlots: spec.cargoSlots,
+            seatIndex,
+            seatRole: seatIndex === 0 ? 'driver' : 'passenger',
+            seatOccupiedCount: Math.max(1, getCartOccupiedSeatCount(driven)),
+            seatCapacity: spec.seatCapacity,
           };
         })()
       : null;
@@ -14758,8 +15424,15 @@ export class GameEngine {
       }
     } else {
       if (nearCart) {
-        if (nearCart.hitchedAnimalIds.length > 0) {
-          pushBtn('drive_cart', 'Drive', 'قيادة', true);
+        const cartFull = isCartFull(nearCart);
+        if (nearCart.hitchedAnimalIds.length > 0 && !cartFull) {
+          const hasDriver = Boolean(nearCart.seatAssignments[0]);
+          pushBtn(
+            'drive_cart',
+            hasDriver ? 'Ride Cart' : 'Drive',
+            hasDriver ? 'ركوب العربة' : 'قيادة',
+            true,
+          );
         }
         pushBtn('open_cargo', 'Cart Cargo', 'حمولة العربة');
         if (
@@ -14773,14 +15446,22 @@ export class GameEngine {
         }
         if (
           nearCart.hitchedAnimalIds.length === 0 &&
-          countUsedCargoSlots(nearCart.inventory) === 0
+          countUsedCargoSlots(nearCart.inventory) === 0 &&
+          !nearCart.seatAssignments.some(Boolean)
         ) {
           pushBtn('pack_cart', 'Pack Cart', 'طي العربة');
         }
       }
       if (nearAnimal) {
-        if (this.animalMountSystem?.canMountAnimal(nearAnimal, pid).ok) {
-          pushBtn('mount', 'Mount', 'ركوب', true);
+        const mountRes = this.animalMountSystem?.canMountAnimal(nearAnimal, pid);
+        if (mountRes?.ok) {
+          const isPass = mountRes.role === 'passenger';
+          pushBtn(
+            'mount',
+            isPass ? 'Ride Passenger' : 'Mount',
+            isPass ? 'ركوب كراكب' : 'ركوب',
+            true,
+          );
         }
         if (this.findAvailableFoodForAnimal(nearAnimal)) {
           pushBtn('feed', 'Feed', 'إطعام', nearAnimal.ownershipState === 'wild');
@@ -14807,6 +15488,7 @@ export class GameEngine {
         if (
           nearAnimal.hasCapability('leashable') &&
           nearAnimal.leaderPlayerId !== pid &&
+          nearAnimal.getOccupiedSeatCount() === 0 &&
           (this.activeWorldType === 'creative' || this.inventoryManager.getItemCount('rope-lead') > 0)
         ) {
           pushBtn('lead', 'Lead', 'قيادة بالحبل');
@@ -14820,6 +15502,9 @@ export class GameEngine {
     let nearbyTargetLabel: string | null = null;
     let nearbyTargetLabelAr: string | null = null;
     let nearbyTargetMeta: string | null = null;
+    let nearbySeatOccupied: number | undefined;
+    let nearbySeatCapacity: number | undefined;
+    let nearbyTargetFull: boolean | undefined;
     if (nearAnimal) {
       const def = getAnimalDefinition(nearAnimal.species);
       const spInfo = ANIMAL_SPECIES_INFO[nearAnimal.species];
@@ -14831,11 +15516,17 @@ export class GameEngine {
           : nearAnimal.ownershipState === 'wild'
             ? `${nearAnimal.tameProgress}/${def.tameFeedsRequired}`
             : `${Math.round(nearAnimal.staminaState.stamina)}%`;
+      nearbySeatOccupied = nearAnimal.getOccupiedSeatCount();
+      nearbySeatCapacity = nearAnimal.getSeatCapacity();
+      nearbyTargetFull = nearAnimal.isSeatFull();
     } else if (nearCart) {
       const spec = CART_SPECS[nearCart.sizeClass];
       nearbyTargetLabel = spec.name;
       nearbyTargetLabelAr = spec.nameAr;
       nearbyTargetMeta = `${nearCart.hitchedAnimalIds.length}/${spec.maxPullers}`;
+      nearbySeatOccupied = getCartOccupiedSeatCount(nearCart);
+      nearbySeatCapacity = spec.seatCapacity;
+      nearbyTargetFull = isCartFull(nearCart);
     }
 
     return {
@@ -14845,6 +15536,9 @@ export class GameEngine {
       nearbyTargetLabel,
       nearbyTargetLabelAr,
       nearbyTargetMeta,
+      nearbySeatOccupied,
+      nearbySeatCapacity,
+      nearbyTargetFull,
       actions,
     };
   }

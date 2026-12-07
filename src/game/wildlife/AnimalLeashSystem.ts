@@ -115,7 +115,7 @@ export class AnimalLeashSystem {
   public attachLeash(animal: Animal, localPlayerId: string): { ok: boolean; reason?: string } {
     if (animal.isDead) return { ok: false, reason: 'dead' };
     if (!animal.hasCapability('leashable')) return { ok: false, reason: 'not_leashable' };
-    if (animal.riderPlayerId !== null) return { ok: false, reason: 'mounted' };
+    if (animal.getOccupiedSeatCount() > 0) return { ok: false, reason: 'mounted' };
     if (animal.cartId !== null) return { ok: false, reason: 'hitched' };
     if (animal.leaderPlayerId && animal.leaderPlayerId !== localPlayerId) {
       return { ok: false, reason: 'locked_by_other' };

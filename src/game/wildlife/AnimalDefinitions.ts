@@ -7,9 +7,24 @@ import type {
 } from './wildlifeTypes';
 import { ANIMAL_SPECIES_INFO } from './wildlifeTypes';
 
+export interface AnimalPassengerSeatOffset {
+  seatIndex: number;
+  /** Local-space offset relative to animal root (before animal scale) */
+  offset: { x: number; y: number; z: number };
+  straddleAngle?: number;
+  riderHipPitch?: number;
+  riderSpineLean?: number;
+  firstPersonEyeLift?: number;
+  cameraDistanceFactor?: number;
+}
+
 export interface AnimalMountOffset {
   /** Local-space saddle point relative to animal root (before animal scale) */
   saddlePoint: { x: number; y: number; z: number };
+  /** Explicit driver seat offset (mirrors saddlePoint when omitted) */
+  driverSeatOffset?: { x: number; y: number; z: number };
+  /** Ordered passenger seat offsets relative to animal root (before animal scale) */
+  passengerSeatOffsets?: AnimalPassengerSeatOffset[];
   /** Hip straddle spread angle in radians (per leg) */
   straddleAngle: number;
   /** Knee/hip forward bend angle in radians while seated */
@@ -93,6 +108,8 @@ export interface AnimalDefinition {
 
   // Transport & rigging
   riderCapacity: number;
+  driverSeat?: number;
+  passengerSeats?: number[];
   cargoCapacityKg: number;
   cargoSlots: number;
   cartCompatibility: CartSizeClass[];
@@ -196,7 +213,9 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     tameFeedsRequired: 2,
     temperament: 'passive',
     defaultDomestic: true,
-    riderCapacity: 1,
+    riderCapacity: 2,
+    driverSeat: 0,
+    passengerSeats: [1],
     cargoCapacityKg: 110,
     cargoSlots: 8,
     cartCompatibility: ['small', 'medium', 'large'],
@@ -204,6 +223,18 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     pullStrength: 1.15,
     mountOffset: {
       saddlePoint: { x: 0, y: 1.32, z: 0.04 },
+      driverSeatOffset: { x: 0, y: 1.32, z: 0.04 },
+      passengerSeatOffsets: [
+        {
+          seatIndex: 1,
+          offset: { x: 0, y: 1.30, z: -0.46 },
+          straddleAngle: 0.44,
+          riderHipPitch: -0.92,
+          riderSpineLean: 0.05,
+          firstPersonEyeLift: 1.96,
+          cameraDistanceFactor: 1.3,
+        },
+      ],
       straddleAngle: 0.42,
       riderHipPitch: -0.95,
       riderSpineLean: 0.1,
@@ -260,7 +291,9 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     tameFeedsRequired: 1,
     temperament: 'passive',
     defaultDomestic: true,
-    riderCapacity: 1,
+    riderCapacity: 2,
+    driverSeat: 0,
+    passengerSeats: [1],
     cargoCapacityKg: 75,
     cargoSlots: 6,
     cartCompatibility: ['small', 'medium'],
@@ -268,6 +301,18 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     pullStrength: 0.85,
     mountOffset: {
       saddlePoint: { x: 0, y: 1.06, z: 0.03 },
+      driverSeatOffset: { x: 0, y: 1.06, z: 0.03 },
+      passengerSeatOffsets: [
+        {
+          seatIndex: 1,
+          offset: { x: 0, y: 1.05, z: -0.36 },
+          straddleAngle: 0.38,
+          riderHipPitch: -0.88,
+          riderSpineLean: 0.05,
+          firstPersonEyeLift: 1.68,
+          cameraDistanceFactor: 1.2,
+        },
+      ],
       straddleAngle: 0.36,
       riderHipPitch: -0.9,
       riderSpineLean: 0.08,
@@ -324,7 +369,9 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     tameFeedsRequired: 1,
     temperament: 'passive',
     defaultDomestic: true,
-    riderCapacity: 1,
+    riderCapacity: 2,
+    driverSeat: 0,
+    passengerSeats: [1],
     cargoCapacityKg: 150,
     cargoSlots: 12,
     cartCompatibility: ['small', 'medium'],
@@ -332,6 +379,18 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     pullStrength: 1.05,
     mountOffset: {
       saddlePoint: { x: 0, y: 1.04, z: 0.0 },
+      driverSeatOffset: { x: 0, y: 1.04, z: 0.0 },
+      passengerSeatOffsets: [
+        {
+          seatIndex: 1,
+          offset: { x: 0, y: 1.03, z: -0.38 },
+          straddleAngle: 0.38,
+          riderHipPitch: -0.88,
+          riderSpineLean: 0.04,
+          firstPersonEyeLift: 1.66,
+          cameraDistanceFactor: 1.2,
+        },
+      ],
       straddleAngle: 0.36,
       riderHipPitch: -0.9,
       riderSpineLean: 0.06,
@@ -388,7 +447,9 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     tameFeedsRequired: 2,
     temperament: 'neutral',
     defaultDomestic: true,
-    riderCapacity: 1,
+    riderCapacity: 2,
+    driverSeat: 0,
+    passengerSeats: [1],
     cargoCapacityKg: 175,
     cargoSlots: 14,
     cartCompatibility: ['small', 'medium', 'large'],
@@ -396,6 +457,18 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     pullStrength: 1.25,
     mountOffset: {
       saddlePoint: { x: 0, y: 1.18, z: 0.02 },
+      driverSeatOffset: { x: 0, y: 1.18, z: 0.02 },
+      passengerSeatOffsets: [
+        {
+          seatIndex: 1,
+          offset: { x: 0, y: 1.17, z: -0.40 },
+          straddleAngle: 0.41,
+          riderHipPitch: -0.9,
+          riderSpineLean: 0.05,
+          firstPersonEyeLift: 1.82,
+          cameraDistanceFactor: 1.25,
+        },
+      ],
       straddleAngle: 0.39,
       riderHipPitch: -0.92,
       riderSpineLean: 0.07,
@@ -451,7 +524,9 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     tameable: true,
     tameFeedsRequired: 2,
     temperament: 'neutral',
-    riderCapacity: 1,
+    riderCapacity: 2,
+    driverSeat: 0,
+    passengerSeats: [1],
     cargoCapacityKg: 210,
     cargoSlots: 16,
     cartCompatibility: ['small', 'medium', 'large'],
@@ -459,6 +534,18 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     pullStrength: 1.3,
     mountOffset: {
       saddlePoint: { x: 0, y: 1.72, z: -0.02 },
+      driverSeatOffset: { x: 0, y: 1.72, z: -0.02 },
+      passengerSeatOffsets: [
+        {
+          seatIndex: 1,
+          offset: { x: 0, y: 1.70, z: -0.52 },
+          straddleAngle: 0.49,
+          riderHipPitch: -0.86,
+          riderSpineLean: 0.04,
+          firstPersonEyeLift: 2.35,
+          cameraDistanceFactor: 1.42,
+        },
+      ],
       straddleAngle: 0.48,
       riderHipPitch: -0.88,
       riderSpineLean: 0.06,
@@ -514,7 +601,9 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     tameable: true,
     tameFeedsRequired: 2,
     temperament: 'neutral',
-    riderCapacity: 1,
+    riderCapacity: 2,
+    driverSeat: 0,
+    passengerSeats: [1],
     cargoCapacityKg: 200,
     cargoSlots: 16,
     cartCompatibility: ['small', 'medium', 'large'],
@@ -522,6 +611,18 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     pullStrength: 1.25,
     mountOffset: {
       saddlePoint: { x: 0, y: 1.76, z: 0.02 },
+      driverSeatOffset: { x: 0, y: 1.76, z: 0.02 },
+      passengerSeatOffsets: [
+        {
+          seatIndex: 1,
+          offset: { x: 0, y: 1.73, z: -0.48 },
+          straddleAngle: 0.47,
+          riderHipPitch: -0.86,
+          riderSpineLean: 0.04,
+          firstPersonEyeLift: 2.38,
+          cameraDistanceFactor: 1.42,
+        },
+      ],
       straddleAngle: 0.46,
       riderHipPitch: -0.88,
       riderSpineLean: 0.05,
@@ -1012,6 +1113,8 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     tameFeedsRequired: 4,
     temperament: 'neutral',
     riderCapacity: 2,
+    driverSeat: 0,
+    passengerSeats: [1],
     cargoCapacityKg: 380,
     cargoSlots: 20,
     cartCompatibility: ['medium', 'large'],
@@ -1019,6 +1122,18 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     pullStrength: 2.6,
     mountOffset: {
       saddlePoint: { x: 0, y: 2.42, z: 0.16 },
+      driverSeatOffset: { x: 0, y: 2.42, z: 0.16 },
+      passengerSeatOffsets: [
+        {
+          seatIndex: 1,
+          offset: { x: 0, y: 2.40, z: -0.48 },
+          straddleAngle: 0.66,
+          riderHipPitch: -0.95,
+          riderSpineLean: 0.03,
+          firstPersonEyeLift: 3.08,
+          cameraDistanceFactor: 1.78,
+        },
+      ],
       straddleAngle: 0.64,
       riderHipPitch: -0.98,
       riderSpineLean: 0.04,
@@ -2619,6 +2734,99 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
 
 export function getAnimalDefinition(species: AnimalSpecies): AnimalDefinition {
   return ANIMAL_DEFINITIONS[species];
+}
+
+export function getAnimalRiderCapacity(species: AnimalSpecies): number {
+  const def = ANIMAL_DEFINITIONS[species];
+  if (!def || !def.capabilities.rideable || !def.capabilities.canCarryPlayer) {
+    return 0;
+  }
+  return Math.max(0, Math.floor(def.riderCapacity));
+}
+
+export function getAnimalDriverSeatIndex(species: AnimalSpecies): number {
+  const def = ANIMAL_DEFINITIONS[species];
+  return typeof def?.driverSeat === 'number' ? def.driverSeat : 0;
+}
+
+export function getAnimalPassengerSeatIndices(species: AnimalSpecies): number[] {
+  const def = ANIMAL_DEFINITIONS[species];
+  if (!def) return [];
+  if (Array.isArray(def.passengerSeats)) return def.passengerSeats;
+  const cap = getAnimalRiderCapacity(species);
+  const out: number[] = [];
+  for (let i = 1; i < cap; i++) out.push(i);
+  return out;
+}
+
+export interface ResolvedAnimalSeatLayout {
+  seatIndex: number;
+  role: 'driver' | 'passenger';
+  offset: AnimalPoint3;
+  straddleAngle: number;
+  riderHipPitch: number;
+  riderSpineLean: number;
+  firstPersonEyeLift: number;
+  cameraDistanceFactor: number;
+}
+
+export function getAnimalSeatLayout(
+  species: AnimalSpecies,
+  seatIndex: number,
+): ResolvedAnimalSeatLayout {
+  const def = ANIMAL_DEFINITIONS[species];
+  const m = def.mountOffset;
+  const driverPt = m.driverSeatOffset ?? m.saddlePoint;
+  if (seatIndex <= 0) {
+    return {
+      seatIndex: 0,
+      role: 'driver',
+      offset: driverPt,
+      straddleAngle: m.straddleAngle,
+      riderHipPitch: m.riderHipPitch,
+      riderSpineLean: m.riderSpineLean,
+      firstPersonEyeLift: m.firstPersonEyeLift,
+      cameraDistanceFactor: m.cameraDistanceFactor,
+    };
+  }
+  const explicit = m.passengerSeatOffsets?.find((s) => s.seatIndex === seatIndex) ??
+    m.passengerSeatOffsets?.[seatIndex - 1];
+  if (explicit) {
+    return {
+      seatIndex,
+      role: 'passenger',
+      offset: explicit.offset,
+      straddleAngle: explicit.straddleAngle ?? m.straddleAngle,
+      riderHipPitch: explicit.riderHipPitch ?? m.riderHipPitch,
+      riderSpineLean: explicit.riderSpineLean ?? Math.max(0.02, m.riderSpineLean * 0.5),
+      firstPersonEyeLift: explicit.firstPersonEyeLift ?? m.firstPersonEyeLift,
+      cameraDistanceFactor: explicit.cameraDistanceFactor ?? m.cameraDistanceFactor + 0.06,
+    };
+  }
+  // Fallback data-driven spacing behind driver seat for any multi-seat species
+  const stepBack = 0.42 * seatIndex;
+  return {
+    seatIndex,
+    role: 'passenger',
+    offset: { x: driverPt.x, y: driverPt.y - 0.02, z: driverPt.z - stepBack },
+    straddleAngle: m.straddleAngle,
+    riderHipPitch: m.riderHipPitch,
+    riderSpineLean: Math.max(0.02, m.riderSpineLean * 0.5),
+    firstPersonEyeLift: m.firstPersonEyeLift,
+    cameraDistanceFactor: m.cameraDistanceFactor + 0.06,
+  };
+}
+
+// Ensure every animal definition exposes normalized driverSeat / passengerSeats metadata
+for (const def of Object.values(ANIMAL_DEFINITIONS)) {
+  if (def.driverSeat === undefined) def.driverSeat = 0;
+  if (def.passengerSeats === undefined) {
+    const out: number[] = [];
+    for (let i = 1; i < Math.max(0, Math.floor(def.riderCapacity)); i++) {
+      out.push(i);
+    }
+    def.passengerSeats = out;
+  }
 }
 
 export function hasAnimalCapability(

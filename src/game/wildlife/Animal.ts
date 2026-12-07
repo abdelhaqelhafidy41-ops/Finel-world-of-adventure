@@ -11,7 +11,11 @@ import {
 } from '../world/WorldPlacementValidator';
 import { sampleWalkableBridgeHeight } from '../world/BridgeSystem';
 import type { WorldEntitySnapshot } from '../../../shared/multiplayerProtocol';
-import { getAnimalDefinition } from './AnimalDefinitions';
+import {
+  getAnimalDefinition,
+  getAnimalRiderCapacity,
+  getAnimalSeatLayout,
+} from './AnimalDefinitions';
 import {
   applyFeedingStaminaBoost,
   createInitialAnimalStamina,
@@ -92,7 +96,7 @@ export abstract class Animal {
   // Unified Transport, Taming, Lifecycle, Gear & Stamina State
   public ownershipState: AnimalOwnershipState = 'wild';
   public ownerPlayerId: string | null = null;
-  public riderPlayerId: string | null = null;
+  public seatAssignments: Array<string | null> = [];
   public leaderPlayerId: string | null = null;
   public cartId: string | null = null;
   public ageStage: AnimalAgeStage = 'adult';
@@ -111,6 +115,7 @@ export abstract class Animal {
   public altitude = 0;
   public distSqToPlayer = 0;
   public networkRemoteControlled = false;
+  public isRemotelyDrivenMount = false;
 
   private rngState: number;
   private activeAlertTimer = 0;
@@ -142,6 +147,9 @@ export abstract class Animal {
     this.vocalCooldown = 4 + this.nextRand() * 14;
 
     const def = getAnimalDefinition(config.species);
+    this.seatAssignments = new Array<string | null>(
+      Math.max(0, getAnimalRiderCapacity(config.species)),
+    ).fill(null);
     this.staminaState = createInitialAnimalStamina(config.species);
     this.ageStage = config.ageStage ?? 'adult';
     this.gender =
@@ -235,6 +243,238 @@ export abstract class Animal {
       this.behaviorState = 'wander';
       this.pickWanderTarget(() => false);
     }
+  }
+
+  public get riderPlayerId(): string | null {
+    return this.seatAssignments[0] ?? null;
+  }
+
+  public set riderPlayerId(value: string | null) {
+    const cap = Math.max(1, this.getSeatCapacity());
+    if (this.seatAssignments.length < cap) {
+      while (this.seatAssignments.length < cap) this.seatAssignments.push(null);
+    }
+    if (value === null) {
+      this.seatAssignments[0] = null;
+      return;
+    }
+    for (let i = 0; i < this.seatAssignments.length; i++) {
+      if (this.seatAssignments[i] === value) this.seatAssignments[i] = null;
+    }
+    this.seatAssignments[0] = value;
+  }
+
+  public getSeatCapacity(): number {
+    return getAnimalRiderCapacity(this.species);
+  }
+
+  public getDriverPlayerId(): string | null {
+    return this.seatAssignments[0] ?? null;
+  }
+
+  public getPassengerPlayerIds(): string[] {
+    const out: string[] = [];
+    for (let i = 1; i < this.seatAssignments.length; i++) {
+      const pid = this.seatAssignments[i];
+      if (pid) out.push(pid);
+    }
+    return out;
+  }
+
+  public getSeatAssignmentsList(): Array<{
+    seatIndex: number;
+    playerId: string;
+    role: 'driver' | 'passenger';
+  }> {
+    const out: Array<{
+      seatIndex: number;
+      playerId: string;
+      role: 'driver' | 'passenger';
+    }> = [];
+    for (let i = 0; i < this.seatAssignments.length; i++) {
+      const pid = this.seatAssignments[i];
+      if (pid) {
+        out.push({
+          seatIndex: i,
+          playerId: pid,
+          role: i === 0 ? 'driver' : 'passenger',
+        });
+      }
+    }
+    return out;
+  }
+
+  public getOccupiedSeatCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.seatAssignments.length; i++) {
+      if (this.seatAssignments[i]) count++;
+    }
+    return count;
+  }
+
+  public getPlayerSeatIndex(playerId: string): number {
+    if (!playerId) return -1;
+    return this.seatAssignments.indexOf(playerId);
+  }
+
+  public getPlayerSeatRole(playerId: string): 'driver' | 'passenger' | null {
+    const idx = this.getPlayerSeatIndex(playerId);
+    if (idx < 0) return null;
+    return idx === 0 ? 'driver' : 'passenger';
+  }
+
+  public isSeatFull(): boolean {
+    const cap = this.getSeatCapacity();
+    if (cap <= 0) return true;
+    for (let i = 0; i < cap; i++) {
+      if (!this.seatAssignments[i]) return false;
+    }
+    return true;
+  }
+
+  public assignSeat(
+    playerId: string,
+    forcedSeatIndex?: number,
+  ): {
+    ok: boolean;
+    seatIndex: number;
+    role: 'driver' | 'passenger';
+    reason?: 'full' | 'seat_unavailable' | 'already_seated';
+  } {
+    const cap = this.getSeatCapacity();
+    if (cap <= 0) {
+      return { ok: false, seatIndex: -1, role: 'passenger', reason: 'seat_unavailable' };
+    }
+    while (this.seatAssignments.length < cap) this.seatAssignments.push(null);
+
+    const existing = this.getPlayerSeatIndex(playerId);
+    if (existing !== -1) {
+      if (forcedSeatIndex === undefined || existing === forcedSeatIndex) {
+        return {
+          ok: true,
+          seatIndex: existing,
+          role: existing === 0 ? 'driver' : 'passenger',
+        };
+      }
+      this.seatAssignments[existing] = null;
+    }
+
+    if (typeof forcedSeatIndex === 'number') {
+      if (forcedSeatIndex < 0 || forcedSeatIndex >= cap) {
+        return { ok: false, seatIndex: -1, role: 'passenger', reason: 'seat_unavailable' };
+      }
+      const occupant = this.seatAssignments[forcedSeatIndex];
+      if (occupant && occupant !== playerId) {
+        return { ok: false, seatIndex: -1, role: 'passenger', reason: 'seat_unavailable' };
+      }
+      this.seatAssignments[forcedSeatIndex] = playerId;
+      return {
+        ok: true,
+        seatIndex: forcedSeatIndex,
+        role: forcedSeatIndex === 0 ? 'driver' : 'passenger',
+      };
+    }
+
+    for (let i = 0; i < cap; i++) {
+      if (!this.seatAssignments[i]) {
+        this.seatAssignments[i] = playerId;
+        return {
+          ok: true,
+          seatIndex: i,
+          role: i === 0 ? 'driver' : 'passenger',
+        };
+      }
+    }
+    return { ok: false, seatIndex: -1, role: 'passenger', reason: 'full' };
+  }
+
+  public releaseSeat(playerId: string): {
+    removed: boolean;
+    prevSeatIndex: number;
+    prevRole: 'driver' | 'passenger' | null;
+    promotedDriverId: string | null;
+  } {
+    const idx = this.getPlayerSeatIndex(playerId);
+    if (idx === -1) {
+      return { removed: false, prevSeatIndex: -1, prevRole: null, promotedDriverId: null };
+    }
+    this.seatAssignments[idx] = null;
+    let promotedDriverId: string | null = null;
+    if (idx === 0) {
+      for (let i = 1; i < this.seatAssignments.length; i++) {
+        const cand = this.seatAssignments[i];
+        if (cand) {
+          this.seatAssignments[0] = cand;
+          this.seatAssignments[i] = null;
+          promotedDriverId = cand;
+          break;
+        }
+      }
+    }
+    return {
+      removed: true,
+      prevSeatIndex: idx,
+      prevRole: idx === 0 ? 'driver' : 'passenger',
+      promotedDriverId,
+    };
+  }
+
+  public clearAllSeats(): void {
+    for (let i = 0; i < this.seatAssignments.length; i++) {
+      this.seatAssignments[i] = null;
+    }
+  }
+
+  public applyAuthoritativeSeatList(
+    assignments: Array<{ seatIndex: number; playerId: string }>,
+  ): void {
+    const cap = this.getSeatCapacity();
+    this.seatAssignments = new Array<string | null>(Math.max(0, cap)).fill(null);
+    for (let i = 0; i < assignments.length; i++) {
+      const a = assignments[i];
+      if (!a || !a.playerId) continue;
+      if (a.seatIndex >= 0 && a.seatIndex < this.seatAssignments.length) {
+        this.seatAssignments[a.seatIndex] = a.playerId;
+      }
+    }
+    if (this.getOccupiedSeatCount() > 0) {
+      if (!this.isDead && this.cartId === null) {
+        this.behaviorState = 'mounted';
+      }
+    } else if (this.behaviorState === 'mounted') {
+      this.behaviorState = this.leaderPlayerId ? 'led' : 'idle';
+      this.isRemotelyDrivenMount = false;
+    }
+  }
+
+  public getSeatWorldPosition(seatIndex: number, out: THREE.Vector3): THREE.Vector3 {
+    const layout = getAnimalSeatLayout(this.species, seatIndex);
+    if (this.rig) {
+      this.rig.root.position.set(this.position.x, this.position.y, this.position.z);
+      this.rig.root.rotation.y = this.yaw;
+      this.rig.root.scale.setScalar(this.scale);
+      this.rig.getWorldSaddlePoint(out);
+      if (seatIndex > 0) {
+        const driverLayout = getAnimalSeatLayout(this.species, 0);
+        const dx = layout.offset.x - driverLayout.offset.x;
+        const dy = layout.offset.y - driverLayout.offset.y;
+        const dz = layout.offset.z - driverLayout.offset.z;
+        const sinY = Math.sin(this.yaw);
+        const cosY = Math.cos(this.yaw);
+        out.x += (dx * cosY + dz * sinY) * this.scale;
+        out.y += dy * this.scale;
+        out.z += (-dx * sinY + dz * cosY) * this.scale;
+      }
+      return out;
+    }
+    const sinY = Math.sin(this.yaw);
+    const cosY = Math.cos(this.yaw);
+    out.set(
+      this.position.x + (layout.offset.x * cosY + layout.offset.z * sinY) * this.scale,
+      this.position.y + layout.offset.y * this.scale,
+      this.position.z + (-layout.offset.x * sinY + layout.offset.z * cosY) * this.scale,
+    );
+    return out;
   }
 
   public isMature(): boolean {
@@ -1197,7 +1437,7 @@ export abstract class Animal {
       return;
     }
 
-    if (this.networkRemoteControlled) {
+    if (this.networkRemoteControlled || this.isRemotelyDrivenMount) {
       if (this.hasRemoteTarget) {
         const dx = this.remoteTargetX - this.position.x;
         const dz = this.remoteTargetZ - this.position.z;
@@ -1210,17 +1450,18 @@ export abstract class Animal {
         } else {
           const prevX = this.position.x;
           const prevZ = this.position.z;
-          this.position.x = THREE.MathUtils.damp(this.position.x, this.remoteTargetX, 11, dt);
-          this.position.y = THREE.MathUtils.damp(this.position.y, this.remoteTargetY, 11, dt);
-          this.position.z = THREE.MathUtils.damp(this.position.z, this.remoteTargetZ, 11, dt);
-          this.altitude = THREE.MathUtils.damp(this.altitude, this.remoteTargetAltitude, 10, dt);
-          this.yaw = dampAngle(this.yaw, this.remoteTargetYaw, 11, dt);
+          this.position.x = THREE.MathUtils.damp(this.position.x, this.remoteTargetX, 14, dt);
+          this.position.y = THREE.MathUtils.damp(this.position.y, this.remoteTargetY, 14, dt);
+          this.position.z = THREE.MathUtils.damp(this.position.z, this.remoteTargetZ, 14, dt);
+          this.altitude = THREE.MathUtils.damp(this.altitude, this.remoteTargetAltitude, 12, dt);
+          this.yaw = dampAngle(this.yaw, this.remoteTargetYaw, 14, dt);
           const safeDt = Math.max(0.008, dt);
           const vx = (this.position.x - prevX) / safeDt;
           const vz = (this.position.z - prevZ) / safeDt;
           const spd = Math.hypot(vx, vz);
-          if (spd > this.traits.runSpeed) {
-            const sc = this.traits.runSpeed / spd;
+          const maxSpd = Math.max(this.traits.runSpeed, getAnimalDefinition(this.species).sprintSpeed);
+          if (spd > maxSpd) {
+            const sc = maxSpd / spd;
             this.velocity.set(vx * sc, 0, vz * sc);
           } else {
             this.velocity.set(vx, 0, vz);
@@ -1256,7 +1497,7 @@ export abstract class Animal {
       this.behaviorState === 'mounted' ||
       this.behaviorState === 'led' ||
       this.behaviorState === 'pulling_cart' ||
-      this.riderPlayerId !== null
+      this.getOccupiedSeatCount() > 0
     ) {
       if (this.rig) {
         this.rig.root.position.copy(this.position);

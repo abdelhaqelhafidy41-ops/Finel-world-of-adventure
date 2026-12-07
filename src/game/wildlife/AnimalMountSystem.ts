@@ -8,10 +8,15 @@ import {
 import { sampleWalkableBridgeHeight } from '../world/BridgeSystem';
 import type { UnifiedPlayerInput, WorldCollider } from '../types';
 import type { Animal } from './Animal';
-import { getAnimalDefinition } from './AnimalDefinitions';
+import {
+  getAnimalDefinition,
+  getAnimalSeatLayout,
+} from './AnimalDefinitions';
 import { stepAnimalStamina } from './AnimalStaminaSystem';
 import { computeCargoWeightKg } from './AnimalCargoHelper';
 import type { WildlifeManager } from './WildlifeManager';
+
+export type MountSeatRole = 'driver' | 'passenger';
 
 export interface MountSystemCallbacks {
   queryCollidersNear: (x: number, z: number) => WorldCollider[];
@@ -24,6 +29,8 @@ export interface MountSystemCallbacks {
 
 export interface MountAttemptResult {
   ok: boolean;
+  seatIndex?: number;
+  role?: MountSeatRole;
   reason?:
     | 'not_found'
     | 'dead'
@@ -31,11 +38,22 @@ export interface MountAttemptResult {
     | 'not_rideable'
     | 'not_tamed'
     | 'locked_by_other'
+    | 'animal_full'
+    | 'seat_unavailable'
     | 'already_hitched'
     | 'already_mounted';
 }
 
+export interface DismountResult {
+  animal: Animal;
+  exitPos: THREE.Vector3;
+  prevSeatIndex: number;
+  promotedDriverId: string | null;
+}
+
 export interface MountedSeatPose {
+  seatIndex: number;
+  role: MountSeatRole;
   seatX: number;
   seatY: number;
   seatZ: number;
@@ -69,6 +87,7 @@ export class AnimalMountSystem {
   private readonly callbacks: MountSystemCallbacks;
 
   private activeMountId: string | null = null;
+  private activeSeatIndex = -1;
   private verticalVel = 0;
   private grounded = true;
   private stepAccum = 0;
@@ -88,9 +107,29 @@ export class AnimalMountSystem {
     const a = this.wildlife.getAnimalById(this.activeMountId);
     if (!a || a.isDead) {
       this.activeMountId = null;
+      this.activeSeatIndex = -1;
       return null;
     }
     return a;
+  }
+
+  public getActiveMountSeatIndex(localPlayerId?: string): number {
+    const a = this.getActiveMount();
+    if (!a) return -1;
+    if (localPlayerId) {
+      const idx = a.getPlayerSeatIndex(localPlayerId);
+      if (idx !== -1) {
+        this.activeSeatIndex = idx;
+        return idx;
+      }
+    }
+    return this.activeSeatIndex >= 0 ? this.activeSeatIndex : 0;
+  }
+
+  public getActiveMountRole(localPlayerId?: string): MountSeatRole | null {
+    const idx = this.getActiveMountSeatIndex(localPlayerId);
+    if (idx < 0) return null;
+    return idx === 0 ? 'driver' : 'passenger';
   }
 
   public isMounted(): boolean {
@@ -110,30 +149,61 @@ export class AnimalMountSystem {
     if (animal.cartId !== null) {
       return { ok: false, reason: 'already_hitched' };
     }
-    if (animal.riderPlayerId && animal.riderPlayerId !== localPlayerId) {
-      return { ok: false, reason: 'locked_by_other' };
-    }
     const def = getAnimalDefinition(animal.species);
     const isWildRequired = !def.defaultDomestic && animal.ownershipState === 'wild';
     if (isWildRequired) {
       return { ok: false, reason: 'not_tamed' };
     }
-    if (this.activeMountId === animal.id) {
+    if (animal.getPlayerSeatIndex(localPlayerId) !== -1 || this.activeMountId === animal.id) {
       return { ok: false, reason: 'already_mounted' };
     }
-    return { ok: true };
+    if (animal.isSeatFull()) {
+      return {
+        ok: false,
+        reason: animal.getSeatCapacity() <= 1 ? 'locked_by_other' : 'animal_full',
+      };
+    }
+    const nextSeatIdx = animal.seatAssignments.findIndex((s) => !s);
+    const resolvedSeat = nextSeatIdx >= 0 ? nextSeatIdx : 0;
+    return {
+      ok: true,
+      seatIndex: resolvedSeat,
+      role: resolvedSeat === 0 ? 'driver' : 'passenger',
+    };
   }
 
-  public mountAnimal(animal: Animal, localPlayerId: string): MountAttemptResult {
-    const check = this.canMountAnimal(animal, localPlayerId);
-    if (!check.ok) return check;
+  public mountAnimal(
+    animal: Animal,
+    localPlayerId: string,
+    forcedSeatIndex?: number,
+  ): MountAttemptResult {
+    if (forcedSeatIndex === undefined) {
+      const check = this.canMountAnimal(animal, localPlayerId);
+      if (!check.ok) return check;
+    } else {
+      if (!animal) return { ok: false, reason: 'not_found' };
+      if (animal.isDead) return { ok: false, reason: 'dead' };
+      if (animal.ageStage === 'young') return { ok: false, reason: 'young' };
+      if (!animal.hasCapability('rideable') || !animal.hasCapability('canCarryPlayer')) {
+        return { ok: false, reason: 'not_rideable' };
+      }
+      if (animal.cartId !== null) return { ok: false, reason: 'already_hitched' };
+    }
 
     if (this.activeMountId && this.activeMountId !== animal.id) {
       this.dismount(localPlayerId);
     }
 
-    // Release leash if local player was leading this mount so riding takes priority cleanly
-    if (animal.leaderPlayerId === localPlayerId) {
+    const assignRes = animal.assignSeat(localPlayerId, forcedSeatIndex);
+    if (!assignRes.ok) {
+      return {
+        ok: false,
+        reason: assignRes.reason === 'full' ? 'animal_full' : 'seat_unavailable',
+      };
+    }
+
+    // Release leash if local player was leading this mount or took the driver seat
+    if (animal.leaderPlayerId === localPlayerId || assignRes.seatIndex === 0) {
       animal.leaderPlayerId = null;
     }
 
@@ -141,70 +211,111 @@ export class AnimalMountSystem {
       animal.ownershipState = 'tamed';
       animal.ownerPlayerId = localPlayerId;
     }
-    animal.riderPlayerId = localPlayerId;
     animal.behaviorState = 'mounted';
     animal.blackboard.hasTarget = false;
     animal.blackboard.chaseTargetId = null;
-    animal.velocity.set(0, 0, 0);
+    if (assignRes.seatIndex === 0) {
+      animal.isRemotelyDrivenMount = false;
+      animal.velocity.set(0, 0, 0);
+    }
     animal.syncEquipmentToRig();
 
     this.activeMountId = animal.id;
+    this.activeSeatIndex = assignRes.seatIndex;
     this.verticalVel = 0;
     this.grounded = true;
     this.stepAccum = 0;
     this.swimEnterLock = animal.position.y < WATER_LEVEL - 0.3;
-    return { ok: true };
+    return {
+      ok: true,
+      seatIndex: assignRes.seatIndex,
+      role: assignRes.role,
+    };
+  }
+
+  public applyAuthoritativeMount(
+    animal: Animal,
+    localPlayerId: string,
+    seatIndex: number,
+  ): void {
+    this.mountAnimal(animal, localPlayerId, seatIndex);
   }
 
   public restoreMountedAnimalId(animalId: string | null, localPlayerId: string): void {
     if (!animalId) {
       this.activeMountId = null;
+      this.activeSeatIndex = -1;
       return;
     }
     const a = this.wildlife.getAnimalById(animalId);
     if (a && !a.isDead && a.hasCapability('rideable')) {
-      a.riderPlayerId = localPlayerId;
-      a.behaviorState = 'mounted';
-      this.activeMountId = a.id;
-      this.grounded = true;
-      this.verticalVel = 0;
-    } else {
-      this.activeMountId = null;
+      const assigned = a.assignSeat(localPlayerId, 0);
+      if (assigned.ok) {
+        a.behaviorState = 'mounted';
+        this.activeMountId = a.id;
+        this.activeSeatIndex = assigned.seatIndex;
+        this.grounded = true;
+        this.verticalVel = 0;
+        return;
+      }
     }
+    this.activeMountId = null;
+    this.activeSeatIndex = -1;
   }
 
-  public dismount(localPlayerId: string): THREE.Vector3 | null {
+  public dismountWithDetails(localPlayerId: string): DismountResult | null {
     const animal = this.getActiveMount();
     this.activeMountId = null;
+    this.activeSeatIndex = -1;
     this.verticalVel = 0;
     this.grounded = true;
     if (!animal) return null;
 
-    if (animal.riderPlayerId === localPlayerId) {
-      animal.riderPlayerId = null;
+    const release = animal.releaseSeat(localPlayerId);
+    if (animal.getOccupiedSeatCount() === 0) {
+      animal.behaviorState = animal.leaderPlayerId ? 'led' : 'idle';
+      animal.velocity.set(0, 0, 0);
+      animal.turnRate = 0;
+    } else {
+      animal.behaviorState = 'mounted';
     }
-    animal.behaviorState = animal.leaderPlayerId ? 'led' : 'idle';
-    animal.velocity.set(0, 0, 0);
-    animal.turnRate = 0;
     animal.syncEquipmentToRig();
 
-    return this.computeSafeDismountPosition(animal);
+    return {
+      animal,
+      exitPos: this.computeSafeDismountPosition(animal, release.prevSeatIndex),
+      prevSeatIndex: release.prevSeatIndex,
+      promotedDriverId: release.promotedDriverId,
+    };
   }
 
-  public computeSafeDismountPosition(animal: Animal): THREE.Vector3 {
+  public dismount(localPlayerId: string): THREE.Vector3 | null {
+    const res = this.dismountWithDetails(localPlayerId);
+    return res ? res.exitPos : null;
+  }
+
+  public computeSafeDismountPosition(animal: Animal, seatIndex = 0): THREE.Vector3 {
     const def = getAnimalDefinition(animal.species);
     const sideDist = Math.max(1.25, def.mountOffset.dismountSideOffset * animal.scale);
     const rightX = Math.cos(animal.yaw);
     const rightZ = -Math.sin(animal.yaw);
     const backX = -Math.sin(animal.yaw);
     const backZ = -Math.cos(animal.yaw);
+    const preferRight = seatIndex > 0;
 
-    const candidates: Array<[number, number]> = [
-      [-rightX * sideDist, -rightZ * sideDist], // left side standard dismount
-      [rightX * sideDist, rightZ * sideDist],   // right side fallback
-      [backX * (sideDist + 0.35), backZ * (sideDist + 0.35)],
-      [-backX * (sideDist + 0.35), -backZ * (sideDist + 0.35)],
-    ];
+    const candidates: Array<[number, number]> = preferRight
+      ? [
+          [rightX * sideDist, rightZ * sideDist],
+          [-rightX * sideDist, -rightZ * sideDist],
+          [backX * (sideDist + 0.45), backZ * (sideDist + 0.45)],
+          [-backX * (sideDist + 0.35), -backZ * (sideDist + 0.35)],
+        ]
+      : [
+          [-rightX * sideDist, -rightZ * sideDist], // left side standard dismount
+          [rightX * sideDist, rightZ * sideDist],   // right side fallback
+          [backX * (sideDist + 0.35), backZ * (sideDist + 0.35)],
+          [-backX * (sideDist + 0.35), -backZ * (sideDist + 0.35)],
+        ];
 
     for (let i = 0; i < candidates.length; i++) {
       const cx = animal.position.x + candidates[i][0];
@@ -259,11 +370,52 @@ export class AnimalMountSystem {
     cameraYaw: number,
     pullTeamCount = 1,
     cartLoadFraction = 0,
+    localPlayerId?: string,
   ): MountedSeatPose | null {
     const animal = this.getActiveMount();
     if (!animal) return null;
 
+    const resolvedSeatIndex = localPlayerId
+      ? animal.getPlayerSeatIndex(localPlayerId)
+      : this.activeSeatIndex;
+    const seatIndex =
+      resolvedSeatIndex >= 0
+        ? resolvedSeatIndex
+        : this.activeSeatIndex >= 0
+          ? this.activeSeatIndex
+          : 0;
+    this.activeSeatIndex = seatIndex;
+    const role: MountSeatRole = seatIndex === 0 ? 'driver' : 'passenger';
+    const seatLayout = getAnimalSeatLayout(animal.species, seatIndex);
     const def = getAnimalDefinition(animal.species);
+
+    // Passenger Seat (>= 1) never steers, accelerates, or drains mount stamina: passively rides behind driver
+    if (role === 'passenger') {
+      animal.getSeatWorldPosition(seatIndex, _saddleVec);
+      const horizSpeed = Math.hypot(animal.velocity.x, animal.velocity.z);
+      const gSurf = groundHeightAt(animal.position.x, animal.position.z);
+      const inWater = animal.position.y < WATER_LEVEL - 0.14 || gSurf < WATER_LEVEL - 0.45;
+      return {
+        seatIndex,
+        role,
+        seatX: _saddleVec.x,
+        seatY: _saddleVec.y - 0.62,
+        seatZ: _saddleVec.z,
+        seatYaw: animal.yaw,
+        speed: horizSpeed,
+        sprinting: horizSpeed > def.runSpeed * 1.15,
+        inWater,
+        grounded: animal.altitude <= 0.1,
+        verticalVel: 0,
+        straddleAngle: seatLayout.straddleAngle,
+        hipPitch: seatLayout.riderHipPitch,
+        spineLean: seatLayout.riderSpineLean,
+        cameraEyeLift: seatLayout.firstPersonEyeLift * animal.scale - 1.55,
+        cameraDistanceFactor: seatLayout.cameraDistanceFactor,
+      };
+    }
+
+    animal.isRemotelyDrivenMount = false;
     const clampedDt = Math.min(0.08, Math.max(0.001, dt));
 
     // Camera-relative movement direction
@@ -457,25 +609,14 @@ export class AnimalMountSystem {
     }
 
     // Compute exact rider seat point from rig anchor or AnimalDefinition mountOffset
-    if (animal.rig) {
-      animal.rig.root.position.set(animal.position.x, animal.position.y, animal.position.z);
-      animal.rig.root.rotation.y = animal.yaw;
-      animal.rig.getWorldSaddlePoint(_saddleVec);
-    } else {
-      const mOff = def.mountOffset.saddlePoint;
-      const sinY = Math.sin(animal.yaw);
-      const cosY = Math.cos(animal.yaw);
-      _saddleVec.set(
-        animal.position.x + (mOff.x * cosY + mOff.z * sinY) * animal.scale,
-        animal.position.y + mOff.y * animal.scale,
-        animal.position.z + (-mOff.x * sinY + mOff.z * cosY) * animal.scale,
-      );
-    }
+    animal.getSeatWorldPosition(seatIndex, _saddleVec);
 
-    // Offset rider character root downward by torso/hip height (~0.72) so rider pelvis sits squarely on saddle
+    // Offset rider character root downward by torso/hip height (~0.62) so rider pelvis sits squarely on saddle
     const seatRootY = _saddleVec.y - 0.62;
 
     return {
+      seatIndex,
+      role,
       seatX: _saddleVec.x,
       seatY: seatRootY,
       seatZ: _saddleVec.z,
@@ -485,11 +626,11 @@ export class AnimalMountSystem {
       inWater: animal.blackboard.inWater,
       grounded: this.grounded,
       verticalVel: this.verticalVel,
-      straddleAngle: def.mountOffset.straddleAngle,
-      hipPitch: def.mountOffset.riderHipPitch,
-      spineLean: def.mountOffset.riderSpineLean,
-      cameraEyeLift: def.mountOffset.firstPersonEyeLift * animal.scale - 1.55,
-      cameraDistanceFactor: def.mountOffset.cameraDistanceFactor,
+      straddleAngle: seatLayout.straddleAngle,
+      hipPitch: seatLayout.riderHipPitch,
+      spineLean: seatLayout.riderSpineLean,
+      cameraEyeLift: seatLayout.firstPersonEyeLift * animal.scale - 1.55,
+      cameraDistanceFactor: seatLayout.cameraDistanceFactor,
     };
   }
 

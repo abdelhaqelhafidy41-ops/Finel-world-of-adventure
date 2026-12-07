@@ -140,6 +140,8 @@ function compactPlayerState(state: PlayerNetworkState): PlayerNetworkState {
   if (state.mountedAnimalId !== undefined) compact.mountedAnimalId = state.mountedAnimalId;
   if (state.mountPose !== undefined) compact.mountPose = state.mountPose;
   if (state.drivenCartId !== undefined) compact.drivenCartId = state.drivenCartId;
+  if (state.mountSeatIndex !== undefined) compact.mountSeatIndex = state.mountSeatIndex;
+  if (state.mountRole !== undefined) compact.mountRole = state.mountRole;
   if (state.seq !== undefined) compact.seq = state.seq;
   return compact;
 }

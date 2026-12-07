@@ -577,6 +577,7 @@ export class PlayerController {
       verticalVel?: number;
       hasLeadRope?: boolean;
       inCart?: boolean;
+      isPassenger?: boolean;
       straddleAngle?: number;
       hipPitch?: number;
       spineLean?: number;
@@ -650,6 +651,7 @@ export class PlayerController {
     this.character.setMountPose({
       active: true,
       inCart: Boolean(opts.inCart),
+      isPassenger: Boolean(opts.isPassenger),
       straddleAngle: opts.straddleAngle ?? 0.42,
       hipPitch: opts.hipPitch ?? -0.92,
       spineLean: opts.spineLean ?? 0.08,

@@ -14,6 +14,22 @@ import { stepAnimalStamina } from './AnimalStaminaSystem';
 import { computeCargoWeightKg } from './AnimalCargoHelper';
 import type { WildlifeManager } from './WildlifeManager';
 
+export type CartSeatRole = 'driver' | 'passenger';
+
+export interface CartSeatLayout {
+  seatIndex: number;
+  role: CartSeatRole;
+  localX: number;
+  localY: number;
+  localZ: number;
+  localYaw: number;
+  straddleAngle: number;
+  hipPitch: number;
+  spineLean: number;
+  cameraEyeLift: number;
+  cameraDistanceFactor: number;
+}
+
 export interface CartSpec {
   sizeClass: CartSizeClass;
   itemId: string;
@@ -21,6 +37,11 @@ export interface CartSpec {
   nameAr: string;
   minPullers: number;
   maxPullers: number;
+  requiredAnimalCount: number;
+  seatCapacity: number;
+  driverSeat: number;
+  passengerSeats: number[];
+  seatLayouts: CartSeatLayout[];
   maxWeightKg: number;
   cargoSlots: number;
   wheelRadius: number;
@@ -28,6 +49,82 @@ export interface CartSpec {
   bedLength: number;
   bedWidth: number;
   hitchDistance: number;
+}
+
+function createFourSeatLayouts(
+  sizeClass: CartSizeClass,
+  wheelRadius: number,
+  bedLength: number,
+  bedWidth: number,
+): CartSeatLayout[] {
+  const bedY = wheelRadius + 0.1;
+  const wallH = sizeClass === 'large' ? 0.62 : sizeClass === 'medium' ? 0.52 : 0.42;
+  const frontSeatY = bedY + wallH * 0.72 - 0.58;
+  const rearSeatY = bedY + wallH * 0.48 - 0.58;
+  const frontZ = sizeClass === 'small' ? bedLength * 0.37 : bedLength * 0.36;
+  const rearZ = sizeClass === 'small' ? -bedLength * 0.23 : -bedLength * 0.21;
+  const latX =
+    sizeClass === 'large'
+      ? Math.min(0.38, bedWidth * 0.23)
+      : sizeClass === 'medium'
+        ? Math.min(0.31, bedWidth * 0.225)
+        : Math.min(0.23, bedWidth * 0.215);
+  const distFactor = sizeClass === 'large' ? 1.45 : sizeClass === 'medium' ? 1.32 : 1.2;
+
+  return [
+    {
+      seatIndex: 0,
+      role: 'driver',
+      localX: latX,
+      localY: frontSeatY,
+      localZ: frontZ,
+      localYaw: 0,
+      straddleAngle: 0.14,
+      hipPitch: 0.92,
+      spineLean: 0.06,
+      cameraEyeLift: 0.55,
+      cameraDistanceFactor: distFactor,
+    },
+    {
+      seatIndex: 1,
+      role: 'passenger',
+      localX: -latX,
+      localY: frontSeatY,
+      localZ: frontZ,
+      localYaw: 0,
+      straddleAngle: 0.12,
+      hipPitch: 0.94,
+      spineLean: 0.02,
+      cameraEyeLift: 0.55,
+      cameraDistanceFactor: distFactor,
+    },
+    {
+      seatIndex: 2,
+      role: 'passenger',
+      localX: latX,
+      localY: rearSeatY,
+      localZ: rearZ,
+      localYaw: 0,
+      straddleAngle: 0.12,
+      hipPitch: 0.95,
+      spineLean: 0.0,
+      cameraEyeLift: 0.5,
+      cameraDistanceFactor: distFactor,
+    },
+    {
+      seatIndex: 3,
+      role: 'passenger',
+      localX: -latX,
+      localY: rearSeatY,
+      localZ: rearZ,
+      localYaw: 0,
+      straddleAngle: 0.12,
+      hipPitch: 0.95,
+      spineLean: 0.0,
+      cameraEyeLift: 0.5,
+      cameraDistanceFactor: distFactor,
+    },
+  ];
 }
 
 export const CART_SPECS: Record<CartSizeClass, CartSpec> = {
@@ -38,6 +135,11 @@ export const CART_SPECS: Record<CartSizeClass, CartSpec> = {
     nameAr: 'عربة نقل صغيرة',
     minPullers: 1,
     maxPullers: 1,
+    requiredAnimalCount: 1,
+    seatCapacity: 4,
+    driverSeat: 0,
+    passengerSeats: [1, 2, 3],
+    seatLayouts: createFourSeatLayouts('small', 0.42, 1.55, 1.08),
     maxWeightKg: 60,
     cargoSlots: 8,
     wheelRadius: 0.42,
@@ -53,6 +155,11 @@ export const CART_SPECS: Record<CartSizeClass, CartSpec> = {
     nameAr: 'عربة خشبية متوسطة',
     minPullers: 1,
     maxPullers: 2,
+    requiredAnimalCount: 1,
+    seatCapacity: 4,
+    driverSeat: 0,
+    passengerSeats: [1, 2, 3],
+    seatLayouts: createFourSeatLayouts('medium', 0.54, 2.25, 1.38),
     maxWeightKg: 160,
     cargoSlots: 16,
     wheelRadius: 0.54,
@@ -68,6 +175,11 @@ export const CART_SPECS: Record<CartSizeClass, CartSpec> = {
     nameAr: 'عربة رحلات ثقيلة',
     minPullers: 2,
     maxPullers: 4,
+    requiredAnimalCount: 2,
+    seatCapacity: 4,
+    driverSeat: 0,
+    passengerSeats: [1, 2, 3],
+    seatLayouts: createFourSeatLayouts('large', 0.62, 3.15, 1.65),
     maxWeightKg: 340,
     cargoSlots: 24,
     wheelRadius: 0.62,
@@ -78,11 +190,16 @@ export const CART_SPECS: Record<CartSizeClass, CartSpec> = {
   },
 };
 
+export function getCartSpec(sizeClass: CartSizeClass): CartSpec {
+  return CART_SPECS[sizeClass];
+}
+
 export interface WorldCartEntity {
   id: string;
   sizeClass: CartSizeClass;
   ownerPlayerId: string | null;
   driverPlayerId: string | null;
+  seatAssignments: Array<string | null>;
   hitchedAnimalIds: string[];
   position: THREE.Vector3;
   yaw: number;
@@ -94,9 +211,16 @@ export interface WorldCartEntity {
   meshGroup: THREE.Group;
   wheelPivots: THREE.Group[];
   shaftGroup: THREE.Group;
+  remoteTargetPos?: THREE.Vector3;
+  remoteTargetYaw?: number;
+  remoteTargetPitch?: number;
+  remoteTargetSpeed?: number;
+  hasRemoteTarget?: boolean;
 }
 
 export interface CartDriverSeatPose {
+  seatIndex: number;
+  role: CartSeatRole;
   seatX: number;
   seatY: number;
   seatZ: number;
@@ -105,8 +229,30 @@ export interface CartDriverSeatPose {
   sprinting: boolean;
   inWater: boolean;
   grounded: boolean;
+  straddleAngle: number;
+  hipPitch: number;
+  spineLean: number;
   cameraEyeLift: number;
   cameraDistanceFactor: number;
+}
+
+export interface CartEnterResult {
+  ok: boolean;
+  seatIndex: number;
+  role: CartSeatRole;
+  reason?:
+    | 'not_found'
+    | 'no_pullers'
+    | 'cart_full'
+    | 'seat_unavailable'
+    | 'already_in_cart';
+}
+
+export interface CartExitResult {
+  cart: WorldCartEntity;
+  exitPos: THREE.Vector3;
+  prevSeatIndex: number;
+  promotedDriverId: string | null;
 }
 
 export interface CartSystemCallbacks {
@@ -119,12 +265,96 @@ const _hitchWorld = new THREE.Vector3();
 const _forward = new THREE.Vector3();
 const _right = new THREE.Vector3();
 const _moveDir = new THREE.Vector3();
+const _seatVec = new THREE.Vector3();
+const _seatEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+export function getCartSeatAssignmentsList(cart: WorldCartEntity): Array<{
+  seatIndex: number;
+  playerId: string;
+  role: CartSeatRole;
+}> {
+  const out: Array<{ seatIndex: number; playerId: string; role: CartSeatRole }> = [];
+  for (let i = 0; i < cart.seatAssignments.length; i++) {
+    const pid = cart.seatAssignments[i];
+    if (pid) {
+      out.push({
+        seatIndex: i,
+        playerId: pid,
+        role: i === 0 ? 'driver' : 'passenger',
+      });
+    }
+  }
+  return out;
+}
+
+export function getCartPlayerSeatIndex(cart: WorldCartEntity, playerId: string): number {
+  if (!playerId) return -1;
+  return cart.seatAssignments.indexOf(playerId);
+}
+
+export function getCartDriverPlayerId(cart: WorldCartEntity): string | null {
+  return cart.seatAssignments[0] ?? cart.driverPlayerId ?? null;
+}
+
+export function getCartPassengerPlayerIds(cart: WorldCartEntity): string[] {
+  const out: string[] = [];
+  for (let i = 1; i < cart.seatAssignments.length; i++) {
+    const pid = cart.seatAssignments[i];
+    if (pid) out.push(pid);
+  }
+  return out;
+}
+
+export function getCartOccupiedSeatCount(cart: WorldCartEntity): number {
+  let count = 0;
+  for (let i = 0; i < cart.seatAssignments.length; i++) {
+    if (cart.seatAssignments[i]) count++;
+  }
+  return count;
+}
+
+export function isCartFull(cart: WorldCartEntity): boolean {
+  const spec = CART_SPECS[cart.sizeClass];
+  return getCartOccupiedSeatCount(cart) >= spec.seatCapacity;
+}
+
+export function computeCartSeatWorldPose(
+  cart: WorldCartEntity,
+  seatIndex: number,
+  out?: THREE.Vector3,
+): { position: THREE.Vector3; yaw: number; layout: CartSeatLayout } {
+  const spec = CART_SPECS[cart.sizeClass];
+  const clampedIdx = Math.max(0, Math.min(spec.seatLayouts.length - 1, seatIndex));
+  const layout = spec.seatLayouts[clampedIdx] ?? spec.seatLayouts[0];
+  const target = out ?? new THREE.Vector3();
+
+  // Rotate bench anchor in cart local frame so pitched slopes align cleanly, then apply pelvis root offset
+  _seatVec.set(layout.localX, layout.localY + 0.58, layout.localZ);
+  _seatEuler.set(cart.pitch, cart.yaw, 0, 'YXZ');
+  _seatVec.applyEuler(_seatEuler);
+
+  target.set(
+    cart.position.x + _seatVec.x,
+    cart.position.y + _seatVec.y - 0.58,
+    cart.position.z + _seatVec.z,
+  );
+  return {
+    position: target,
+    yaw: normalizeAngle(cart.yaw + layout.localYaw),
+    layout,
+  };
+}
 
 function normalizeAngle(rad: number): number {
   let a = rad;
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
   return a;
+}
+
+function dampAngle(current: number, target: number, lambda: number, dt: number): number {
+  const diff = normalizeAngle(target - current);
+  return normalizeAngle(current + diff * (1 - Math.exp(-lambda * dt)));
 }
 
 function buildSpokedWheel(radius: number, woodMat: THREE.Material, ironMat: THREE.Material): THREE.Group {
@@ -189,7 +419,7 @@ function buildCartMesh(sizeClass: CartSizeClass): {
     group.add(wall);
   }
 
-  // Front board & driver bench seat (+Z is forward toward pulling animals)
+  // Front board & driver/front-passenger bench seat (+Z is forward toward pulling animals)
   const frontBoard = new THREE.Mesh(
     new THREE.BoxGeometry(spec.bedWidth, wallH * 0.9, 0.08),
     trimMat,
@@ -198,13 +428,24 @@ function buildCartMesh(sizeClass: CartSizeClass): {
   frontBoard.castShadow = true;
   group.add(frontBoard);
 
+  const frontBenchZ = sizeClass === 'small' ? spec.bedLength * 0.37 : spec.bedLength * 0.36;
   const benchSeat = new THREE.Mesh(
     new THREE.BoxGeometry(spec.bedWidth * 0.88, 0.1, 0.36),
     oakMat,
   );
-  benchSeat.position.set(0, bedY + wallH * 0.72, spec.bedLength * 0.36);
+  benchSeat.position.set(0, bedY + wallH * 0.72, frontBenchZ);
   benchSeat.castShadow = true;
   group.add(benchSeat);
+
+  // Rear passenger bench (supports Seats 2 & 3)
+  const rearBenchZ = sizeClass === 'small' ? -spec.bedLength * 0.23 : -spec.bedLength * 0.21;
+  const rearBenchSeat = new THREE.Mesh(
+    new THREE.BoxGeometry(spec.bedWidth * 0.86, 0.09, 0.34),
+    oakMat,
+  );
+  rearBenchSeat.position.set(0, bedY + wallH * 0.48, rearBenchZ);
+  rearBenchSeat.castShadow = true;
+  group.add(rearBenchSeat);
 
   // Rear tailgate (lowered plank)
   const tailBoard = new THREE.Mesh(
@@ -312,7 +553,27 @@ export class AnimalCartSystem {
 
   public getActiveDrivenCart(localPlayerId: string): WorldCartEntity | null {
     for (let i = 0; i < this.carts.length; i++) {
-      if (this.carts[i].driverPlayerId === localPlayerId) return this.carts[i];
+      const cart = this.carts[i];
+      if (cart.seatAssignments[0] === localPlayerId || cart.driverPlayerId === localPlayerId) {
+        return cart;
+      }
+    }
+    return null;
+  }
+
+  public getActiveSeatedCart(
+    localPlayerId: string,
+  ): { cart: WorldCartEntity; seatIndex: number; role: CartSeatRole } | null {
+    for (let i = 0; i < this.carts.length; i++) {
+      const cart = this.carts[i];
+      const idx = cart.seatAssignments.indexOf(localPlayerId);
+      if (idx !== -1) {
+        return {
+          cart,
+          seatIndex: idx,
+          role: idx === 0 ? 'driver' : 'passenger',
+        };
+      }
     }
     return null;
   }
@@ -376,6 +637,7 @@ export class AnimalCartSystem {
       sizeClass: opts.sizeClass,
       ownerPlayerId: opts.ownerPlayerId,
       driverPlayerId: null,
+      seatAssignments: new Array<string | null>(spec.seatCapacity).fill(null),
       hitchedAnimalIds: [...(opts.hitchedAnimalIds ?? [])],
       position: new THREE.Vector3(opts.x, y, opts.z),
       yaw: opts.yaw,
@@ -414,7 +676,7 @@ export class AnimalCartSystem {
     if (animal.isDead) return { ok: false, reason: 'dead' };
     if (animal.ageStage === 'young') return { ok: false, reason: 'young' };
     if (!animal.hasCapability('cartPulling')) return { ok: false, reason: 'cannot_pull' };
-    if (animal.riderPlayerId !== null) return { ok: false, reason: 'mounted' };
+    if (animal.getOccupiedSeatCount() > 0) return { ok: false, reason: 'mounted' };
     if (animal.cartId && animal.cartId !== cart.id) return { ok: false, reason: 'already_hitched' };
 
     const def = getAnimalDefinition(animal.species);
@@ -484,7 +746,7 @@ export class AnimalCartSystem {
     if (!cart) return { ok: false, reason: 'not_found' };
     const hasCargo = cart.inventory.some((s) => s !== null && s.quantity > 0);
     if (hasCargo) return { ok: false, reason: 'cargo_not_empty' };
-    if (cart.driverPlayerId !== null) return { ok: false, reason: 'has_driver' };
+    if (getCartOccupiedSeatCount(cart) > 0) return { ok: false, reason: 'has_driver' };
 
     this.unhitchAllFromCart(cartId);
     const idx = this.carts.indexOf(cart);
@@ -504,33 +766,145 @@ export class AnimalCartSystem {
     return computeCargoWeightKg(cart.inventory, this.callbacks.getCategory);
   }
 
+  public canEnterCart(cart: WorldCartEntity | undefined, playerId: string): CartEnterResult {
+    if (!cart) {
+      return { ok: false, seatIndex: -1, role: 'passenger', reason: 'not_found' };
+    }
+    if (cart.hitchedAnimalIds.length === 0) {
+      return { ok: false, seatIndex: -1, role: 'passenger', reason: 'no_pullers' };
+    }
+    const existing = cart.seatAssignments.indexOf(playerId);
+    if (existing !== -1) {
+      return {
+        ok: false,
+        seatIndex: existing,
+        role: existing === 0 ? 'driver' : 'passenger',
+        reason: 'already_in_cart',
+      };
+    }
+    if (isCartFull(cart)) {
+      return { ok: false, seatIndex: -1, role: 'passenger', reason: 'cart_full' };
+    }
+    const spec = CART_SPECS[cart.sizeClass];
+    for (let i = 0; i < spec.seatCapacity; i++) {
+      if (!cart.seatAssignments[i]) {
+        return {
+          ok: true,
+          seatIndex: i,
+          role: i === 0 ? 'driver' : 'passenger',
+        };
+      }
+    }
+    return { ok: false, seatIndex: -1, role: 'passenger', reason: 'cart_full' };
+  }
+
+  public enterSeat(
+    cartId: string,
+    playerId: string,
+    forcedSeatIndex?: number,
+  ): CartEnterResult {
+    const cart = this.getCartById(cartId);
+    if (!cart) {
+      return { ok: false, seatIndex: -1, role: 'passenger', reason: 'not_found' };
+    }
+    if (cart.hitchedAnimalIds.length === 0) {
+      return { ok: false, seatIndex: -1, role: 'passenger', reason: 'no_pullers' };
+    }
+
+    const spec = CART_SPECS[cart.sizeClass];
+    while (cart.seatAssignments.length < spec.seatCapacity) {
+      cart.seatAssignments.push(null);
+    }
+
+    // Remove player from any other cart first if changing carts
+    for (const other of this.carts) {
+      if (other.id === cart.id) continue;
+      if (other.seatAssignments.includes(playerId)) {
+        this.exitSeatFromCart(other, playerId);
+      }
+    }
+
+    const existing = cart.seatAssignments.indexOf(playerId);
+    if (existing !== -1) {
+      if (forcedSeatIndex === undefined || existing === forcedSeatIndex) {
+        cart.driverPlayerId = cart.seatAssignments[0] ?? null;
+        return {
+          ok: true,
+          seatIndex: existing,
+          role: existing === 0 ? 'driver' : 'passenger',
+        };
+      }
+      cart.seatAssignments[existing] = null;
+    }
+
+    if (typeof forcedSeatIndex === 'number') {
+      if (forcedSeatIndex < 0 || forcedSeatIndex >= spec.seatCapacity) {
+        return { ok: false, seatIndex: -1, role: 'passenger', reason: 'seat_unavailable' };
+      }
+      const occupant = cart.seatAssignments[forcedSeatIndex];
+      if (occupant && occupant !== playerId) {
+        return { ok: false, seatIndex: -1, role: 'passenger', reason: 'seat_unavailable' };
+      }
+      cart.seatAssignments[forcedSeatIndex] = playerId;
+      cart.driverPlayerId = cart.seatAssignments[0] ?? null;
+      if (forcedSeatIndex === 0) cart.hasRemoteTarget = false;
+      return {
+        ok: true,
+        seatIndex: forcedSeatIndex,
+        role: forcedSeatIndex === 0 ? 'driver' : 'passenger',
+      };
+    }
+
+    for (let i = 0; i < spec.seatCapacity; i++) {
+      if (!cart.seatAssignments[i]) {
+        cart.seatAssignments[i] = playerId;
+        cart.driverPlayerId = cart.seatAssignments[0] ?? null;
+        if (i === 0) cart.hasRemoteTarget = false;
+        return {
+          ok: true,
+          seatIndex: i,
+          role: i === 0 ? 'driver' : 'passenger',
+        };
+      }
+    }
+    return { ok: false, seatIndex: -1, role: 'passenger', reason: 'cart_full' };
+  }
+
   public enterDriverSeat(
     cartId: string,
     playerId: string,
-  ): { ok: boolean; reason?: string } {
-    const cart = this.getCartById(cartId);
-    if (!cart) return { ok: false, reason: 'not_found' };
-    if (cart.driverPlayerId && cart.driverPlayerId !== playerId) {
-      return { ok: false, reason: 'occupied' };
-    }
-    if (cart.hitchedAnimalIds.length === 0) {
-      return { ok: false, reason: 'no_pullers' };
-    }
-    cart.driverPlayerId = playerId;
-    return { ok: true };
+  ): { ok: boolean; seatIndex?: number; role?: CartSeatRole; reason?: string } {
+    return this.enterSeat(cartId, playerId, 0);
   }
 
-  public exitDriverSeat(playerId: string): THREE.Vector3 | null {
-    const cart = this.getActiveDrivenCart(playerId);
-    if (!cart) return null;
-    cart.driverPlayerId = null;
-    cart.speed = 0;
+  public applyAuthoritativeSeatList(
+    cartId: string,
+    assignments: Array<{ seatIndex: number; playerId: string }>,
+    localPlayerId?: string,
+  ): void {
+    const cart = this.getCartById(cartId);
+    if (!cart) return;
+    const spec = CART_SPECS[cart.sizeClass];
+    cart.seatAssignments = new Array<string | null>(spec.seatCapacity).fill(null);
+    for (let i = 0; i < assignments.length; i++) {
+      const a = assignments[i];
+      if (!a || !a.playerId) continue;
+      if (a.seatIndex >= 0 && a.seatIndex < spec.seatCapacity) {
+        cart.seatAssignments[a.seatIndex] = a.playerId;
+      }
+    }
+    cart.driverPlayerId = cart.seatAssignments[0] ?? null;
+    if (localPlayerId && cart.driverPlayerId === localPlayerId) {
+      cart.hasRemoteTarget = false;
+    }
+  }
 
-    // Step off cleanly beside cart bench
+  private computeSafeExitPosition(cart: WorldCartEntity, prevSeatIndex: number): THREE.Vector3 {
+    const sideSign = prevSeatIndex % 2 === 1 ? 1 : -1;
     const rightX = Math.cos(cart.yaw);
     const rightZ = -Math.sin(cart.yaw);
-    const sx = cart.position.x - rightX * 1.45;
-    const sz = cart.position.z - rightZ * 1.45;
+    const sx = cart.position.x + rightX * 1.48 * sideSign;
+    const sz = cart.position.z + rightZ * 1.48 * sideSign;
     const sg = groundHeightAt(sx, sz);
     const sb = sampleWalkableBridgeHeight(
       sx,
@@ -539,6 +913,75 @@ export class AnimalCartSystem {
       this.callbacks.queryCollidersNear(sx, sz),
     );
     return new THREE.Vector3(sx, sb !== null ? Math.max(sg, sb) : sg, sz);
+  }
+
+  private exitSeatFromCart(cart: WorldCartEntity, playerId: string): CartExitResult | null {
+    const idx = cart.seatAssignments.indexOf(playerId);
+    if (idx === -1) return null;
+    cart.seatAssignments[idx] = null;
+    let promotedDriverId: string | null = null;
+    if (idx === 0) {
+      for (let i = 1; i < cart.seatAssignments.length; i++) {
+        const cand = cart.seatAssignments[i];
+        if (cand) {
+          cart.seatAssignments[0] = cand;
+          cart.seatAssignments[i] = null;
+          promotedDriverId = cand;
+          break;
+        }
+      }
+    }
+    cart.driverPlayerId = cart.seatAssignments[0] ?? null;
+    if (!cart.driverPlayerId) {
+      cart.speed = 0;
+    }
+    return {
+      cart,
+      exitPos: this.computeSafeExitPosition(cart, idx),
+      prevSeatIndex: idx,
+      promotedDriverId,
+    };
+  }
+
+  public exitSeat(playerId: string): CartExitResult | null {
+    const seated = this.getActiveSeatedCart(playerId);
+    if (!seated) return null;
+    return this.exitSeatFromCart(seated.cart, playerId);
+  }
+
+  public exitDriverSeat(playerId: string): THREE.Vector3 | null {
+    const res = this.exitSeat(playerId);
+    return res ? res.exitPos : null;
+  }
+
+  public applyRemoteCartSync(
+    cartId: string,
+    sync: {
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+      pitch?: number;
+      speed?: number;
+    },
+  ): void {
+    const cart = this.getCartById(cartId);
+    if (!cart) return;
+    if (!cart.remoteTargetPos) {
+      cart.remoteTargetPos = new THREE.Vector3(sync.x, sync.y, sync.z);
+    } else {
+      cart.remoteTargetPos.set(sync.x, sync.y, sync.z);
+    }
+    cart.remoteTargetYaw = sync.yaw;
+    cart.remoteTargetPitch = typeof sync.pitch === 'number' ? sync.pitch : cart.pitch;
+    cart.remoteTargetSpeed = typeof sync.speed === 'number' ? sync.speed : 0;
+    cart.hasRemoteTarget = true;
+    const dist = cart.position.distanceTo(cart.remoteTargetPos);
+    if (dist > 14) {
+      cart.position.copy(cart.remoteTargetPos);
+      cart.yaw = sync.yaw;
+      cart.pitch = cart.remoteTargetPitch;
+    }
   }
 
   private getPullerLateralAndRow(teamIdx: number, teamLen: number, spec: CartSpec): { lat: number; row: number } {
@@ -595,10 +1038,14 @@ export class AnimalCartSystem {
         if (a && !a.isDead) pullers.push(a);
       }
 
-      const isDrivenLocally = cart.driverPlayerId === localPlayerId;
+      const localSeatIdx = cart.seatAssignments.indexOf(localPlayerId);
+      const isDrivenLocally = localSeatIdx === 0 && pullers.length > 0;
       const loadFraction = this.getCartLoadFraction(cart);
+      let anySprint = false;
+      let cDepth = Math.max(0, WATER_LEVEL - cart.position.y);
 
-      if (isDrivenLocally && pullers.length > 0) {
+      if (isDrivenLocally) {
+        cart.hasRemoteTarget = false;
         _forward.set(-Math.sin(cameraYaw), 0, -Math.cos(cameraYaw));
         _right.set(Math.cos(cameraYaw), 0, -Math.sin(cameraYaw));
         _moveDir
@@ -613,7 +1060,6 @@ export class AnimalCartSystem {
         // Lead puller stamina & slowest team member determines effective cart speed
         let teamMinSpeed = Infinity;
         let teamTurnSpeed = Infinity;
-        let anySprint = false;
         const canMove = pullers.length >= spec.minPullers || loadFraction < 0.7;
 
         const cartSlope = groundSlopeAt(cart.position.x, cart.position.z);
@@ -681,7 +1127,7 @@ export class AnimalCartSystem {
         );
         const cSurf = cb !== null ? Math.max(cg, cb) : cg;
         const cSlope = cb !== null ? 0 : groundSlopeAt(candX, candZ);
-        const cDepth = Math.max(0, WATER_LEVEL - cSurf);
+        cDepth = Math.max(0, WATER_LEVEL - cSurf);
 
         if (cSlope <= 0.58 && cDepth < 1.15) {
           cart.position.x = candX;
@@ -762,24 +1208,45 @@ export class AnimalCartSystem {
           12,
           clampedDt,
         );
+      } else if (cart.hasRemoteTarget && cart.remoteTargetPos) {
+        // Remote Seat 0 driver interpolation (smoothly updates cart, wheels, pullers & passenger viewpoints)
+        cart.position.x = THREE.MathUtils.damp(cart.position.x, cart.remoteTargetPos.x, 14, clampedDt);
+        cart.position.y = THREE.MathUtils.damp(cart.position.y, cart.remoteTargetPos.y, 14, clampedDt);
+        cart.position.z = THREE.MathUtils.damp(cart.position.z, cart.remoteTargetPos.z, 14, clampedDt);
+        if (cart.remoteTargetYaw !== undefined) {
+          cart.yaw = dampAngle(cart.yaw, cart.remoteTargetYaw, 14, clampedDt);
+        }
+        if (cart.remoteTargetPitch !== undefined) {
+          cart.pitch = THREE.MathUtils.damp(cart.pitch, cart.remoteTargetPitch, 12, clampedDt);
+        }
+        cart.speed = THREE.MathUtils.damp(cart.speed, cart.remoteTargetSpeed ?? 0, 12, clampedDt);
+        anySprint = Math.abs(cart.speed) > 6.5;
 
-        // Compute driver seat world coordinates
-        const seatLocalY = spec.wheelRadius + 0.1 + (cart.sizeClass === 'large' ? 0.62 : cart.sizeClass === 'medium' ? 0.52 : 0.42) * 0.72;
-        const seatLocalZ = spec.bedLength * 0.36;
-        activeSeatPose = {
-          seatX: cart.position.x + Math.sin(cart.yaw) * seatLocalZ,
-          seatY: cart.position.y + seatLocalY - 0.58,
-          seatZ: cart.position.z + Math.cos(cart.yaw) * seatLocalZ,
-          seatYaw: cart.yaw,
-          speed: Math.abs(cart.speed),
-          sprinting: anySprint,
-          inWater: cDepth > 0.15,
-          grounded: true,
-          cameraEyeLift: 0.55,
-          cameraDistanceFactor: cart.sizeClass === 'large' ? 1.45 : cart.sizeClass === 'medium' ? 1.32 : 1.2,
-        };
+        cart.wheelAngle += (cart.speed * clampedDt) / spec.wheelRadius;
+        for (let w = 0; w < cart.wheelPivots.length; w++) {
+          cart.wheelPivots[w].rotation.x = cart.wheelAngle;
+        }
+
+        const fx = Math.sin(cart.yaw);
+        const fz = Math.cos(cart.yaw);
+        cDepth = Math.max(0, WATER_LEVEL - cart.position.y);
+        for (let p = 0; p < pullers.length; p++) {
+          const puller = pullers[p];
+          const { lat, row } = this.getPullerLateralAndRow(p, pullers.length, spec);
+          const fwdDist = spec.hitchDistance + row;
+          const tx = cart.position.x + fx * fwdDist + Math.cos(cart.yaw) * lat;
+          const tz = cart.position.z + fz * fwdDist - Math.sin(cart.yaw) * lat;
+          puller.position.x = THREE.MathUtils.damp(puller.position.x, tx, 16, clampedDt);
+          puller.position.z = THREE.MathUtils.damp(puller.position.z, tz, 16, clampedDt);
+          const ag = groundHeightAt(puller.position.x, puller.position.z);
+          puller.position.y = THREE.MathUtils.damp(puller.position.y, ag, 16, clampedDt);
+          puller.yaw = cart.yaw;
+          puller.velocity.set(fx * cart.speed, 0, fz * cart.speed);
+          puller.behaviorState = 'pulling_cart';
+        }
       } else {
         // Stationary cart still keeps its mesh and any hitched pullers aligned & resting
+        cart.speed = THREE.MathUtils.damp(cart.speed, 0, 8, clampedDt);
         const fx = Math.sin(cart.yaw);
         const fz = Math.cos(cart.yaw);
         const frontH = groundHeightAt(cart.position.x + fx * 0.9, cart.position.z + fz * 0.9);
@@ -832,6 +1299,28 @@ export class AnimalCartSystem {
         cart.shaftGroup.rotation.x = THREE.MathUtils.clamp(-hDy * 0.25, -0.35, 0.35);
       } else {
         cart.shaftGroup.rotation.x = 0;
+      }
+
+      // Compute local player's seat pose (whether Seat 0 Driver or Seats 1–3 Passenger)
+      if (localSeatIdx !== -1 && (localSeatIdx > 0 || pullers.length > 0)) {
+        const poseWorld = computeCartSeatWorldPose(cart, localSeatIdx);
+        activeSeatPose = {
+          seatIndex: localSeatIdx,
+          role: localSeatIdx === 0 ? 'driver' : 'passenger',
+          seatX: poseWorld.position.x,
+          seatY: poseWorld.position.y,
+          seatZ: poseWorld.position.z,
+          seatYaw: poseWorld.yaw,
+          speed: Math.abs(cart.speed),
+          sprinting: anySprint,
+          inWater: cDepth > 0.15,
+          grounded: true,
+          straddleAngle: poseWorld.layout.straddleAngle,
+          hipPitch: poseWorld.layout.hipPitch,
+          spineLean: poseWorld.layout.spineLean,
+          cameraEyeLift: poseWorld.layout.cameraEyeLift,
+          cameraDistanceFactor: poseWorld.layout.cameraDistanceFactor,
+        };
       }
     }
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 
 class MockWebSocket extends EventTarget {
   public peer: MockWebSocket | null = null;
@@ -81,6 +82,12 @@ import {
   buildRoomShareLink,
   extractJoinTargetFromUrl,
 } from './src/game/multiplayer/inviteUtils';
+import {
+  getAnimalRiderCapacity,
+  getAnimalSeatLayout,
+} from './src/game/wildlife/AnimalDefinitions';
+import { CART_SPECS } from './src/game/wildlife/AnimalCartSystem';
+import type { AnimalSpecies } from './src/game/wildlife/wildlifeTypes';
 
 function createMockState() {
   const store = new Map<string, unknown>();
@@ -4658,6 +4665,557 @@ async function run() {
     );
     const snapPlot = fSnap.playerBuildings?.find((b) => b.id === plotId);
     assert.ok(snapPlot && snapPlot.farmSoilPrepared === true, 'Snapshot restores prepared farm plot');
+  }
+
+  // 12. Multi-rider Animal (max 2) & Four-Seat Cart (max 4) across Definitions, Online DO & Electron LAN
+  {
+    const twoSeatSpecies: AnimalSpecies[] = [
+      'horse',
+      'pony',
+      'donkey',
+      'mule',
+      'camel',
+      'dromedary',
+      'elephant',
+    ];
+    for (const sp of twoSeatSpecies) {
+      assert.equal(getAnimalRiderCapacity(sp), 2, `${sp} must support 2 riders`);
+      const driverSeat = getAnimalSeatLayout(sp, 0);
+      const passengerSeat = getAnimalSeatLayout(sp, 1);
+      assert.equal(driverSeat.role, 'driver', `${sp} seat 0 is driver`);
+      assert.equal(passengerSeat.role, 'passenger', `${sp} seat 1 is passenger`);
+      assert.ok(
+        passengerSeat.offset.z < driverSeat.offset.z,
+        `${sp} passenger seat 1 sits behind driver seat 0`,
+      );
+    }
+    const oneSeatSpecies: AnimalSpecies[] = [
+      'ox',
+      'bull',
+      'water_buffalo',
+      'reindeer',
+      'elk',
+      'moose',
+      'zebra',
+      'giraffe',
+    ];
+    for (const sp of oneSeatSpecies) {
+      assert.equal(getAnimalRiderCapacity(sp), 1, `${sp} remains 1-seat rideable`);
+    }
+    for (const sizeClass of ['small', 'medium', 'large'] as const) {
+      const spec = CART_SPECS[sizeClass];
+      assert.equal(spec.seatCapacity, 4, `${sizeClass} cart must have 4 seats`);
+      assert.equal(spec.driverSeat, 0, `${sizeClass} cart driver seat is 0`);
+      assert.deepEqual(spec.passengerSeats, [1, 2, 3], `${sizeClass} passenger seats are 1..3`);
+      assert.equal(spec.seatLayouts.length, 4, `${sizeClass} cart defines 4 seat poses`);
+    }
+
+    // Online DO 5-player room for 2-rider animal + 4-seat cart stress verification
+    const tRoomState = createMockState();
+    const tRoomEnv = createMockEnv();
+    const tRoomDO = new MultiplayerRoomDO(tRoomState as never, tRoomEnv as never);
+    const tRoomId = 'room_transport_seats';
+    const tCreateRes = await tRoomDO.fetch(
+      new Request('https://internal/init', {
+        method: 'POST',
+        body: JSON.stringify({
+          roomId: tRoomId,
+          roomName: 'Transport Coop',
+          playerName: 'HostOne',
+          worldName: 'Oakhollow',
+          worldType: 'creative',
+          difficulty: 'normal',
+          maxPlayers: 8,
+        }),
+      }),
+    );
+    const tCreate = (await tCreateRes.json()) as { ok: boolean; playerId: string; sessionToken: string };
+    assert.equal(tCreate.ok, true);
+
+    interface TestPeer {
+      playerId: string;
+      token: string;
+      ws: MockWebSocket;
+      msgs: Envelope[];
+    }
+    const peers: TestPeer[] = [];
+    {
+      const wsRes = (await tRoomDO.fetch(
+        new Request(`https://internal/ws?playerId=${tCreate.playerId}&token=${tCreate.sessionToken}`, {
+          headers: { Upgrade: 'websocket' },
+        }),
+      )) as unknown as { status: number; webSocket: MockWebSocket };
+      peers.push({
+        playerId: tCreate.playerId,
+        token: tCreate.sessionToken,
+        ws: wsRes.webSocket,
+        msgs: collectMessages(wsRes.webSocket),
+      });
+    }
+    for (let i = 2; i <= 5; i++) {
+      const jRes = await tRoomDO.fetch(
+        new Request('https://internal/join', {
+          method: 'POST',
+          body: JSON.stringify({ playerName: `Rider${i}` }),
+        }),
+      );
+      const jJson = (await jRes.json()) as { ok: boolean; playerId: string; sessionToken: string };
+      assert.equal(jJson.ok, true);
+      const wsRes = (await tRoomDO.fetch(
+        new Request(`https://internal/ws?playerId=${jJson.playerId}&token=${jJson.sessionToken}`, {
+          headers: { Upgrade: 'websocket' },
+        }),
+      )) as unknown as { status: number; webSocket: MockWebSocket };
+      peers.push({
+        playerId: jJson.playerId,
+        token: jJson.sessionToken,
+        ws: wsRes.webSocket,
+        msgs: collectMessages(wsRes.webSocket),
+      });
+    }
+    await flush();
+
+    const tSend = (p: TestPeer, type: string, payload?: unknown) => {
+      p.ws.send(JSON.stringify({ v: 1, type, roomId: tRoomId, playerId: p.playerId, timestamp: Date.now(), payload }));
+    };
+    for (let i = 1; i < peers.length; i++) {
+      tSend(peers[i], 'READY', { ready: true });
+    }
+    await flush();
+    tSend(peers[0], 'START_GAME');
+    await flush();
+
+    const clearAllMsgs = () => {
+      for (const p of peers) p.msgs.length = 0;
+    };
+
+    // Mount horse: P1 -> seat 0 driver, P2 -> seat 1 passenger, P3 -> rejected ANIMAL_FULL
+    clearAllMsgs();
+    tSend(peers[0], 'GAME_EVENT', {
+      event: 'MOUNT_REQUEST',
+      data: {
+        animalId: 'horse-mp-1',
+        species: 'horse',
+        x: 2,
+        y: 0,
+        z: 4,
+        yaw: 0.5,
+      },
+    });
+    await flush();
+    const horseAcc0 = peers[0].msgs.find(
+      (m) => m.type === 'GAME_EVENT' && (m.payload as { event?: string })?.event === 'MOUNT_ACCEPTED',
+    )?.payload as { data?: { seatIndex?: number; seatRole?: string; capacity?: number } } | undefined;
+    assert.equal(horseAcc0?.data?.seatIndex, 0, 'First rider gets Seat 0 driver');
+    assert.equal(horseAcc0?.data?.seatRole, 'driver');
+    assert.equal(horseAcc0?.data?.capacity, 2);
+
+    clearAllMsgs();
+    tSend(peers[1], 'GAME_EVENT', {
+      event: 'MOUNT_REQUEST',
+      data: { animalId: 'horse-mp-1', species: 'horse', x: 2, y: 0, z: 4, yaw: 0.5 },
+    });
+    await flush();
+    const horseAcc1 = peers[0].msgs.find(
+      (m) => m.type === 'GAME_EVENT' && (m.payload as { event?: string })?.event === 'MOUNT_ACCEPTED',
+    )?.payload as { data?: { seatIndex?: number; seatRole?: string; playerId?: string } } | undefined;
+    assert.equal(horseAcc1?.data?.seatIndex, 1, 'Second rider gets Seat 1 passenger');
+    assert.equal(horseAcc1?.data?.seatRole, 'passenger');
+    assert.ok(
+      peers[0].msgs.some(
+        (m) => m.type === 'GAME_EVENT' && (m.payload as { event?: string })?.event === 'PASSENGER_JOINED',
+      ),
+      'PASSENGER_JOINED broadcast to room',
+    );
+
+    clearAllMsgs();
+    tSend(peers[2], 'GAME_EVENT', {
+      event: 'MOUNT_REQUEST',
+      data: { animalId: 'horse-mp-1', species: 'horse', x: 2, y: 0, z: 4, yaw: 0.5 },
+    });
+    await flush();
+    const horseFullRej = peers[2].msgs.find(
+      (m) => m.type === 'GAME_EVENT' && (m.payload as { event?: string })?.event === 'MOUNT_REJECTED',
+    )?.payload as { data?: { reason?: string; capacity?: number; occupiedCount?: number } } | undefined;
+    assert.equal(horseFullRej?.data?.reason, 'ANIMAL_FULL', 'Third rider rejected when horse has 2 riders');
+    assert.equal(horseFullRej?.data?.capacity, 2);
+    assert.equal(horseFullRej?.data?.occupiedCount, 2);
+    assert.ok(
+      !peers[0].msgs.some((m) => (m.payload as { event?: string })?.event === 'MOUNT_REJECTED'),
+      'MOUNT_REJECTED only sent to rejected requester',
+    );
+
+    // Passenger Seat 1 cannot drive TRANSPORT_VEHICLE_SYNC; Driver Seat 0 can
+    clearAllMsgs();
+    tSend(peers[1], 'GAME_EVENT', {
+      event: 'TRANSPORT_VEHICLE_SYNC',
+      data: { targetKind: 'animal', targetId: 'horse-mp-1', x: 9, y: 0, z: 9, yaw: 1.2 },
+    });
+    await flush();
+    assert.ok(
+      !peers[0].msgs.some((m) => (m.payload as { event?: string })?.event === 'TRANSPORT_VEHICLE_SYNC'),
+      'Passenger cannot push TRANSPORT_VEHICLE_SYNC for animal',
+    );
+
+    clearAllMsgs();
+    tSend(peers[0], 'GAME_EVENT', {
+      event: 'TRANSPORT_VEHICLE_SYNC',
+      data: { targetKind: 'animal', targetId: 'horse-mp-1', x: 6, y: 0, z: 7, yaw: 0.8 },
+    });
+    await flush();
+    assert.ok(
+      peers[1].msgs.some((m) => (m.payload as { event?: string })?.event === 'TRANSPORT_VEHICLE_SYNC'),
+      'Driver TRANSPORT_VEHICLE_SYNC relayed to other players',
+    );
+
+    // Driver dismounts -> Passenger P2 promoted to Seat 0 with DRIVER_CHANGED
+    clearAllMsgs();
+    tSend(peers[0], 'GAME_EVENT', {
+      event: 'DISMOUNT_REQUEST',
+      data: { animalId: 'horse-mp-1' },
+    });
+    await flush();
+    const drvChanged = peers[1].msgs.find(
+      (m) => m.type === 'GAME_EVENT' && (m.payload as { event?: string })?.event === 'DRIVER_CHANGED',
+    )?.payload as { data?: { newDriverPlayerId?: string; seatIndex?: number } } | undefined;
+    assert.equal(drvChanged?.data?.newDriverPlayerId, peers[1].playerId, 'Seat 1 passenger promoted to Seat 0 driver');
+    assert.equal(drvChanged?.data?.seatIndex, 0);
+
+    // Promoted driver P2 can now sync animal, P2 dismounts to clear seats for cart tests
+    clearAllMsgs();
+    tSend(peers[1], 'GAME_EVENT', {
+      event: 'TRANSPORT_VEHICLE_SYNC',
+      data: { targetKind: 'animal', targetId: 'horse-mp-1', x: 7, y: 0, z: 8, yaw: 1.1 },
+    });
+    await flush();
+    assert.ok(
+      peers[0].msgs.some((m) => (m.payload as { event?: string })?.event === 'TRANSPORT_VEHICLE_SYNC'),
+      'Promoted driver can broadcast TRANSPORT_VEHICLE_SYNC',
+    );
+    tSend(peers[1], 'GAME_EVENT', { event: 'DISMOUNT_REQUEST', data: { animalId: 'horse-mp-1' } });
+    await flush();
+
+    // 1-seat ox rejects 2nd rider with ANIMAL_FULL (capacity 1)
+    clearAllMsgs();
+    tSend(peers[0], 'GAME_EVENT', {
+      event: 'MOUNT_REQUEST',
+      data: { animalId: 'ox-mp-1', species: 'ox', x: 2, y: 0, z: 4, yaw: 0 },
+    });
+    await flush();
+    tSend(peers[1], 'GAME_EVENT', {
+      event: 'MOUNT_REQUEST',
+      data: { animalId: 'ox-mp-1', species: 'ox', x: 2, y: 0, z: 4, yaw: 0 },
+    });
+    await flush();
+    const oxRej = peers[1].msgs.find(
+      (m) => m.type === 'GAME_EVENT' && (m.payload as { event?: string })?.event === 'MOUNT_REJECTED',
+    )?.payload as { data?: { reason?: string; capacity?: number; occupiedCount?: number } } | undefined;
+    assert.equal(oxRej?.data?.reason, 'ANIMAL_FULL', '1-seat ox rejects 2nd rider');
+    assert.equal(oxRej?.data?.capacity, 1);
+    tSend(peers[0], 'GAME_EVENT', { event: 'DISMOUNT_REQUEST', data: { animalId: 'ox-mp-1' } });
+    await flush();
+
+    // Four-seat cart on Online DO: deploy -> reject empty pullers -> hitch -> fill 4 seats -> reject 5th -> driver disconnect promotes Seat 1
+    clearAllMsgs();
+    tSend(peers[0], 'GAME_EVENT', {
+      event: 'CART_DEPLOY',
+      data: { cartId: 'cart-mp-4', sizeClass: 'medium', itemId: 'medium-cart', x: 2, y: 0, z: 5, yaw: 0 },
+    });
+    await flush();
+
+    tSend(peers[0], 'GAME_EVENT', { event: 'CART_ENTER_REQUEST', data: { cartId: 'cart-mp-4' } });
+    await flush();
+    assert.ok(
+      peers[0].msgs.some(
+        (m) =>
+          (m.payload as { event?: string })?.event === 'MOUNT_REJECTED' &&
+          (m.payload as { data?: { reason?: string } })?.data?.reason === 'NO_PULLERS',
+      ),
+      'Unhitched cart rejects entry with NO_PULLERS',
+    );
+
+    clearAllMsgs();
+    tSend(peers[0], 'GAME_EVENT', {
+      event: 'CART_HITCH',
+      data: { cartId: 'cart-mp-4', animalId: 'horse-mp-1', hitched: true, species: 'horse', x: 2, y: 0, z: 5, yaw: 0 },
+    });
+    await flush();
+    assert.ok(
+      peers[0].msgs.some(
+        (m) => (m.payload as { event?: string })?.event === 'CART_ATTACHMENT_CHANGED',
+      ),
+      'Hitching draft animal emits CART_ATTACHMENT_CHANGED',
+    );
+
+    for (let seatIdx = 0; seatIdx < 4; seatIdx++) {
+      clearAllMsgs();
+      tSend(peers[seatIdx], 'GAME_EVENT', { event: 'CART_ENTER_REQUEST', data: { cartId: 'cart-mp-4' } });
+      await flush();
+      const entered = peers[0].msgs.find(
+        (m) => m.type === 'GAME_EVENT' && (m.payload as { event?: string })?.event === 'CART_ENTERED',
+      )?.payload as { data?: { seatIndex?: number; seatRole?: string; capacity?: number } } | undefined;
+      assert.equal(entered?.data?.seatIndex, seatIdx, `Player ${seatIdx + 1} assigned cart seat ${seatIdx}`);
+      assert.equal(entered?.data?.seatRole, seatIdx === 0 ? 'driver' : 'passenger');
+      assert.equal(entered?.data?.capacity, 4);
+    }
+
+    // 5th player rejected with CART_FULL
+    clearAllMsgs();
+    tSend(peers[4], 'GAME_EVENT', { event: 'CART_ENTER_REQUEST', data: { cartId: 'cart-mp-4' } });
+    await flush();
+    const cartFullRej = peers[4].msgs.find(
+      (m) => m.type === 'GAME_EVENT' && (m.payload as { event?: string })?.event === 'MOUNT_REJECTED',
+    )?.payload as { data?: { reason?: string; capacity?: number; occupiedCount?: number } } | undefined;
+    assert.equal(cartFullRej?.data?.reason, 'CART_FULL', '5th player rejected when 4-seat cart is full');
+    assert.equal(cartFullRej?.data?.capacity, 4);
+    assert.equal(cartFullRej?.data?.occupiedCount, 4);
+
+    // Seat 2 passenger cannot sync cart; Seat 0 driver can
+    clearAllMsgs();
+    tSend(peers[2], 'GAME_EVENT', {
+      event: 'TRANSPORT_VEHICLE_SYNC',
+      data: { targetKind: 'cart', targetId: 'cart-mp-4', x: 11, y: 0, z: 11, yaw: 1 },
+    });
+    await flush();
+    assert.ok(
+      !peers[0].msgs.some((m) => (m.payload as { event?: string })?.event === 'TRANSPORT_VEHICLE_SYNC'),
+      'Cart passenger cannot drive TRANSPORT_VEHICLE_SYNC',
+    );
+    clearAllMsgs();
+    tSend(peers[0], 'GAME_EVENT', {
+      event: 'TRANSPORT_VEHICLE_SYNC',
+      data: { targetKind: 'cart', targetId: 'cart-mp-4', x: 3, y: 0, z: 6, yaw: 0.4 },
+    });
+    await flush();
+    assert.ok(
+      peers[1].msgs.some((m) => (m.payload as { event?: string })?.event === 'TRANSPORT_VEHICLE_SYNC'),
+      'Cart driver TRANSPORT_VEHICLE_SYNC relayed to riders',
+    );
+
+    // Driver disconnects -> Seat 1 promoted to driver, snapshot preserves remaining 3 seats
+    clearAllMsgs();
+    peers[0].ws.close();
+    await flush();
+    const cartPromoted = peers[1].msgs.find(
+      (m) => m.type === 'GAME_EVENT' && (m.payload as { event?: string })?.event === 'CART_DRIVER_CHANGED',
+    )?.payload as { data?: { newDriverPlayerId?: string; seatIndex?: number } } | undefined;
+    assert.equal(cartPromoted?.data?.newDriverPlayerId, peers[1].playerId, 'Disconnect promotes cart Seat 1 -> Seat 0');
+    assert.equal(cartPromoted?.data?.seatIndex, 0);
+
+    // Reconnect host and inspect WORLD_SNAPSHOT cart seats
+    const hostReconn = (await tRoomDO.fetch(
+      new Request(`https://internal/ws?playerId=${peers[0].playerId}&token=${peers[0].token}`, {
+        headers: { Upgrade: 'websocket' },
+      }),
+    )) as unknown as { status: number; webSocket: MockWebSocket };
+    const hostReconnMsgs = collectMessages(hostReconn.webSocket);
+    await flush();
+    const cartSnap = (
+      hostReconnMsgs.find((m) => m.type === 'WORLD_SNAPSHOT')?.payload as {
+        carts?: Array<{
+          id: string;
+          capacity?: number;
+          driverPlayerId?: string | null;
+          seatAssignments?: Array<{ seatIndex: number; playerId: string }>;
+        }>;
+      }
+    )?.carts?.find((c) => c.id === 'cart-mp-4');
+    assert.equal(cartSnap?.capacity, 4);
+    assert.equal(cartSnap?.driverPlayerId, peers[1].playerId);
+    assert.equal(cartSnap?.seatAssignments?.length, 3, 'WORLD_SNAPSHOT persists remaining 3 cart passengers');
+
+    // Electron LAN Server real WebSocket test (OfflineLanServer)
+    const nodeRequire = createRequire(import.meta.url);
+    const { OfflineLanServer } = nodeRequire('./electron/lanServer.cjs') as {
+      OfflineLanServer: new () => {
+        start: (
+          port: number,
+          opts: Record<string, unknown>,
+        ) => Promise<{
+          ok: boolean;
+          port: number;
+          hostSession: {
+            room: { roomId: string; roomCode: string };
+            playerId: string;
+            sessionToken: string;
+            wsPath: string;
+          };
+        }>;
+        stop: () => Promise<void>;
+      };
+    };
+    const RealWs = nodeRequire('ws') as new (url: string) => {
+      on: (ev: string, cb: (...args: unknown[]) => void) => void;
+      send: (data: string) => void;
+      close: () => void;
+    };
+
+    const lanPort = 41877;
+    const lanSrv = new OfflineLanServer();
+    try {
+      const startRes = await lanSrv.start(lanPort, {
+        roomName: 'LAN Seat Test',
+        playerName: 'LanHost',
+        worldName: 'Oakhollow',
+        worldType: 'creative',
+      });
+      assert.equal(startRes.ok, true);
+      const lanRoomId = startRes.hostSession.room.roomId;
+
+      interface LanClient {
+        playerId: string;
+        token: string;
+        ws: InstanceType<typeof RealWs>;
+        msgs: Envelope[];
+      }
+      const connectLanWs = async (playerId: string, token: string, wsPath?: string): Promise<LanClient> => {
+        const ws = new RealWs(
+          `ws://127.0.0.1:${lanPort}${wsPath || `/api/multiplayer/ws?roomId=${encodeURIComponent(lanRoomId)}&playerId=${encodeURIComponent(playerId)}&token=${encodeURIComponent(token)}`}`,
+        );
+        const msgs: Envelope[] = [];
+        ws.on('message', (raw: unknown) => {
+          msgs.push(JSON.parse(String(raw)) as Envelope);
+        });
+        await new Promise<void>((resolve, reject) => {
+          ws.on('open', () => resolve());
+          ws.on('error', (err: unknown) => reject(err));
+        });
+        return { playerId, token, ws, msgs };
+      };
+
+      const lanClients: LanClient[] = [];
+      lanClients.push(
+        await connectLanWs(
+          startRes.hostSession.playerId,
+          startRes.hostSession.sessionToken,
+          startRes.hostSession.wsPath,
+        ),
+      );
+      for (let i = 2; i <= 4; i++) {
+        const jr = await fetch(`http://127.0.0.1:${lanPort}/api/multiplayer/rooms/join`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ roomCodeOrId: lanRoomId, playerName: `LanGuest${i}` }),
+        });
+        const jj = (await jr.json()) as {
+          ok: boolean;
+          playerId: string;
+          sessionToken: string;
+          wsPath: string;
+        };
+        assert.equal(jj.ok, true, `LAN guest ${i} joined`);
+        lanClients.push(await connectLanWs(jj.playerId, jj.sessionToken, jj.wsPath));
+      }
+
+      const lanSend = (c: LanClient, type: string, payload?: unknown) => {
+        c.ws.send(
+          JSON.stringify({ v: 1, type, roomId: lanRoomId, playerId: c.playerId, timestamp: Date.now(), payload }),
+        );
+      };
+      for (let i = 1; i < lanClients.length; i++) {
+        lanSend(lanClients[i], 'READY', { ready: true });
+      }
+      await flush();
+      lanSend(lanClients[0], 'START_GAME');
+      await flush();
+
+      const clearLan = () => {
+        for (const c of lanClients) c.msgs.length = 0;
+      };
+
+      // LAN 2-rider horse: P1 & P2 mount, P3 rejected with ANIMAL_FULL, P1 dismounts -> P2 promoted
+      clearLan();
+      lanSend(lanClients[0], 'GAME_EVENT', {
+        event: 'MOUNT_REQUEST',
+        data: { animalId: 'lan-horse-1', species: 'camel', x: 0, y: 0, z: 3, yaw: 0 },
+      });
+      await flush();
+      lanSend(lanClients[1], 'GAME_EVENT', {
+        event: 'MOUNT_REQUEST',
+        data: { animalId: 'lan-horse-1', species: 'camel', x: 0, y: 0, z: 3, yaw: 0 },
+      });
+      await flush();
+      clearLan();
+      lanSend(lanClients[2], 'GAME_EVENT', {
+        event: 'MOUNT_REQUEST',
+        data: { animalId: 'lan-horse-1', species: 'camel', x: 0, y: 0, z: 3, yaw: 0 },
+      });
+      await flush();
+      assert.ok(
+        lanClients[2].msgs.some(
+          (m) =>
+            (m.payload as { event?: string })?.event === 'MOUNT_REJECTED' &&
+            (m.payload as { data?: { reason?: string } })?.data?.reason === 'ANIMAL_FULL',
+        ),
+        'LAN camel rejects 3rd rider with ANIMAL_FULL',
+      );
+
+      clearLan();
+      lanSend(lanClients[0], 'GAME_EVENT', {
+        event: 'DISMOUNT_REQUEST',
+        data: { animalId: 'lan-horse-1' },
+      });
+      await flush();
+      const lanDrvPromoted = lanClients[1].msgs.find(
+        (m) => (m.payload as { event?: string })?.event === 'DRIVER_CHANGED',
+      )?.payload as { data?: { newDriverPlayerId?: string } } | undefined;
+      assert.equal(lanDrvPromoted?.data?.newDriverPlayerId, lanClients[1].playerId, 'LAN promotes camel passenger to driver');
+
+      // Dismount client 1 first so animal is free to hitch and client 1 can enter cart cleanly
+      lanSend(lanClients[1], 'GAME_EVENT', {
+        event: 'DISMOUNT_REQUEST',
+        data: { animalId: 'lan-horse-1' },
+      });
+      await flush();
+
+      // LAN 4-seat cart: deploy + hitch + all 4 LAN players seat in 0..3 + driver exit promotes Seat 1
+      clearLan();
+      lanSend(lanClients[0], 'GAME_EVENT', {
+        event: 'CART_DEPLOY',
+        data: { cartId: 'lan-cart-4', sizeClass: 'large', itemId: 'large-wagon', x: 1, y: 0, z: 4, yaw: 0 },
+      });
+      await flush();
+      lanSend(lanClients[0], 'GAME_EVENT', {
+        event: 'CART_HITCH',
+        data: { cartId: 'lan-cart-4', animalId: 'lan-horse-1', hitched: true, species: 'camel', x: 1, y: 0, z: 4, yaw: 0 },
+      });
+      await flush();
+      assert.ok(
+        lanClients[0].msgs.some(
+          (m) => (m.payload as { event?: string })?.event === 'CART_ATTACHMENT_CHANGED',
+        ),
+        'LAN CART_ATTACHMENT_CHANGED broadcast on hitch',
+      );
+
+      for (let seatIdx = 0; seatIdx < 4; seatIdx++) {
+        clearLan();
+        lanSend(lanClients[seatIdx], 'GAME_EVENT', {
+          event: 'CART_ENTER_REQUEST',
+          data: { cartId: 'lan-cart-4' },
+        });
+        await flush();
+        const lanEntered = lanClients[0].msgs.find(
+          (m) => (m.payload as { event?: string })?.event === 'CART_ENTERED',
+        )?.payload as { data?: { seatIndex?: number; seatRole?: string; capacity?: number } } | undefined;
+        assert.equal(lanEntered?.data?.seatIndex, seatIdx, `LAN player ${seatIdx + 1} enters cart seat ${seatIdx}`);
+        assert.equal(lanEntered?.data?.capacity, 4);
+      }
+
+      clearLan();
+      lanSend(lanClients[0], 'GAME_EVENT', {
+        event: 'CART_EXIT_REQUEST',
+        data: { cartId: 'lan-cart-4' },
+      });
+      await flush();
+      const lanCartProm = lanClients[1].msgs.find(
+        (m) => (m.payload as { event?: string })?.event === 'CART_DRIVER_CHANGED',
+      )?.payload as { data?: { newDriverPlayerId?: string } } | undefined;
+      assert.equal(lanCartProm?.data?.newDriverPlayerId, lanClients[1].playerId, 'LAN cart driver exit promotes Seat 1');
+
+      for (const c of lanClients) c.ws.close();
+    } finally {
+      await lanSrv.stop();
+    }
   }
 
   console.log('ALL MULTIPLAYER, PERSISTENCE, PROFILE, PARTY/CO-OP, ANTI-CHEAT & OPTIMIZATION TESTS PASSED');

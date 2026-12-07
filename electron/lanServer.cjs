@@ -181,6 +181,76 @@ const LAN_ANIMAL_MAX_HP = {
   chicken: 16,
 };
 
+const LAN_ANIMAL_SEAT_CAPACITIES = {
+  horse: 2,
+  pony: 2,
+  donkey: 2,
+  mule: 2,
+  camel: 2,
+  dromedary: 2,
+  elephant: 2,
+  ox: 1,
+  bull: 1,
+  water_buffalo: 1,
+  reindeer: 1,
+  elk: 1,
+  moose: 1,
+  zebra: 1,
+  giraffe: 1,
+};
+
+function getLanAnimalSeatCapacity(species) {
+  if (typeof species !== 'string') return 0;
+  const clean = species.trim().toLowerCase();
+  const cap = LAN_ANIMAL_SEAT_CAPACITIES[clean];
+  return typeof cap === 'number' && cap > 0 ? cap : 0;
+}
+
+const LAN_CART_SPECS = {
+  small: { sizeClass: 'small', seatCapacity: 4, minPullers: 1, maxPullers: 1, requiredAnimalCount: 1 },
+  medium: { sizeClass: 'medium', seatCapacity: 4, minPullers: 1, maxPullers: 2, requiredAnimalCount: 1 },
+  large: { sizeClass: 'large', seatCapacity: 4, minPullers: 2, maxPullers: 4, requiredAnimalCount: 2 },
+};
+
+function getLanCartSpec(sizeClass) {
+  if (sizeClass === 'large') return LAN_CART_SPECS.large;
+  if (sizeClass === 'medium') return LAN_CART_SPECS.medium;
+  return LAN_CART_SPECS.small;
+}
+
+function normalizeLanSeatArray(capacity, existingAssignments, fallbackDriverId, fallbackPassengers) {
+  const safeCap = Math.max(0, Math.floor(capacity));
+  const seats = new Array(safeCap).fill(null);
+  if (safeCap <= 0) return seats;
+  const seen = new Set();
+  if (Array.isArray(existingAssignments)) {
+    for (const entry of existingAssignments) {
+      if (!entry || typeof entry !== 'object') continue;
+      const idx = typeof entry.seatIndex === 'number' ? Math.floor(entry.seatIndex) : -1;
+      const pid = typeof entry.playerId === 'string' && entry.playerId ? entry.playerId : null;
+      if (!pid || idx < 0 || idx >= safeCap || seats[idx] !== null || seen.has(pid)) continue;
+      seats[idx] = pid;
+      seen.add(pid);
+    }
+  }
+  if (typeof fallbackDriverId === 'string' && fallbackDriverId && !seen.has(fallbackDriverId)) {
+    if (seats[0] === null) {
+      seats[0] = fallbackDriverId;
+      seen.add(fallbackDriverId);
+    }
+  }
+  if (Array.isArray(fallbackPassengers)) {
+    for (const pid of fallbackPassengers) {
+      if (typeof pid !== 'string' || !pid || seen.has(pid)) continue;
+      const nextIdx = seats.findIndex((s, i) => i > 0 && s === null);
+      if (nextIdx === -1) break;
+      seats[nextIdx] = pid;
+      seen.add(pid);
+    }
+  }
+  return seats;
+}
+
 const LAN_NPC_MAX_HP = {
   guard: 140,
   default: 100,
@@ -710,15 +780,25 @@ class OfflineLanServer {
         completedRepairIds: Array.isArray(v.completedRepairIds) ? [...v.completedRepairIds] : [],
         completedProjectIds: Array.isArray(v.completedProjectIds) ? [...v.completedProjectIds] : [],
       })),
-      tamedAnimals: Array.from((this.room.tamedAnimals || new Map()).values()).map((a) => ({
-        ...a,
-        packInventory: Array.isArray(a.packInventory) ? a.packInventory.map((s) => (s ? { ...s } : null)) : [],
-      })),
-      carts: Array.from((this.room.carts || new Map()).values()).map((c) => ({
-        ...c,
-        hitchedAnimalIds: Array.isArray(c.hitchedAnimalIds) ? [...c.hitchedAnimalIds] : [],
-        inventory: Array.isArray(c.inventory) ? c.inventory.map((s) => (s ? { ...s } : null)) : [],
-      })),
+      tamedAnimals: Array.from((this.room.tamedAnimals || new Map()).values()).map((a) => {
+        this.ensureLanAnimalSeats(a);
+        return {
+          ...a,
+          seatAssignments: Array.isArray(a.seatAssignments) ? a.seatAssignments.map((s) => ({ ...s })) : [],
+          passengerPlayerIds: Array.isArray(a.passengerPlayerIds) ? [...a.passengerPlayerIds] : [],
+          packInventory: Array.isArray(a.packInventory) ? a.packInventory.map((s) => (s ? { ...s } : null)) : [],
+        };
+      }),
+      carts: Array.from((this.room.carts || new Map()).values()).map((c) => {
+        this.ensureLanCartSeats(c);
+        return {
+          ...c,
+          seatAssignments: Array.isArray(c.seatAssignments) ? c.seatAssignments.map((s) => ({ ...s })) : [],
+          passengerPlayerIds: Array.isArray(c.passengerPlayerIds) ? [...c.passengerPlayerIds] : [],
+          hitchedAnimalIds: Array.isArray(c.hitchedAnimalIds) ? [...c.hitchedAnimalIds] : [],
+          inventory: Array.isArray(c.inventory) ? c.inventory.map((s) => (s ? { ...s } : null)) : [],
+        };
+      }),
       droppedItems,
       quests: [],
       discoveredLandmarks:
@@ -1016,6 +1096,7 @@ class OfflineLanServer {
         const cartId = typeof data.cartId === 'string' ? data.cartId : '';
         if (cartId) {
           const sizeClass = data.sizeClass === 'medium' || data.sizeClass === 'large' ? data.sizeClass : 'small';
+          const spec = getLanCartSpec(sizeClass);
           const slotCount = sizeClass === 'large' ? 24 : sizeClass === 'medium' ? 16 : 8;
           this.room.carts.set(cartId, {
             id: cartId,
@@ -1026,6 +1107,9 @@ class OfflineLanServer {
             yaw: Number(data.yaw) || 0,
             ownerPlayerId: playerId,
             driverPlayerId: null,
+            capacity: spec.seatCapacity,
+            passengerPlayerIds: [],
+            seatAssignments: [],
             hitchedAnimalIds: [],
             inventory: new Array(slotCount).fill(null),
           });
@@ -1075,18 +1159,8 @@ class OfflineLanServer {
         }
         break;
       }
-      case 'CART_DRIVER_LOCK': {
-        const cartId = typeof data.cartId === 'string' ? data.cartId : '';
-        const cart = cartId ? this.room.carts.get(cartId) : null;
-        if (cart) {
-          cart.driverPlayerId = data.locked ? playerId : null;
-          if (typeof data.x === 'number') cart.x = data.x;
-          if (typeof data.y === 'number') cart.y = data.y;
-          if (typeof data.z === 'number') cart.z = data.z;
-          if (typeof data.yaw === 'number') cart.yaw = data.yaw;
-        }
+      case 'CART_DRIVER_LOCK':
         break;
-      }
       case 'TRANSPORT_CARGO_TRANSFER': {
         const kind = data.kind === 'cart' ? 'cart' : 'pack_animal';
         const targetId = typeof data.targetId === 'string' ? data.targetId : '';
@@ -1140,19 +1214,238 @@ class OfflineLanServer {
     }
   }
 
-  releasePlayerTransportLocks(playerId) {
-    if (!this.room || !playerId) return;
+  writeLanAnimalSeats(rec, seats) {
+    const cap = seats.length;
+    const list = [];
+    const passengers = [];
+    for (let i = 0; i < cap; i++) {
+      const pid = seats[i];
+      if (!pid) continue;
+      const seatRole = i === 0 ? 'driver' : 'passenger';
+      list.push({ seatIndex: i, playerId: pid, role: seatRole });
+      if (i > 0) passengers.push(pid);
+    }
+    rec.capacity = cap;
+    rec.driverPlayerId = seats[0] ?? null;
+    rec.riderPlayerId = seats[0] ?? null;
+    rec.passengerPlayerIds = passengers;
+    rec.seatAssignments = list;
+  }
+
+  ensureLanAnimalSeats(rec) {
+    const cap = getLanAnimalSeatCapacity(rec.species);
+    const seats = normalizeLanSeatArray(
+      cap,
+      rec.seatAssignments,
+      rec.driverPlayerId ?? rec.riderPlayerId,
+      rec.passengerPlayerIds,
+    );
+    this.writeLanAnimalSeats(rec, seats);
+    return seats;
+  }
+
+  writeLanCartSeats(cart, seats) {
+    const cap = seats.length;
+    const list = [];
+    const passengers = [];
+    for (let i = 0; i < cap; i++) {
+      const pid = seats[i];
+      if (!pid) continue;
+      const seatRole = i === 0 ? 'driver' : 'passenger';
+      list.push({ seatIndex: i, playerId: pid, role: seatRole });
+      if (i > 0) passengers.push(pid);
+    }
+    cart.capacity = cap;
+    cart.driverPlayerId = seats[0] ?? null;
+    cart.passengerPlayerIds = passengers;
+    cart.seatAssignments = list;
+  }
+
+  ensureLanCartSeats(cart) {
+    const spec = getLanCartSpec(cart.sizeClass);
+    const seats = normalizeLanSeatArray(
+      spec.seatCapacity,
+      cart.seatAssignments,
+      cart.driverPlayerId,
+      cart.passengerPlayerIds,
+    );
+    this.writeLanCartSeats(cart, seats);
+    return seats;
+  }
+
+  resolveLanPlayerTransportSeat(playerId) {
+    if (!this.room || !playerId) return null;
     if (this.room.tamedAnimals) {
       for (const animal of this.room.tamedAnimals.values()) {
-        if (animal.riderPlayerId === playerId) animal.riderPlayerId = null;
-        if (animal.leaderPlayerId === playerId) animal.leaderPlayerId = null;
+        const seats = this.ensureLanAnimalSeats(animal);
+        const idx = seats.indexOf(playerId);
+        if (idx !== -1) {
+          return {
+            kind: 'animal',
+            targetId: animal.id,
+            seatIndex: idx,
+            role: idx === 0 ? 'driver' : 'passenger',
+          };
+        }
       }
     }
     if (this.room.carts) {
       for (const cart of this.room.carts.values()) {
-        if (cart.driverPlayerId === playerId) cart.driverPlayerId = null;
+        const seats = this.ensureLanCartSeats(cart);
+        const idx = seats.indexOf(playerId);
+        if (idx !== -1) {
+          return {
+            kind: 'cart',
+            targetId: cart.id,
+            seatIndex: idx,
+            role: idx === 0 ? 'driver' : 'passenger',
+          };
+        }
       }
     }
+    return null;
+  }
+
+  sendLanMountRejected(playerId, targetKind, targetId, reason, capacity = 0, occupiedCount = 0) {
+    this.sendTo(playerId, 'GAME_EVENT', {
+      event: 'MOUNT_REJECTED',
+      data: {
+        targetKind,
+        targetId,
+        reason,
+        capacity,
+        occupiedCount,
+      },
+      actorId: 'server',
+      serverTimestamp: Date.now(),
+    });
+  }
+
+  releasePlayerTransportLocks(playerId, broadcastEvents = true) {
+    if (!this.room || !playerId) return false;
+    const now = Date.now();
+    let changed = false;
+    if (this.room.tamedAnimals) {
+      for (const animal of this.room.tamedAnimals.values()) {
+        const seats = this.ensureLanAnimalSeats(animal);
+        const prevIdx = seats.indexOf(playerId);
+        if (prevIdx !== -1) {
+          seats[prevIdx] = null;
+          let promotedDriverId = null;
+          if (prevIdx === 0) {
+            for (let i = 1; i < seats.length; i++) {
+              if (seats[i]) {
+                promotedDriverId = seats[i];
+                seats[0] = promotedDriverId;
+                seats[i] = null;
+                break;
+              }
+            }
+          }
+          this.writeLanAnimalSeats(animal, seats);
+          changed = true;
+          if (broadcastEvents && this.sessions.size > 0) {
+            this.broadcast('GAME_EVENT', playerId, {
+              event: 'PASSENGER_LEFT',
+              data: {
+                targetKind: 'animal',
+                animalId: animal.id,
+                playerId,
+                seatIndex: prevIdx,
+                capacity: animal.capacity ?? seats.length,
+                driverPlayerId: animal.driverPlayerId ?? null,
+                seatAssignmentsJson: JSON.stringify(animal.seatAssignments ?? []),
+                x: animal.x,
+                y: animal.y,
+                z: animal.z,
+                yaw: animal.yaw,
+              },
+              actorId: playerId,
+              serverTimestamp: now,
+            }, null);
+            if (promotedDriverId) {
+              this.broadcast('GAME_EVENT', playerId, {
+                event: 'DRIVER_CHANGED',
+                data: {
+                  targetKind: 'animal',
+                  animalId: animal.id,
+                  previousDriverId: playerId,
+                  newDriverPlayerId: promotedDriverId,
+                  seatIndex: 0,
+                  capacity: animal.capacity ?? seats.length,
+                  seatAssignmentsJson: JSON.stringify(animal.seatAssignments ?? []),
+                },
+                actorId: playerId,
+                serverTimestamp: now,
+              }, null);
+            }
+          }
+        }
+        if (animal.leaderPlayerId === playerId) {
+          animal.leaderPlayerId = null;
+          changed = true;
+        }
+      }
+    }
+    if (this.room.carts) {
+      for (const cart of this.room.carts.values()) {
+        const seats = this.ensureLanCartSeats(cart);
+        const prevIdx = seats.indexOf(playerId);
+        if (prevIdx !== -1) {
+          seats[prevIdx] = null;
+          let promotedDriverId = null;
+          if (prevIdx === 0) {
+            for (let i = 1; i < seats.length; i++) {
+              if (seats[i]) {
+                promotedDriverId = seats[i];
+                seats[0] = promotedDriverId;
+                seats[i] = null;
+                break;
+              }
+            }
+          }
+          this.writeLanCartSeats(cart, seats);
+          changed = true;
+          if (broadcastEvents && this.sessions.size > 0) {
+            this.broadcast('GAME_EVENT', playerId, {
+              event: 'CART_EXITED',
+              data: {
+                targetKind: 'cart',
+                cartId: cart.id,
+                playerId,
+                seatIndex: prevIdx,
+                capacity: cart.capacity ?? seats.length,
+                driverPlayerId: cart.driverPlayerId ?? null,
+                seatAssignmentsJson: JSON.stringify(cart.seatAssignments ?? []),
+                x: cart.x,
+                y: cart.y,
+                z: cart.z,
+                yaw: cart.yaw,
+              },
+              actorId: playerId,
+              serverTimestamp: now,
+            }, null);
+            if (promotedDriverId) {
+              this.broadcast('GAME_EVENT', playerId, {
+                event: 'CART_DRIVER_CHANGED',
+                data: {
+                  targetKind: 'cart',
+                  cartId: cart.id,
+                  previousDriverId: playerId,
+                  newDriverPlayerId: promotedDriverId,
+                  seatIndex: 0,
+                  capacity: cart.capacity ?? seats.length,
+                  seatAssignmentsJson: JSON.stringify(cart.seatAssignments ?? []),
+                },
+                actorId: playerId,
+                serverTimestamp: now,
+              }, null);
+            }
+          }
+        }
+      }
+    }
+    return changed;
   }
 
   upsertLanTamedAnimal(animalId, data, defaultOwnerId) {
@@ -1161,6 +1454,7 @@ class OfflineLanServer {
     const existing = this.room.tamedAnimals.get(animalId);
     const species = typeof data.species === 'string' && data.species.trim() ? data.species.trim().slice(0, 48) : existing?.species;
     if (!species) return null;
+    const cap = getLanAnimalSeatCapacity(species);
     const rec = existing || {
       id: animalId,
       species,
@@ -1172,7 +1466,11 @@ class OfflineLanServer {
       hp: typeof data.hp === 'number' ? data.hp : 60,
       ownershipState: typeof data.ownershipState === 'string' ? data.ownershipState : 'tamed',
       ownerPlayerId: data.ownerPlayerId === null ? null : typeof data.ownerPlayerId === 'string' ? data.ownerPlayerId : defaultOwnerId,
+      capacity: cap,
+      driverPlayerId: null,
       riderPlayerId: null,
+      passengerPlayerIds: [],
+      seatAssignments: [],
       leaderPlayerId: null,
       cartId: null,
       ageStage: data.ageStage === 'young' ? 'young' : 'adult',
@@ -1197,6 +1495,7 @@ class OfflineLanServer {
     if (typeof data.hasSaddlebags === 'boolean') rec.hasSaddlebags = data.hasSaddlebags;
     if (typeof data.hasHalter === 'boolean') rec.hasHalter = data.hasHalter;
     if (typeof data.hasHarness === 'boolean') rec.hasHarness = data.hasHarness;
+    this.ensureLanAnimalSeats(rec);
     this.room.tamedAnimals.set(animalId, rec);
     return rec;
   }
@@ -1499,7 +1798,11 @@ class OfflineLanServer {
           if (ta && typeof ta.id === 'string' && ta.id) {
             tamedAnimals.set(ta.id, {
               ...ta,
+              capacity: getLanAnimalSeatCapacity(ta.species || ''),
+              driverPlayerId: null,
               riderPlayerId: null,
+              passengerPlayerIds: [],
+              seatAssignments: [],
               leaderPlayerId: null,
               cartId: null,
               packInventory: Array.isArray(ta.packInventory) ? ta.packInventory.map((s) => (s ? { ...s } : null)) : [],
@@ -1518,9 +1821,13 @@ class OfflineLanServer {
                 ta.hasHarness = true;
               }
             }
+            const spec = getLanCartSpec(c.sizeClass);
             carts.set(c.id, {
               ...c,
               driverPlayerId: null,
+              capacity: spec.seatCapacity,
+              passengerPlayerIds: [],
+              seatAssignments: [],
               hitchedAnimalIds: hitchedIds,
               inventory: Array.isArray(c.inventory) ? c.inventory.map((s) => (s ? { ...s } : null)) : [],
             });
@@ -2430,20 +2737,19 @@ class OfflineLanServer {
         if (typeof payload.seq === 'number' && Number.isInteger(payload.seq) && payload.seq >= 0) {
           flatState.seq = payload.seq;
         }
-        if (payload.mountedAnimalId === null) {
-          flatState.mountedAnimalId = null;
-        } else if (typeof payload.mountedAnimalId === 'string' && payload.mountedAnimalId.length > 0) {
-          flatState.mountedAnimalId = payload.mountedAnimalId.slice(0, 64);
-        }
-        if (payload.mountPose === null) {
+        const authSeat = this.resolveLanPlayerTransportSeat(playerId);
+        if (authSeat) {
+          flatState.mountPose = authSeat.kind === 'animal' ? 'riding' : 'cart';
+          flatState.mountedAnimalId = authSeat.kind === 'animal' ? authSeat.targetId : null;
+          flatState.drivenCartId = authSeat.kind === 'cart' ? authSeat.targetId : null;
+          flatState.mountSeatIndex = authSeat.seatIndex;
+          flatState.mountRole = authSeat.role;
+        } else {
           flatState.mountPose = null;
-        } else if (payload.mountPose === 'riding' || payload.mountPose === 'cart') {
-          flatState.mountPose = payload.mountPose;
-        }
-        if (payload.drivenCartId === null) {
+          flatState.mountedAnimalId = null;
           flatState.drivenCartId = null;
-        } else if (typeof payload.drivenCartId === 'string' && payload.drivenCartId.length > 0) {
-          flatState.drivenCartId = payload.drivenCartId.slice(0, 64);
+          flatState.mountSeatIndex = null;
+          flatState.mountRole = null;
         }
         player.state = flatState;
         // Relay flat PlayerNetworkState directly so parseRelayedPlayerStatePayload accepts it
@@ -2463,6 +2769,13 @@ class OfflineLanServer {
           if (!delta || typeof delta.id !== 'string' || !delta.id) continue;
           const kind = delta.kind;
           if (kind !== 'enemy' && kind !== 'animal' && kind !== 'npc') continue;
+          const tamedMount = this.room.tamedAnimals?.get(delta.id);
+          if (tamedMount) {
+            this.ensureLanAnimalSeats(tamedMount);
+            if (tamedMount.driverPlayerId && tamedMount.driverPlayerId !== playerId) {
+              continue;
+            }
+          }
           const archetype = sanitizeText(delta.archetype, 48, 'default');
           const capMaxHp = resolveEntityMaxHp(kind, archetype);
           const isBoss = isBossArchetypeOrFlag(kind, archetype, delta.isBoss);
@@ -3260,19 +3573,119 @@ class OfflineLanServer {
           break;
         }
 
-        if (eventName === 'ANIMAL_MOUNT_LOCK' && eventData.locked) {
-          const aid = typeof eventData.animalId === 'string' ? eventData.animalId : '';
-          const rec = aid ? this.room.tamedAnimals?.get(aid) : null;
-          if (rec && rec.riderPlayerId && rec.riderPlayerId !== playerId) {
-            this.sendTo(playerId, 'ERROR', {
-              code: 'TRANSPORT_LOCKED',
-              message: 'Another explorer is already riding this animal.',
-            });
+        if (
+          eventName === 'MOUNT_REQUEST' ||
+          eventName === 'DISMOUNT_REQUEST' ||
+          eventName === 'ANIMAL_MOUNT_LOCK'
+        ) {
+          const isUnlock =
+            eventName === 'DISMOUNT_REQUEST' ||
+            (eventName === 'ANIMAL_MOUNT_LOCK' && !eventData.locked);
+          const aid = typeof eventData.animalId === 'string' ? eventData.animalId.trim().slice(0, 64) : '';
+          if (isUnlock) {
+            this.releasePlayerTransportLocks(playerId, true);
+            break;
+          }
+          if (player.isDead) {
+            this.sendLanMountRejected(playerId, 'animal', aid, 'PLAYER_DEAD');
             return;
           }
-        } else if (eventName === 'ANIMAL_LEASH_LOCK' && eventData.locked) {
-          const aid = typeof eventData.animalId === 'string' ? eventData.animalId : '';
+          if (!aid) return;
+
+          const existingSeat = this.resolveLanPlayerTransportSeat(playerId);
+          if (existingSeat && (existingSeat.kind !== 'animal' || existingSeat.targetId !== aid)) {
+            this.sendLanMountRejected(playerId, 'animal', aid, 'ALREADY_MOUNTED');
+            return;
+          }
+
+          const existingAnimal = this.room.tamedAnimals?.get(aid);
+          const rec = existingAnimal || this.upsertLanTamedAnimal(aid, eventData, playerId);
+          if (!rec) {
+            this.sendLanMountRejected(playerId, 'animal', aid, 'ANIMAL_NOT_FOUND');
+            return;
+          }
+          const cap = getLanAnimalSeatCapacity(rec.species);
+          if (cap <= 0) {
+            this.sendLanMountRejected(playerId, 'animal', aid, 'NOT_RIDEABLE', 0, 0);
+            return;
+          }
+          if (rec.ageStage === 'young') {
+            this.sendLanMountRejected(playerId, 'animal', aid, 'ANIMAL_TOO_YOUNG', cap, 0);
+            return;
+          }
+          if (rec.cartId) {
+            this.sendLanMountRejected(playerId, 'animal', aid, 'ANIMAL_HITCHED_TO_CART', cap, 0);
+            return;
+          }
+          const pPos = player.position || { x: 0, y: 0, z: 4 };
+          if (existingAnimal && Math.hypot(rec.x - pPos.x, rec.z - pPos.z) > 14) {
+            this.sendLanMountRejected(playerId, 'animal', aid, 'TOO_FAR', cap, 0);
+            return;
+          }
+
+          const seats = this.ensureLanAnimalSeats(rec);
+          let seatIdx = seats.indexOf(playerId);
+          const alreadySeatedHere = seatIdx !== -1;
+          if (!alreadySeatedHere) {
+            seatIdx = seats.findIndex((s) => s === null);
+            if (seatIdx === -1) {
+              const occupiedCount = seats.filter(Boolean).length;
+              this.sendLanMountRejected(playerId, 'animal', aid, 'ANIMAL_FULL', cap, occupiedCount);
+              return;
+            }
+            seats[seatIdx] = playerId;
+            if (seatIdx === 0 && rec.leaderPlayerId === playerId) {
+              rec.leaderPlayerId = null;
+            }
+            this.writeLanAnimalSeats(rec, seats);
+          }
+
+          const seatRole = seatIdx === 0 ? 'driver' : 'passenger';
+          const acceptPayload = {
+            targetKind: 'animal',
+            animalId: rec.id,
+            species: rec.species,
+            playerId,
+            seatIndex: seatIdx,
+            seatRole,
+            capacity: rec.capacity ?? cap,
+            driverPlayerId: rec.driverPlayerId ?? null,
+            seatAssignmentsJson: JSON.stringify(rec.seatAssignments ?? []),
+            x: rec.x,
+            y: rec.y,
+            z: rec.z,
+            yaw: rec.yaw,
+          };
+          this.broadcast('GAME_EVENT', playerId, {
+            event: 'MOUNT_ACCEPTED',
+            data: acceptPayload,
+            actorId: playerId,
+            serverTimestamp: now,
+          }, null);
+          if (!alreadySeatedHere && seatIdx > 0) {
+            this.broadcast('GAME_EVENT', playerId, {
+              event: 'PASSENGER_JOINED',
+              data: acceptPayload,
+              actorId: playerId,
+              serverTimestamp: now,
+            }, null);
+          }
+          break;
+        }
+
+        if (eventName === 'ANIMAL_LEASH_LOCK' && eventData.locked) {
+          const aid = typeof eventData.animalId === 'string' ? eventData.animalId.trim().slice(0, 64) : '';
           const rec = aid ? this.room.tamedAnimals?.get(aid) : null;
+          if (rec) {
+            const seats = this.ensureLanAnimalSeats(rec);
+            if (seats.some(Boolean)) {
+              this.sendTo(playerId, 'ERROR', {
+                code: 'TRANSPORT_LOCKED',
+                message: 'Another explorer is already riding this animal.',
+              });
+              return;
+            }
+          }
           if (rec && rec.leaderPlayerId && rec.leaderPlayerId !== playerId) {
             this.sendTo(playerId, 'ERROR', {
               code: 'TRANSPORT_LOCKED',
@@ -3280,46 +3693,205 @@ class OfflineLanServer {
             });
             return;
           }
-        } else if (eventName === 'CART_DRIVER_LOCK' && eventData.locked) {
-          const cid = typeof eventData.cartId === 'string' ? eventData.cartId : '';
-          const cart = cid ? this.room.carts?.get(cid) : null;
-          if (cart && cart.driverPlayerId && cart.driverPlayerId !== playerId) {
-            this.sendTo(playerId, 'ERROR', {
-              code: 'TRANSPORT_LOCKED',
-              message: 'Another explorer is already driving this cart.',
-            });
+        } else if (
+          eventName === 'CART_ENTER_REQUEST' ||
+          eventName === 'CART_EXIT_REQUEST' ||
+          eventName === 'CART_DRIVER_LOCK'
+        ) {
+          const isExit =
+            eventName === 'CART_EXIT_REQUEST' ||
+            (eventName === 'CART_DRIVER_LOCK' && !eventData.locked);
+          const cid = typeof eventData.cartId === 'string' ? eventData.cartId.trim().slice(0, 64) : '';
+          if (isExit) {
+            this.releasePlayerTransportLocks(playerId, true);
+            break;
+          }
+          if (player.isDead) {
+            this.sendLanMountRejected(playerId, 'cart', cid, 'PLAYER_DEAD');
             return;
           }
+          if (!cid) return;
+
+          const existingSeat = this.resolveLanPlayerTransportSeat(playerId);
+          if (existingSeat && (existingSeat.kind !== 'cart' || existingSeat.targetId !== cid)) {
+            this.sendLanMountRejected(playerId, 'cart', cid, 'ALREADY_MOUNTED');
+            return;
+          }
+
+          const cart = this.room.carts?.get(cid);
+          if (!cart) {
+            this.sendLanMountRejected(playerId, 'cart', cid, 'CART_NOT_FOUND');
+            return;
+          }
+          const cartSpec = getLanCartSpec(cart.sizeClass);
+          if (!Array.isArray(cart.hitchedAnimalIds) || cart.hitchedAnimalIds.length === 0) {
+            this.sendLanMountRejected(playerId, 'cart', cid, 'NO_PULLERS', cartSpec.seatCapacity, 0);
+            return;
+          }
+          const pPos = player.position || { x: 0, y: 0, z: 4 };
+          if (Math.hypot(cart.x - pPos.x, cart.z - pPos.z) > 14) {
+            this.sendLanMountRejected(playerId, 'cart', cid, 'TOO_FAR', cartSpec.seatCapacity, 0);
+            return;
+          }
+
+          const seats = this.ensureLanCartSeats(cart);
+          let seatIdx = seats.indexOf(playerId);
+          const alreadySeatedHere = seatIdx !== -1;
+          if (!alreadySeatedHere) {
+            seatIdx = seats.findIndex((s) => s === null);
+            if (seatIdx === -1) {
+              const occupiedCount = seats.filter(Boolean).length;
+              this.sendLanMountRejected(playerId, 'cart', cid, 'CART_FULL', cartSpec.seatCapacity, occupiedCount);
+              return;
+            }
+            seats[seatIdx] = playerId;
+            this.writeLanCartSeats(cart, seats);
+          }
+
+          const seatRole = seatIdx === 0 ? 'driver' : 'passenger';
+          const enterPayload = {
+            targetKind: 'cart',
+            cartId: cart.id,
+            sizeClass: cart.sizeClass,
+            playerId,
+            seatIndex: seatIdx,
+            seatRole,
+            capacity: cart.capacity ?? cartSpec.seatCapacity,
+            driverPlayerId: cart.driverPlayerId ?? null,
+            seatAssignmentsJson: JSON.stringify(cart.seatAssignments ?? []),
+            hitchedAnimalIdsJson: JSON.stringify(cart.hitchedAnimalIds ?? []),
+            x: cart.x,
+            y: cart.y,
+            z: cart.z,
+            yaw: cart.yaw,
+          };
+          this.broadcast('GAME_EVENT', playerId, {
+            event: 'CART_ENTERED',
+            data: enterPayload,
+            actorId: playerId,
+            serverTimestamp: now,
+          }, null);
+          if (!alreadySeatedHere && seatIdx > 0) {
+            this.broadcast('GAME_EVENT', playerId, {
+              event: 'PASSENGER_JOINED',
+              data: enterPayload,
+              actorId: playerId,
+              serverTimestamp: now,
+            }, null);
+          }
+          break;
+        } else if (eventName === 'TRANSPORT_VEHICLE_SYNC') {
+          if (player.isDead) return;
+          const targetKind = eventData.targetKind === 'cart' ? 'cart' : 'animal';
+          const targetId = typeof eventData.targetId === 'string' ? eventData.targetId.trim().slice(0, 64) : '';
+          const vx = Number(eventData.x);
+          const vy = Number(eventData.y);
+          const vz = Number(eventData.z);
+          const vyaw = Number(eventData.yaw);
+          if (!targetId || !Number.isFinite(vx) || !Number.isFinite(vy) || !Number.isFinite(vz) || !Number.isFinite(vyaw)) {
+            return;
+          }
+          if (targetKind === 'animal') {
+            const animal = this.room.tamedAnimals?.get(targetId);
+            if (!animal) return;
+            this.ensureLanAnimalSeats(animal);
+            if (animal.driverPlayerId !== playerId) return;
+            animal.x = vx;
+            animal.y = vy;
+            animal.z = vz;
+            animal.yaw = vyaw;
+            const tracked = this.room.entities.get(targetId);
+            if (tracked) {
+              tracked.x = vx;
+              tracked.y = vy;
+              tracked.z = vz;
+              tracked.yaw = vyaw;
+              tracked.lastUpdatedAtMs = now;
+            }
+          } else {
+            const cart = this.room.carts?.get(targetId);
+            if (!cart) return;
+            this.ensureLanCartSeats(cart);
+            if (cart.driverPlayerId !== playerId) return;
+            cart.x = vx;
+            cart.y = vy;
+            cart.z = vz;
+            cart.yaw = vyaw;
+          }
+          this.broadcast('GAME_EVENT', playerId, {
+            event: eventName,
+            data: eventData,
+            actorId: playerId,
+            serverTimestamp: now,
+          }, playerId);
+          break;
         } else if (eventName === 'CART_PACK') {
-          const cid = typeof eventData.cartId === 'string' ? eventData.cartId : '';
+          const cid = typeof eventData.cartId === 'string' ? eventData.cartId.trim().slice(0, 64) : '';
           const cart = cid ? this.room.carts?.get(cid) : null;
-          if (cart && cart.driverPlayerId && cart.driverPlayerId !== playerId) {
-            this.sendTo(playerId, 'ERROR', {
-              code: 'TRANSPORT_LOCKED',
-              message: 'Another explorer is currently driving this cart.',
-            });
-            return;
-          }
-          if (cart && Array.isArray(cart.inventory) && cart.inventory.some((s) => s && s.quantity > 0)) {
-            this.sendTo(playerId, 'ERROR', {
-              code: 'CART_NOT_EMPTY',
-              message: 'Empty the cart cargo before packing it up.',
-            });
-            return;
-          }
-        } else if (eventName === 'CART_HITCH' && eventData.hitched) {
-          const cid = typeof eventData.cartId === 'string' ? eventData.cartId : '';
-          const aid = typeof eventData.animalId === 'string' ? eventData.animalId : '';
-          const cart = cid ? this.room.carts?.get(cid) : null;
-          if (cart && aid) {
-            const maxPullers = cart.sizeClass === 'large' ? 4 : cart.sizeClass === 'medium' ? 2 : 1;
-            if (!cart.hitchedAnimalIds.includes(aid) && cart.hitchedAnimalIds.length >= maxPullers) {
+          if (cart) {
+            const seats = this.ensureLanCartSeats(cart);
+            if (seats.some(Boolean)) {
               this.sendTo(playerId, 'ERROR', {
-                code: 'CART_FULL',
-                message: 'Cart harness slots are already full.',
+                code: 'TRANSPORT_LOCKED',
+                message: 'Another explorer is currently seated in this cart.',
               });
               return;
             }
+            if (Array.isArray(cart.inventory) && cart.inventory.some((s) => s && s.quantity > 0)) {
+              this.sendTo(playerId, 'ERROR', {
+                code: 'CART_NOT_EMPTY',
+                message: 'Empty the cart cargo before packing it up.',
+              });
+              return;
+            }
+          }
+        } else if (eventName === 'CART_HITCH') {
+          const cid = typeof eventData.cartId === 'string' ? eventData.cartId.trim().slice(0, 64) : '';
+          const aid = typeof eventData.animalId === 'string' ? eventData.animalId.trim().slice(0, 64) : '';
+          const cart = cid ? this.room.carts?.get(cid) : null;
+          if (cart && aid) {
+            const cartSpec = getLanCartSpec(cart.sizeClass);
+            if (eventData.hitched) {
+              const existingAnimal = this.room.tamedAnimals?.get(aid);
+              if (existingAnimal) {
+                const animalSeats = this.ensureLanAnimalSeats(existingAnimal);
+                if (animalSeats.some(Boolean)) {
+                  this.sendTo(playerId, 'ERROR', {
+                    code: 'TRANSPORT_LOCKED',
+                    message: 'Cannot hitch an animal that currently has a rider.',
+                  });
+                  return;
+                }
+              }
+              if (!cart.hitchedAnimalIds.includes(aid) && cart.hitchedAnimalIds.length >= cartSpec.maxPullers) {
+                this.sendTo(playerId, 'ERROR', {
+                  code: 'CART_FULL',
+                  message: 'Cart harness slots are already full.',
+                });
+                return;
+              }
+            }
+            this.recordWorldStateGameEvent(eventName, eventData, playerId, now);
+            this.broadcast('GAME_EVENT', playerId, {
+              event: eventName,
+              data: eventData,
+              actorId: playerId,
+              serverTimestamp: now,
+            }, playerId);
+            this.broadcast('GAME_EVENT', playerId, {
+              event: 'CART_ATTACHMENT_CHANGED',
+              data: {
+                cartId: cid,
+                animalId: aid,
+                hitched: Boolean(eventData.hitched),
+                hitchedAnimalIdsJson: JSON.stringify(cart.hitchedAnimalIds ?? []),
+                requiredAnimalCount: cartSpec.requiredAnimalCount,
+                maxPullers: cartSpec.maxPullers,
+              },
+              actorId: playerId,
+              serverTimestamp: now,
+            }, null);
+            break;
           }
         }
 

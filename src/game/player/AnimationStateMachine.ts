@@ -16,6 +16,7 @@ export interface PlayerRig {
 export interface MountPoseState {
   active: boolean;
   inCart: boolean;
+  isPassenger?: boolean;
   straddleAngle: number;
   hipPitch: number;
   spineLean: number;
@@ -94,6 +95,7 @@ export class AnimationStateMachine {
   private mountPose: MountPoseState = {
     active: false,
     inCart: false,
+    isPassenger: false,
     straddleAngle: 0.42,
     hipPitch: -0.92,
     spineLean: 0.08,
@@ -378,32 +380,37 @@ export class AnimationStateMachine {
         dt,
       );
       if (!upperLocked) {
+        const isPassenger = Boolean(this.mountPose.isPassenger);
         const lean =
           this.mountPose.spineLean +
-          Math.min(0.18, this.mountPose.speedRatio * 0.12);
+          Math.min(isPassenger ? 0.1 : 0.18, this.mountPose.speedRatio * (isPassenger ? 0.08 : 0.12));
         rig.bodyPivot.rotation.x = THREE.MathUtils.damp(rig.bodyPivot.rotation.x, lean, 14, dt);
+        const armPitch = isPassenger
+          ? (this.mountPose.inCart ? -0.34 : -0.44)
+          : (this.mountPose.inCart ? -0.58 : -0.72);
+        const armSplay = isPassenger ? 0.18 : 0.14;
         rig.leftArmPivot.rotation.x = THREE.MathUtils.damp(
           rig.leftArmPivot.rotation.x,
-          this.mountPose.inCart ? -0.58 : -0.72,
+          armPitch,
           14,
           dt,
         );
         rig.leftArmPivot.rotation.z = THREE.MathUtils.damp(
           rig.leftArmPivot.rotation.z,
-          -0.14,
+          -armSplay,
           14,
           dt,
         );
         if (!this.firstPersonActive) {
           rig.rightArmPivot.rotation.x = THREE.MathUtils.damp(
             rig.rightArmPivot.rotation.x,
-            this.mountPose.inCart ? -0.58 : -0.72,
+            armPitch,
             14,
             dt,
           );
           rig.rightArmPivot.rotation.z = THREE.MathUtils.damp(
             rig.rightArmPivot.rotation.z,
-            0.14,
+            armSplay,
             14,
             dt,
           );

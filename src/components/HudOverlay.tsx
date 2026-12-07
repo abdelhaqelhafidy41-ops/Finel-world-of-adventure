@@ -1871,6 +1871,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             {hud.transport.mountedAnimal && (() => {
               const m = hud.transport.mountedAnimal;
               const pct = Math.max(0, Math.min(100, (m.stamina / Math.max(1, m.maxStamina)) * 100));
+              const showSeats = typeof m.seatCapacity === 'number' && m.seatCapacity > 1;
               return (
                 <div className="mb-1.5">
                   <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#f5f8f2]">
@@ -1878,6 +1879,22 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                       {isRtl ? m.labelAr : m.label}
                     </span>
                     <div className="flex items-center gap-1 shrink-0">
+                      {m.seatRole && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${
+                            m.seatRole === 'driver'
+                              ? 'bg-[#2a331d] text-[#f5d388]'
+                              : 'bg-[#1f313d] text-[#93d9fa]'
+                          }`}
+                        >
+                          {m.seatRole === 'driver' ? t.transportDriverRoleTag : t.transportPassengerRoleTag}
+                        </span>
+                      )}
+                      {showSeats && (
+                        <span dir="ltr" className="px-1.5 py-0.5 rounded bg-[#1a2b22] font-mono-num text-[9px] text-[#dce8dc]">
+                          {m.seatOccupiedCount ?? 1}/{m.seatCapacity}
+                        </span>
+                      )}
                       {m.hasSaddle && (
                         <span className="px-1.5 py-0.5 rounded bg-[#21382a] text-[9px] text-[#9be8b0]">
                           {t.mountSaddleTag}
@@ -1921,20 +1938,39 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
             {hud.transport.drivenCart && (() => {
               const c = hud.transport.drivenCart;
+              const isPassenger = c.seatRole === 'passenger';
               return (
                 <div className="mb-1.5">
                   <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#f5f8f2]">
                     <span className="truncate">
-                      {t.cartDrivingLabel}: {isRtl ? c.labelAr : c.label}
+                      {isPassenger ? t.transportCartPassengerLabel : t.cartDrivingLabel}: {isRtl ? c.labelAr : c.label}
                     </span>
-                    <span
-                      dir="ltr"
-                      className={`font-mono-num text-[10px] shrink-0 ${
-                        c.overloaded ? 'text-[#f87171]' : 'text-[#e5a93c]'
-                      }`}
-                    >
-                      {c.cargoWeightKg.toFixed(1)}/{Math.round(c.maxCarryWeightKg)} kg
-                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {c.seatRole && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${
+                            c.seatRole === 'driver'
+                              ? 'bg-[#2a331d] text-[#f5d388]'
+                              : 'bg-[#1f313d] text-[#93d9fa]'
+                          }`}
+                        >
+                          {c.seatRole === 'driver' ? t.transportDriverRoleTag : t.transportPassengerRoleTag}
+                        </span>
+                      )}
+                      {typeof c.seatCapacity === 'number' && (
+                        <span dir="ltr" className="px-1.5 py-0.5 rounded bg-[#1a2b22] font-mono-num text-[9px] text-[#dce8dc]">
+                          {c.seatOccupiedCount ?? 1}/{c.seatCapacity}
+                        </span>
+                      )}
+                      <span
+                        dir="ltr"
+                        className={`font-mono-num text-[10px] ${
+                          c.overloaded ? 'text-[#f87171]' : 'text-[#e5a93c]'
+                        }`}
+                      >
+                        {c.cargoWeightKg.toFixed(1)}/{Math.round(c.maxCarryWeightKg)} kg
+                      </span>
+                    </div>
                   </div>
                   <div className="mt-1 flex items-center gap-2 text-[10px] text-[#9cb0a0]">
                     <span>
@@ -1979,11 +2015,25 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                       ? (hud.transport.nearbyTargetLabelAr ?? hud.transport.nearbyTargetLabel)
                       : hud.transport.nearbyTargetLabel}
                   </span>
-                  {hud.transport.nearbyTargetMeta && (
-                    <span className="text-[10px] text-[#9cb0a0] shrink-0">
-                      {hud.transport.nearbyTargetMeta}
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {typeof hud.transport.nearbySeatCapacity === 'number' && hud.transport.nearbySeatCapacity > 1 && (
+                      <span
+                        dir="ltr"
+                        className={`px-1.5 py-0.5 rounded font-mono-num text-[9px] ${
+                          hud.transport.nearbyTargetFull
+                            ? 'bg-[#4a201b] text-[#fca5a5]'
+                            : 'bg-[#1a2b22] text-[#dce8dc]'
+                        }`}
+                      >
+                        {hud.transport.nearbySeatOccupied ?? 0}/{hud.transport.nearbySeatCapacity}
+                      </span>
+                    )}
+                    {hud.transport.nearbyTargetMeta && (
+                      <span className="text-[10px] text-[#9cb0a0]">
+                        {hud.transport.nearbyTargetMeta}
+                      </span>
+                    )}
+                  </div>
                 </div>
               )}
 
