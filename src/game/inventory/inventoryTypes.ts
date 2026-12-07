@@ -1,3 +1,5 @@
+import type { WorldType } from '../save/saveTypes';
+
 export type ItemCategory =
   | 'consumable'
   | 'quest'
@@ -221,6 +223,8 @@ export interface CraftingContext {
   craftedRecipeIds?: ReadonlySet<string> | string[];
   unlockedRecipeIds?: ReadonlySet<string> | string[];
   completedStoryQuestIds?: ReadonlySet<string> | string[];
+  worldType?: WorldType;
+  unlimitedResources?: boolean;
 }
 
 export interface CraftingRecipeView {
@@ -234,6 +238,7 @@ export interface CraftingRecipeView {
   }>;
   canCraft: boolean;
   hasIngredients: boolean;
+  unlimitedResources?: boolean;
   status: CraftingRecipeStatus;
   lockReason?: CraftingLockReason;
   requiredStation?: CraftingStationType;

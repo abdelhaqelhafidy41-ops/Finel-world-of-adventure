@@ -418,7 +418,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                           const ingName = isRtl
                             ? ing.definition.nameAr
                             : ing.definition.name;
-                          const ok = ing.owned >= ing.required;
+                          const isUnlimited = Boolean(entry.unlimitedResources);
+                          const ok = isUnlimited || ing.owned >= ing.required;
                           return (
                             <span
                               key={ing.itemId}
@@ -430,7 +431,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                             >
                               <span>{ingName}</span>
                               <span>
-                                {ing.owned}/{ing.required}
+                                {isUnlimited ? '∞' : ing.owned}/{ing.required}
                               </span>
                             </span>
                           );

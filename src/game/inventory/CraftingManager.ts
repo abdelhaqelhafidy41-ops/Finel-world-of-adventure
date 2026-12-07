@@ -158,21 +158,63 @@ export class CraftingManager {
     return undefined;
   }
 
+  private isUnlimitedResources(context?: CraftingContext): boolean {
+    if (context?.worldType !== undefined) {
+      return context.worldType === 'creative';
+    }
+    return context?.unlimitedResources === true;
+  }
+
+  private isValidRecipeDefinition(
+    recipe: CraftingRecipe | undefined,
+    inventory: InventoryManager,
+  ): recipe is CraftingRecipe {
+    if (!recipe || typeof recipe.id !== 'string' || !recipe.id.trim()) {
+      return false;
+    }
+    if (
+      typeof recipe.resultItemId !== 'string' ||
+      !recipe.resultItemId.trim() ||
+      !Number.isFinite(recipe.resultCount) ||
+      recipe.resultCount <= 0 ||
+      !Array.isArray(recipe.ingredients)
+    ) {
+      return false;
+    }
+    for (let i = 0; i < recipe.ingredients.length; i++) {
+      const ing = recipe.ingredients[i];
+      if (
+        !ing ||
+        typeof ing.itemId !== 'string' ||
+        !ing.itemId.trim() ||
+        !Number.isFinite(ing.count) ||
+        ing.count <= 0
+      ) {
+        return false;
+      }
+    }
+    return Boolean(inventory.itemManager.getItem(recipe.resultItemId));
+  }
+
   public getRecipeViews(
     inventory: InventoryManager,
     context?: CraftingContext,
   ): CraftingRecipeView[] {
     const allRecipes = this.getRecipes();
+    const unlimitedResources = this.isUnlimitedResources(context);
     const views: CraftingRecipeView[] = [];
     for (let i = 0; i < allRecipes.length; i++) {
       const recipe = allRecipes[i];
+      if (!this.isValidRecipeDefinition(recipe, inventory)) continue;
       const resultItem = inventory.itemManager.getItem(recipe.resultItemId);
       if (!resultItem) continue;
 
       let hasIngredients = true;
       const ingredients = recipe.ingredients.map((ing) => {
         const owned = inventory.getItemCount(ing.itemId);
-        if (owned < ing.count) hasIngredients = false;
+        if (!unlimitedResources && owned < ing.count) {
+          hasIngredients = false;
+        }
         const definition = inventory.itemManager.getItem(ing.itemId) ?? {
           id: ing.itemId,
           name: ing.itemId,
@@ -219,6 +261,7 @@ export class CraftingManager {
         ingredients,
         canCraft,
         hasIngredients,
+        unlimitedResources,
         status,
         lockReason,
         requiredStation: recipe.station ?? 'hand',
@@ -239,8 +282,11 @@ export class CraftingManager {
     inventory: InventoryManager,
     context?: CraftingContext,
   ): CraftResult {
+    if (typeof recipeId !== 'string' || !recipeId.trim()) {
+      return { ok: false, reason: 'unknown_recipe' };
+    }
     const recipe = this.getRecipe(recipeId);
-    if (!recipe) {
+    if (!this.isValidRecipeDefinition(recipe, inventory)) {
       return { ok: false, reason: 'unknown_recipe' };
     }
 
@@ -249,21 +295,26 @@ export class CraftingManager {
       return { ok: false, reason: 'locked', lockReason, recipe };
     }
 
-    if (!inventory.hasIngredients(recipe.ingredients)) {
-      return { ok: false, reason: 'missing_ingredients', recipe };
-    }
-    if (!inventory.consumeIngredients(recipe.ingredients)) {
-      return { ok: false, reason: 'missing_ingredients', recipe };
+    const unlimitedResources = this.isUnlimitedResources(context);
+    if (!unlimitedResources) {
+      if (!inventory.hasIngredients(recipe.ingredients)) {
+        return { ok: false, reason: 'missing_ingredients', recipe };
+      }
+      if (!inventory.consumeIngredients(recipe.ingredients)) {
+        return { ok: false, reason: 'missing_ingredients', recipe };
+      }
     }
 
     const res = inventory.addItem(recipe.resultItemId, recipe.resultCount);
     if (res.added < recipe.resultCount) {
-      // Roll back partial add and refund ingredients cleanly
+      // Roll back partial add; only refund ingredients when they were consumed
       if (res.added > 0) {
         inventory.removeItem(recipe.resultItemId, res.added);
       }
-      for (const ing of recipe.ingredients) {
-        inventory.addItem(ing.itemId, ing.count);
+      if (!unlimitedResources) {
+        for (const ing of recipe.ingredients) {
+          inventory.addItem(ing.itemId, ing.count);
+        }
       }
       return { ok: false, reason: 'inventory_full', recipe };
     }

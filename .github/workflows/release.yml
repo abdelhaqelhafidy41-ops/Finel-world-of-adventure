@@ -483,6 +483,7 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           VERSION_NAME="${GAME_VERSION}"
           npx electron-builder --win --config electron-builder.yml --publish never -c.extraMetadata.version="$VERSION_NAME"
+          node scripts/verify-electron-package.mjs
 
           mkdir -p release-assets
           SETUP_SRC=$(find release -maxdepth 1 -type f -name "World-of-Adventure-Setup-*.exe" | head -n 1)

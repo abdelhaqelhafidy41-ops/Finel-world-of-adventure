@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Backpack,
   Camera,
@@ -42,6 +42,7 @@ import {
   computeControlBox,
   measureSafeAreaRect,
 } from '../game/input/MobileLayoutStore';
+import { computeTransportHudPlacement } from '../game/input/TransportHudLayout';
 import {
   formatActionHint,
   formatInteractPromptParts,
@@ -213,6 +214,96 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     setHudPanelCollapsed((prev) => !prev);
   };
 
+  const leftContainerRef = useRef<HTMLDivElement | null>(null);
+  const [leftHudMetrics, setLeftHudMetrics] = useState<{ bottom: number; left: number } | null>(
+    null,
+  );
+
+  const hasTransportBar = Boolean(
+    !hud.buildMode?.active &&
+      hud.transport &&
+      (hud.transport.mountedAnimal ||
+        hud.transport.drivenCart ||
+        hud.transport.leashedAnimal ||
+        hud.transport.actions.length > 0),
+  );
+  const hasControllerToggle = Boolean(
+    showMobileControls &&
+      controllerSnapshot?.anyControllerConnected &&
+      onToggleHideTouchWithController,
+  );
+
+  const transportPlacement = useMemo(() => {
+    const safeRect = measureSafeAreaRect();
+    return computeTransportHudPlacement({
+      viewportWidth: vpWidth,
+      viewportHeight: vpHeight,
+      safeRect,
+      showMobileControls,
+      isPortrait,
+      mobileSettings,
+      hudPanelCollapsed,
+      isMultiplayer,
+      hasControllerToggle,
+      leftHudBottomPx: leftHudMetrics?.bottom ?? null,
+      leftHudLeftPx: leftHudMetrics?.left ?? null,
+      transport: hud.transport,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    vpWidth,
+    vpHeight,
+    orientation,
+    isPortrait,
+    showMobileControls,
+    mobileSettings,
+    hudPanelCollapsed,
+    isMultiplayer,
+    hasControllerToggle,
+    leftHudMetrics,
+    hud.transport,
+  ]);
+
+  useLayoutEffect(() => {
+    if (!showMobileControls || !showHud) {
+      setLeftHudMetrics(null);
+      return;
+    }
+    const el = leftContainerRef.current;
+    if (!el) return;
+
+    const updateMetrics = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 && rect.height <= 0) return;
+      const nextBottom = Math.round(rect.bottom);
+      const nextLeft = Math.round(rect.left);
+      setLeftHudMetrics((prev) =>
+        prev && prev.bottom === nextBottom && prev.left === nextLeft
+          ? prev
+          : { bottom: nextBottom, left: nextLeft },
+      );
+    };
+
+    updateMetrics();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateMetrics);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    return undefined;
+  }, [
+    showMobileControls,
+    showHud,
+    hudPanelCollapsed,
+    isMultiplayer,
+    hasControllerToggle,
+    vpWidth,
+    vpHeight,
+    orientation,
+    hud.trackedQuest?.id,
+    partyState?.party?.members.length,
+  ]);
+
   // Compute the exact vertical clearance above the mobile joystick / D-Pad
   // so the left HUD panel NEVER overlaps or blocks movement controls.
   const leftHudMobileBounds = useMemo(() => {
@@ -262,13 +353,31 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       }
     }
 
+    if (
+      hasTransportBar &&
+      transportPlacement.slot === 'mobile-left-column' &&
+      transportPlacement.leftHudReservePx > 0
+    ) {
+      maxBottomPx -= transportPlacement.leftHudReservePx;
+    }
+
     const maxHeightPx = Math.max(68, Math.floor(maxBottomPx - panelTopPx));
     return {
       maxHeightPx,
       expandedWidthPx,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showMobileControls, mobileSettings, isPortrait, orientation, vpWidth, vpHeight]);
+  }, [
+    showMobileControls,
+    mobileSettings,
+    isPortrait,
+    orientation,
+    vpWidth,
+    vpHeight,
+    hasTransportBar,
+    transportPlacement.slot,
+    transportPlacement.leftHudReservePx,
+  ]);
 
   const t = UI_TEXT[lang];
   const isRtl = lang === 'ar';
@@ -424,6 +533,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       )}
       {/* Top-Left Shared Container: Left HUD Panel + Attached Room Chat & Team Buttons */}
       <div
+        ref={leftContainerRef}
         data-testid="hud-left-container"
         className="absolute flex flex-col items-start gap-2 pointer-events-none"
         style={{
@@ -1836,228 +1946,325 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
 
       {/* Animal Transport / Mount / Cart Status & Quick Actions */}
-      {!hud.buildMode?.active &&
-        hud.transport &&
-        (hud.transport.mountedAnimal ||
-          hud.transport.drivenCart ||
-          hud.transport.leashedAnimal ||
-          hud.transport.actions.length > 0) && (
-          <div
-            dir={isRtl ? 'rtl' : 'ltr'}
-            data-testid="hud-transport-bar"
-            onPointerDown={showMobileControls ? (e) => e.stopPropagation() : undefined}
-            onTouchStart={showMobileControls ? (e) => e.stopPropagation() : undefined}
-            className={`${
-              customizeMode ? 'pointer-events-none' : 'pointer-events-auto'
-            } absolute rounded-xl bg-[#0d1712]/88 border border-[#e5a93c]/38 px-3 py-2 shadow-lg max-w-[min(90vw,22rem)]`}
-            style={
-              isPortraitMobile
-                ? {
-                    top: 'max(166px, calc(env(safe-area-inset-top, 0px) + 158px))',
-                    right: 'max(10px, env(safe-area-inset-right, 0px))',
-                  }
-                : showMobileControls
-                  ? {
-                      bottom: 'max(92px, calc(env(safe-area-inset-bottom, 0px) + 84px))',
-                      left: '50%',
-                      transform: 'translateX(-50%)',
-                    }
-                  : {
-                      bottom: 'max(16px, env(safe-area-inset-bottom, 0px))',
-                      left: 'max(14px, env(safe-area-inset-left, 0px))',
-                    }
-            }
-          >
-            {hud.transport.mountedAnimal && (() => {
-              const m = hud.transport.mountedAnimal;
-              const pct = Math.max(0, Math.min(100, (m.stamina / Math.max(1, m.maxStamina)) * 100));
-              const showSeats = typeof m.seatCapacity === 'number' && m.seatCapacity > 1;
-              return (
-                <div className="mb-1.5">
-                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#f5f8f2]">
-                    <span className="truncate">
-                      {isRtl ? m.labelAr : m.label}
-                    </span>
-                    <div className="flex items-center gap-1 shrink-0">
-                      {m.seatRole && (
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${
-                            m.seatRole === 'driver'
-                              ? 'bg-[#2a331d] text-[#f5d388]'
-                              : 'bg-[#1f313d] text-[#93d9fa]'
-                          }`}
-                        >
-                          {m.seatRole === 'driver' ? t.transportDriverRoleTag : t.transportPassengerRoleTag}
-                        </span>
-                      )}
-                      {showSeats && (
-                        <span dir="ltr" className="px-1.5 py-0.5 rounded bg-[#1a2b22] font-mono-num text-[9px] text-[#dce8dc]">
-                          {m.seatOccupiedCount ?? 1}/{m.seatCapacity}
-                        </span>
-                      )}
-                      {m.hasSaddle && (
-                        <span className="px-1.5 py-0.5 rounded bg-[#21382a] text-[9px] text-[#9be8b0]">
-                          {t.mountSaddleTag}
-                        </span>
-                      )}
-                      {m.hasSaddlebags && (
-                        <span className="px-1.5 py-0.5 rounded bg-[#21323b] text-[9px] text-[#93d9fa]">
-                          {t.mountBagsTag} {m.cargoUsed}/{m.cargoSlots}
-                        </span>
-                      )}
-                      {m.exhausted && (
-                        <span className="px-1.5 py-0.5 rounded bg-[#4a201b] text-[9px] text-[#fca5a5]">
-                          {t.mountExhaustedTag}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="mt-1 flex items-center gap-2">
-                    <span className="text-[10px] text-[#9cb0a0] shrink-0">
-                      {t.mountStaminaLabel}
-                    </span>
-                    <div className="h-1.5 flex-1 rounded-full bg-[#1a2b22] overflow-hidden">
-                      <div
-                        className={`h-full transition-[width] duration-100 ${
-                          m.exhausted
-                            ? 'bg-[#e05a47]'
-                            : pct < 30
-                              ? 'bg-[#e5a93c]'
-                              : 'bg-[#48b874]'
-                        }`}
-                        style={{ width: `${Math.round(pct)}%` }}
-                      />
-                    </div>
-                    <span dir="ltr" className="font-mono-num text-[10px] text-[#dce5d8] shrink-0">
-                      {Math.round(m.stamina)}/{Math.round(m.maxStamina)}
-                    </span>
-                  </div>
-                </div>
-              );
-            })()}
+      {hasTransportBar &&
+        hud.transport && (() => {
+          const tr = hud.transport;
+          const isPassengerRole =
+            (tr.drivenCart?.seatRole ?? tr.mountedAnimal?.seatRole) === 'passenger';
+          const transportMode = tr.drivenCart
+            ? 'cart'
+            : tr.mountedAnimal
+              ? 'mounted'
+              : tr.leashedAnimal
+                ? 'leashed'
+                : 'nearby';
+          const isCompact = transportPlacement.compact;
+          const isVeryCompact = transportPlacement.veryCompact;
 
-            {hud.transport.drivenCart && (() => {
-              const c = hud.transport.drivenCart;
-              const isPassenger = c.seatRole === 'passenger';
-              return (
-                <div className="mb-1.5">
-                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#f5f8f2]">
-                    <span className="truncate">
-                      {isPassenger ? t.transportCartPassengerLabel : t.cartDrivingLabel}: {isRtl ? c.labelAr : c.label}
-                    </span>
-                    <div className="flex items-center gap-1 shrink-0">
-                      {c.seatRole && (
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${
-                            c.seatRole === 'driver'
-                              ? 'bg-[#2a331d] text-[#f5d388]'
-                              : 'bg-[#1f313d] text-[#93d9fa]'
+          return (
+            <div
+              dir={isRtl ? 'rtl' : 'ltr'}
+              data-testid="hud-transport-bar"
+              data-transport-slot={transportPlacement.slot}
+              data-transport-mode={transportMode}
+              data-seat-role={
+                tr.drivenCart?.seatRole ?? tr.mountedAnimal?.seatRole ?? 'none'
+              }
+              onPointerDown={showMobileControls ? (e) => e.stopPropagation() : undefined}
+              onPointerUp={showMobileControls ? (e) => e.stopPropagation() : undefined}
+              onTouchStart={showMobileControls ? (e) => e.stopPropagation() : undefined}
+              onTouchMove={showMobileControls ? (e) => e.stopPropagation() : undefined}
+              className={`${
+                customizeMode ? 'pointer-events-none' : 'pointer-events-auto'
+              } absolute rounded-xl bg-[#0d1712]/88 shadow-lg hud-panel-scroll ${
+                isPassengerRole
+                  ? 'border border-[#38bdf8]/45'
+                  : 'border border-[#e5a93c]/38'
+              } ${
+                isCompact
+                  ? isVeryCompact
+                    ? 'px-2 py-1.5'
+                    : 'px-2.5 py-1.5'
+                  : 'px-3 py-2'
+              }`}
+              style={transportPlacement.style}
+            >
+              {tr.mountedAnimal && (() => {
+                const m = tr.mountedAnimal;
+                const pct = Math.max(0, Math.min(100, (m.stamina / Math.max(1, m.maxStamina)) * 100));
+                const showSeats = typeof m.seatCapacity === 'number' && m.seatCapacity > 1;
+                const seatsFull =
+                  showSeats && (m.seatOccupiedCount ?? 1) >= (m.seatCapacity ?? 1);
+                const isPassenger = m.seatRole === 'passenger';
+                return (
+                  <div
+                    data-testid="transport-mount-panel"
+                    className={isCompact ? 'mb-1' : 'mb-1.5'}
+                  >
+                    <div
+                      className={`flex items-center justify-between gap-1.5 font-semibold text-[#f5f8f2] ${
+                        isCompact ? 'text-[11px]' : 'text-xs'
+                      }`}
+                    >
+                      <span className="truncate">
+                        {isRtl ? m.labelAr : m.label}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {m.seatRole && (
+                          <span
+                            data-testid="transport-seat-role-badge"
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${
+                              isPassenger
+                                ? 'bg-[#1f313d] text-[#93d9fa]'
+                                : 'bg-[#2a331d] text-[#f5d388]'
+                            }`}
+                          >
+                            {isPassenger ? t.transportPassengerRoleTag : t.transportDriverRoleTag}
+                          </span>
+                        )}
+                        {showSeats && (
+                          <span
+                            dir="ltr"
+                            data-testid="transport-seat-count-badge"
+                            className={`px-1.5 py-0.5 rounded font-mono-num text-[9px] ${
+                              seatsFull
+                                ? 'bg-[#3a2618] text-[#fcd34d]'
+                                : 'bg-[#1a2b22] text-[#dce8dc]'
+                            }`}
+                          >
+                            {m.seatOccupiedCount ?? 1}/{m.seatCapacity}
+                          </span>
+                        )}
+                        {!isCompact && m.hasSaddle && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#21382a] text-[9px] text-[#9be8b0]">
+                            {t.mountSaddleTag}
+                          </span>
+                        )}
+                        {(!isCompact || !isPassenger) && m.hasSaddlebags && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#21323b] text-[9px] text-[#93d9fa]">
+                            {isCompact
+                              ? `${m.cargoUsed}/${m.cargoSlots}`
+                              : `${t.mountBagsTag} ${m.cargoUsed}/${m.cargoSlots}`}
+                          </span>
+                        )}
+                        {m.exhausted && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#4a201b] text-[9px] text-[#fca5a5]">
+                            {t.mountExhaustedTag}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className={`${isCompact ? 'mt-1' : 'mt-1'} flex items-center gap-1.5`}>
+                      {!isCompact && (
+                        <span className="text-[10px] text-[#9cb0a0] shrink-0">
+                          {t.mountStaminaLabel}
+                        </span>
+                      )}
+                      <div className="h-1.5 flex-1 rounded-full bg-[#1a2b22] overflow-hidden">
+                        <div
+                          className={`h-full transition-[width] duration-100 ${
+                            m.exhausted
+                              ? 'bg-[#e05a47]'
+                              : pct < 30
+                                ? 'bg-[#e5a93c]'
+                                : 'bg-[#48b874]'
                           }`}
-                        >
-                          {c.seatRole === 'driver' ? t.transportDriverRoleTag : t.transportPassengerRoleTag}
-                        </span>
-                      )}
-                      {typeof c.seatCapacity === 'number' && (
-                        <span dir="ltr" className="px-1.5 py-0.5 rounded bg-[#1a2b22] font-mono-num text-[9px] text-[#dce8dc]">
-                          {c.seatOccupiedCount ?? 1}/{c.seatCapacity}
-                        </span>
-                      )}
+                          style={{ width: `${Math.round(pct)}%` }}
+                        />
+                      </div>
                       <span
                         dir="ltr"
-                        className={`font-mono-num text-[10px] ${
-                          c.overloaded ? 'text-[#f87171]' : 'text-[#e5a93c]'
+                        className={`font-mono-num text-[#dce5d8] shrink-0 ${
+                          isCompact ? 'text-[9px]' : 'text-[10px]'
                         }`}
                       >
-                        {c.cargoWeightKg.toFixed(1)}/{Math.round(c.maxCarryWeightKg)} kg
+                        {Math.round(m.stamina)}/{Math.round(m.maxStamina)}
                       </span>
                     </div>
                   </div>
-                  <div className="mt-1 flex items-center gap-2 text-[10px] text-[#9cb0a0]">
-                    <span>
-                      {t.animalCargoTeamLabel}: {c.teamCount}
-                    </span>
-                    <div className="h-1.5 flex-1 rounded-full bg-[#1a2b22] overflow-hidden">
-                      <div
-                        className={`h-full transition-[width] duration-100 ${
-                          c.teamStaminaPct < 25 ? 'bg-[#e05a47]' : 'bg-[#e5a93c]'
-                        }`}
-                        style={{ width: `${Math.round(Math.max(0, Math.min(100, c.teamStaminaPct)))}%` }}
-                      />
+                );
+              })()}
+
+              {tr.drivenCart && (() => {
+                const c = tr.drivenCart;
+                const isPassenger = c.seatRole === 'passenger';
+                const showSeats = typeof c.seatCapacity === 'number' && c.seatCapacity > 1;
+                const seatsFull =
+                  showSeats && (c.seatOccupiedCount ?? 1) >= (c.seatCapacity ?? 1);
+                return (
+                  <div
+                    data-testid="transport-cart-panel"
+                    className={isCompact ? 'mb-1' : 'mb-1.5'}
+                  >
+                    <div
+                      className={`flex items-center justify-between gap-1.5 font-semibold text-[#f5f8f2] ${
+                        isCompact ? 'text-[11px]' : 'text-xs'
+                      }`}
+                    >
+                      <span className="truncate">
+                        {isCompact
+                          ? (isRtl ? c.labelAr : c.label)
+                          : `${isPassenger ? t.transportCartPassengerLabel : t.cartDrivingLabel}: ${isRtl ? c.labelAr : c.label}`}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {c.seatRole && (
+                          <span
+                            data-testid="transport-seat-role-badge"
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${
+                              isPassenger
+                                ? 'bg-[#1f313d] text-[#93d9fa]'
+                                : 'bg-[#2a331d] text-[#f5d388]'
+                            }`}
+                          >
+                            {isPassenger ? t.transportPassengerRoleTag : t.transportDriverRoleTag}
+                          </span>
+                        )}
+                        {typeof c.seatCapacity === 'number' && (
+                          <span
+                            dir="ltr"
+                            data-testid="transport-seat-count-badge"
+                            className={`px-1.5 py-0.5 rounded font-mono-num text-[9px] ${
+                              seatsFull
+                                ? 'bg-[#3a2618] text-[#fcd34d]'
+                                : 'bg-[#1a2b22] text-[#dce8dc]'
+                            }`}
+                          >
+                            {c.seatOccupiedCount ?? 1}/{c.seatCapacity}
+                          </span>
+                        )}
+                        {!isCompact && (
+                          <span
+                            dir="ltr"
+                            className={`font-mono-num text-[10px] ${
+                              c.overloaded ? 'text-[#f87171]' : 'text-[#e5a93c]'
+                            }`}
+                          >
+                            {c.cargoWeightKg.toFixed(1)}/{Math.round(c.maxCarryWeightKg)} kg
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <span dir="ltr" className="font-mono-num text-[#dce5d8]">
-                      {c.usedSlots}/{c.totalSlots}
-                    </span>
+                    <div
+                      className={`mt-1 flex items-center gap-1.5 text-[#9cb0a0] ${
+                        isCompact ? 'text-[9px]' : 'text-[10px]'
+                      }`}
+                    >
+                      {(!isCompact || !isPassenger) && (
+                        <span className="shrink-0">
+                          {isCompact ? `×${c.teamCount}` : `${t.animalCargoTeamLabel}: ${c.teamCount}`}
+                        </span>
+                      )}
+                      <div className="h-1.5 flex-1 rounded-full bg-[#1a2b22] overflow-hidden">
+                        <div
+                          className={`h-full transition-[width] duration-100 ${
+                            c.teamStaminaPct < 25 ? 'bg-[#e05a47]' : 'bg-[#e5a93c]'
+                          }`}
+                          style={{
+                            width: `${Math.round(Math.max(0, Math.min(100, c.teamStaminaPct)))}%`,
+                          }}
+                        />
+                      </div>
+                      {isCompact && !isPassenger && (
+                        <span
+                          dir="ltr"
+                          className={`font-mono-num shrink-0 ${
+                            c.overloaded ? 'text-[#f87171]' : 'text-[#e5a93c]'
+                          }`}
+                        >
+                          {Math.round(c.cargoWeightKg)}/{Math.round(c.maxCarryWeightKg)}kg
+                        </span>
+                      )}
+                      <span dir="ltr" className="font-mono-num text-[#dce5d8] shrink-0">
+                        {c.usedSlots}/{c.totalSlots}
+                      </span>
+                    </div>
                   </div>
-                </div>
-              );
-            })()}
+                );
+              })()}
 
-            {hud.transport.leashedAnimal && (
-              <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-[#dce8dc]">
-                <span className="truncate">
-                  {t.leashedCompanionLabel}:{' '}
-                  <strong className="text-[#f5d388]">
-                    {isRtl ? hud.transport.leashedAnimal.labelAr : hud.transport.leashedAnimal.label}
-                  </strong>
-                </span>
-                <span dir="ltr" className="font-mono-num text-[10px] text-[#9cb0a0] shrink-0">
-                  {Math.round(hud.transport.leashedAnimal.stamina)}/{Math.round(hud.transport.leashedAnimal.maxStamina)}
-                </span>
-              </div>
-            )}
-
-            {hud.transport.nearbyTargetLabel &&
-              !hud.transport.mountedAnimal &&
-              !hud.transport.drivenCart && (
-                <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-[#e6efe7]">
-                  <span className="font-semibold truncate">
-                    {isRtl
-                      ? (hud.transport.nearbyTargetLabelAr ?? hud.transport.nearbyTargetLabel)
-                      : hud.transport.nearbyTargetLabel}
+              {tr.leashedAnimal && (
+                <div
+                  className={`${
+                    isCompact ? 'mb-1 text-[10px]' : 'mb-1.5 text-[11px]'
+                  } flex items-center justify-between gap-2 text-[#dce8dc]`}
+                >
+                  <span className="truncate">
+                    {t.leashedCompanionLabel}:{' '}
+                    <strong className="text-[#f5d388]">
+                      {isRtl ? tr.leashedAnimal.labelAr : tr.leashedAnimal.label}
+                    </strong>
                   </span>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {typeof hud.transport.nearbySeatCapacity === 'number' && hud.transport.nearbySeatCapacity > 1 && (
-                      <span
-                        dir="ltr"
-                        className={`px-1.5 py-0.5 rounded font-mono-num text-[9px] ${
-                          hud.transport.nearbyTargetFull
-                            ? 'bg-[#4a201b] text-[#fca5a5]'
-                            : 'bg-[#1a2b22] text-[#dce8dc]'
-                        }`}
-                      >
-                        {hud.transport.nearbySeatOccupied ?? 0}/{hud.transport.nearbySeatCapacity}
-                      </span>
-                    )}
-                    {hud.transport.nearbyTargetMeta && (
-                      <span className="text-[10px] text-[#9cb0a0]">
-                        {hud.transport.nearbyTargetMeta}
-                      </span>
-                    )}
-                  </div>
+                  <span dir="ltr" className="font-mono-num text-[9.5px] text-[#9cb0a0] shrink-0">
+                    {Math.round(tr.leashedAnimal.stamina)}/{Math.round(tr.leashedAnimal.maxStamina)}
+                  </span>
                 </div>
               )}
 
-            {hud.transport.actions.length > 0 && onTransportAction && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {hud.transport.actions.map((btn) => (
-                  <button
-                    key={btn.action}
-                    type="button"
-                    data-testid={`transport-action-${btn.action}`}
-                    onClick={() => onTransportAction(btn.action)}
-                    className={`min-h-[30px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
-                      btn.primary
-                        ? 'bg-[#e5a93c] hover:bg-[#eeb750] border-[#ffe394]/60 text-[#111914]'
-                        : 'bg-[#17281e] hover:bg-[#21392b] border-white/14 text-[#e8f0e7]'
-                    }`}
+              {tr.nearbyTargetLabel &&
+                !tr.mountedAnimal &&
+                !tr.drivenCart && (
+                  <div
+                    className={`${
+                      isCompact ? 'mb-1 text-[10.5px]' : 'mb-1.5 text-[11px]'
+                    } flex items-center justify-between gap-1.5 text-[#e6efe7]`}
                   >
-                    {isRtl ? btn.labelAr : btn.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+                    <span className="font-semibold truncate">
+                      {isRtl
+                        ? (tr.nearbyTargetLabelAr ?? tr.nearbyTargetLabel)
+                        : tr.nearbyTargetLabel}
+                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {typeof tr.nearbySeatCapacity === 'number' &&
+                        tr.nearbySeatCapacity > 1 && (
+                          <span
+                            dir="ltr"
+                            data-testid="transport-nearby-seat-badge"
+                            className={`px-1.5 py-0.5 rounded font-mono-num text-[9px] ${
+                              tr.nearbyTargetFull
+                                ? 'bg-[#4a201b] text-[#fca5a5]'
+                                : 'bg-[#1a2b22] text-[#dce8dc]'
+                            }`}
+                          >
+                            {tr.nearbySeatOccupied ?? 0}/{tr.nearbySeatCapacity}
+                          </span>
+                        )}
+                      {tr.nearbyTargetMeta && (
+                        <span className="text-[9.5px] text-[#9cb0a0]">
+                          {tr.nearbyTargetMeta}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+              {tr.actions.length > 0 && onTransportAction && (
+                <div className="flex flex-wrap items-center gap-1">
+                  {tr.actions.map((btn) => (
+                    <button
+                      key={btn.action}
+                      type="button"
+                      data-testid={`transport-action-${btn.action}`}
+                      onClick={() => onTransportAction(btn.action)}
+                      className={`${
+                        isCompact
+                          ? isVeryCompact
+                            ? 'min-h-[26px] px-1.5 py-0.5 text-[10px]'
+                            : 'min-h-[28px] px-2 py-1 text-[10.5px]'
+                          : 'min-h-[30px] px-2.5 py-1 text-[11px]'
+                      } rounded-lg border font-semibold cursor-pointer transition-colors ${
+                        btn.primary
+                          ? 'bg-[#e5a93c] hover:bg-[#eeb750] border-[#ffe394]/60 text-[#111914]'
+                          : 'bg-[#17281e] hover:bg-[#21392b] border-white/14 text-[#e8f0e7]'
+                      }`}
+                    >
+                      {isRtl ? btn.labelAr : btn.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
       {/* Desktop Pointer-Lock / Camera Hint */}
       {!showMobileControls && !pointerLocked && !hud.buildMode?.active && (

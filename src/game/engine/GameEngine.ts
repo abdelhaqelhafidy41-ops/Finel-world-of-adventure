@@ -885,6 +885,7 @@ export class GameEngine {
       nearbyStations: this.getNearbyCraftingStations(),
       playerLevel: this.playerLevel,
       completedStoryQuestIds: this.storyManager.getCompletedQuestIds(),
+      worldType: this.activeWorldType,
     };
   }
 

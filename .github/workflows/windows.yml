@@ -120,6 +120,7 @@ jobs:
             echo "::error::Unpacked Windows build directory (release/win-unpacked) is missing."
             exit 1
           fi
+          node scripts/verify-electron-package.mjs
           echo "Verified installer: $SETUP_EXE"
           echo "Verified portable:  $PORTABLE_EXE"
 
