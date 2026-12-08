@@ -5024,6 +5024,75 @@ async function run() {
     assert.equal(cartSnap?.driverPlayerId, peers[1].playerId);
     assert.equal(cartSnap?.seatAssignments?.length, 3, 'WORLD_SNAPSHOT persists remaining 3 cart passengers');
 
+    // DO Multi-animal leash (up to 4 held), 5th rejected, Tether Post + world-anchor preservation across player disconnect
+    const peer0Reconn = { playerId: peers[0].playerId, token: peers[0].token, ws: hostReconn.webSocket, msgs: hostReconnMsgs };
+    for (const aid of ['do-ml-1', 'do-ml-2', 'do-ml-3', 'do-ml-4']) {
+      clearAllMsgs();
+      tSend(peer0Reconn, 'GAME_EVENT', {
+        event: 'ANIMAL_LEASH_LOCK',
+        data: { animalId: aid, species: 'horse', locked: true, leashId: `lid_${aid}`, x: 2, y: 0, z: 2 },
+      });
+      await flush();
+    }
+    peer0Reconn.msgs.length = 0;
+    tSend(peer0Reconn, 'GAME_EVENT', {
+      event: 'ANIMAL_LEASH_LOCK',
+      data: { animalId: 'do-ml-5', species: 'horse', locked: true, leashId: 'lid_do-ml-5', x: 2, y: 0, z: 2 },
+    });
+    await flush();
+    assert.ok(
+      peer0Reconn.msgs.some(
+        (m) => m.type === 'ERROR' && (m.payload as { code?: string })?.code === 'TRANSPORT_LOCKED',
+      ),
+      'DO rejects 5th simultaneous player-held leash',
+    );
+    tSend(peer0Reconn, 'GAME_EVENT', {
+      event: 'TETHER_POST_PLACE',
+      data: { postId: 'do-tpost-1', x: 4, y: 0, z: 4, yaw: 0, maxAnimals: 4 },
+    });
+    await flush();
+    tSend(peer0Reconn, 'GAME_EVENT', {
+      event: 'ANIMAL_TETHER_ANCHOR',
+      data: {
+        animalId: 'do-ml-1',
+        species: 'horse',
+        sourceType: 'POST',
+        sourceEntityId: 'do-tpost-1',
+        leashId: 'tether_do-ml-1',
+        attachX: 4.22,
+        attachY: 0.96,
+        attachZ: 4,
+        maxAnimals: 4,
+      },
+    });
+    await flush();
+    // Disconnect peer0Reconn -> player-held do-ml-2..4 released, world-tethered do-ml-1 + do-tpost-1 preserved
+    hostReconn.webSocket.close();
+    await flush();
+    const hostReconn2 = (await tRoomDO.fetch(
+      new Request(`https://internal/ws?playerId=${peers[0].playerId}&token=${peers[0].token}`, {
+        headers: { Upgrade: 'websocket' },
+      }),
+    )) as unknown as { status: number; webSocket: MockWebSocket };
+    const hostReconn2Msgs = collectMessages(hostReconn2.webSocket);
+    await flush();
+    const leashSnap2 = hostReconn2Msgs.find((m) => m.type === 'WORLD_SNAPSHOT')?.payload as {
+      tetherPosts?: Array<{ postId: string }>;
+      activeLeashes?: Array<{ animalId: string; sourceType: string }>;
+    };
+    assert.equal(leashSnap2.tetherPosts?.some((p) => p.postId === 'do-tpost-1'), true, 'DO snapshot preserves tether post');
+    assert.equal(
+      leashSnap2.activeLeashes?.some((l) => l.animalId === 'do-ml-1' && l.sourceType === 'POST'),
+      true,
+      'DO preserves world-tethered animal on player disconnect',
+    );
+    assert.equal(
+      leashSnap2.activeLeashes?.some((l) => l.sourceType === 'PLAYER' && l.animalId === 'do-ml-2'),
+      false,
+      'DO releases player-held leashes on player disconnect',
+    );
+    hostReconn2.webSocket.close();
+
     // Electron LAN Server real WebSocket test (OfflineLanServer)
     const nodeRequire = createRequire(import.meta.url);
     const { OfflineLanServer } = nodeRequire('./electron/lanServer.cjs') as {
@@ -5041,6 +5110,7 @@ async function run() {
             wsPath: string;
           };
         }>;
+        buildWorldSnapshotForPlayer: (playerId: string) => unknown;
         stop: () => Promise<void>;
       };
     };
@@ -5211,6 +5281,78 @@ async function run() {
         (m) => (m.payload as { event?: string })?.event === 'CART_DRIVER_CHANGED',
       )?.payload as { data?: { newDriverPlayerId?: string } } | undefined;
       assert.equal(lanCartProm?.data?.newDriverPlayerId, lanClients[1].playerId, 'LAN cart driver exit promotes Seat 1');
+
+      // LAN multi-animal leash (up to 4 held), 5th rejected, Tether Post + world-anchor preservation across player exit
+      clearLan();
+      for (const aid of ['lan-ml-1', 'lan-ml-2', 'lan-ml-3', 'lan-ml-4']) {
+        lanSend(lanClients[2], 'GAME_EVENT', {
+          event: 'ANIMAL_LEASH_LOCK',
+          data: { animalId: aid, species: 'horse', locked: true, leashId: `lid_${aid}`, x: 2, y: 0, z: 2 },
+        });
+        await flush();
+      }
+      clearLan();
+      lanSend(lanClients[2], 'GAME_EVENT', {
+        event: 'ANIMAL_LEASH_LOCK',
+        data: { animalId: 'lan-ml-5', species: 'horse', locked: true, leashId: 'lid_lan-ml-5', x: 2, y: 0, z: 2 },
+      });
+      await flush();
+      assert.ok(
+        lanClients[2].msgs.some(
+          (m) =>
+            m.type === 'ERROR' &&
+            (m.payload as { code?: string })?.code === 'TRANSPORT_LOCKED',
+        ),
+        'LAN rejects 5th simultaneous player-held leash',
+      );
+
+      // Place tether post and tie lan-ml-1 to it
+      clearLan();
+      lanSend(lanClients[2], 'GAME_EVENT', {
+        event: 'TETHER_POST_PLACE',
+        data: { postId: 'lan-tpost-1', x: 3, y: 0, z: 3, yaw: 0, maxAnimals: 4 },
+      });
+      await flush();
+      lanSend(lanClients[2], 'GAME_EVENT', {
+        event: 'ANIMAL_TETHER_ANCHOR',
+        data: {
+          animalId: 'lan-ml-1',
+          species: 'horse',
+          sourceType: 'POST',
+          sourceEntityId: 'lan-tpost-1',
+          leashId: 'tether_lan-ml-1',
+          attachX: 3.22,
+          attachY: 0.96,
+          attachZ: 3,
+          maxAnimals: 4,
+        },
+      });
+      await flush();
+      // Closing client 2 releases its held leashes (lan-ml-2,3,4) while keeping world-tethered lan-ml-1 intact
+      clearLan();
+      lanClients[2].ws.close();
+      await flush();
+      const wsReq = await fetch(
+        `http://127.0.0.1:${lanPort}/api/multiplayer/rooms/current?roomId=${encodeURIComponent(lanRoomId)}`,
+      ).catch(() => null);
+      if (wsReq && wsReq.ok) {
+        // State verified via snapshot below if guest 3 reconnects or queries room state
+      }
+      const postDisconnectSnap = lanSrv.buildWorldSnapshotForPlayer(lanClients[0].playerId) as {
+        tetherPosts?: Array<{ postId: string }>;
+        activeLeashes?: Array<{ animalId: string; sourceType: string }>;
+      };
+      assert.equal(postDisconnectSnap.tetherPosts?.length, 1, 'LAN snapshot keeps placed tether post');
+      assert.equal(
+        postDisconnectSnap.activeLeashes?.some((l) => l.animalId === 'lan-ml-1' && l.sourceType === 'POST'),
+        true,
+        'LAN keeps world-tethered animal attached on player disconnect',
+      );
+      assert.equal(
+        postDisconnectSnap.activeLeashes?.some((l) => l.sourceType === 'PLAYER' && l.animalId === 'lan-ml-2'),
+        false,
+        'LAN releases player-held leashes on player disconnect',
+      );
 
       for (const c of lanClients) c.ws.close();
     } finally {

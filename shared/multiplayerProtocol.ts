@@ -868,6 +868,7 @@ export const SERVER_ITEM_CATALOG: Record<string, ServerItemSpec> = {
   'watering-can': { id: 'watering-can', maxStack: 1, usable: false, droppable: true, forbidStaticPickup: true },
   'wooden-hoe': { id: 'wooden-hoe', maxStack: 1, usable: false, droppable: true, forbidStaticPickup: true },
   'rope-lead': { id: 'rope-lead', maxStack: 8, usable: true, droppable: true },
+  'tether-post': { id: 'tether-post', maxStack: 8, usable: true, droppable: true },
   saddle: { id: 'saddle', maxStack: 4, usable: true, droppable: true },
   saddlebags: { id: 'saddlebags', maxStack: 4, usable: true, droppable: true },
   'small-cart': { id: 'small-cart', maxStack: 2, usable: true, droppable: true },
@@ -933,6 +934,7 @@ export const SERVER_CRAFTABLE_YIELDS: Record<
   'recipe-farmstead-stew': { itemId: 'farmstead-stew', count: 1 },
   'recipe-artisan-cheese': { itemId: 'cheese', count: 1 },
   'recipe-rope-lead': { itemId: 'rope-lead', count: 1 },
+  'recipe-tether-post': { itemId: 'tether-post', count: 1 },
   'recipe-saddle': { itemId: 'saddle', count: 1 },
   'recipe-saddlebags': { itemId: 'saddlebags', count: 1 },
   'recipe-small-cart': { itemId: 'small-cart', count: 1 },
@@ -1839,6 +1841,37 @@ export interface SyncedCartState {
   inventory: Array<{ itemId: string; quantity: number } | null>;
 }
 
+export interface SyncedTetherPostState {
+  postId: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  ownerPlayerId: string;
+  maxAnimals: number;
+  createdAt?: number;
+}
+
+export interface SyncedWorldLeashState {
+  leashId: string;
+  animalId: string;
+  sourceType: 'PLAYER' | 'TREE' | 'POST' | 'FENCE' | 'OTHER_VALID_WORLD_ANCHOR';
+  sourceEntityId: string;
+  attachmentPoint: {
+    x: number;
+    y: number;
+    z: number;
+    normalX?: number;
+    normalZ?: number;
+  };
+  ropeLength: number;
+  ownerPlayerId: string;
+  createdAt: number;
+  anchorRadius?: number;
+  anchorLabel?: string;
+  anchorLabelAr?: string;
+}
+
 export interface RoomWorldSnapshotPayload {
   openedChests: string[];
   collectedPickups: string[];
@@ -1865,6 +1898,8 @@ export interface RoomWorldSnapshotPayload {
   villagesDev?: VillageDevelopmentSyncRecord[];
   tamedAnimals?: SyncedTamedAnimalState[];
   carts?: SyncedCartState[];
+  tetherPosts?: SyncedTetherPostState[];
+  activeLeashes?: SyncedWorldLeashState[];
   droppedItems: Array<{
     id: string;
     itemId: string;
@@ -2322,6 +2357,11 @@ export const CLIENT_COORDINATE_EVENTS = new Set<string>([
   'ANIMAL_FEED',
   'ANIMAL_MOUNT_LOCK',
   'ANIMAL_LEASH_LOCK',
+  'ANIMAL_TETHER_ANCHOR',
+  'ANIMAL_UNLEASH_ONE',
+  'ANIMAL_RELEASE_ALL',
+  'TETHER_POST_PLACE',
+  'TETHER_POST_REMOVE',
   'ANIMAL_EQUIP_GEAR',
   'CART_DEPLOY',
   'CART_PACK',

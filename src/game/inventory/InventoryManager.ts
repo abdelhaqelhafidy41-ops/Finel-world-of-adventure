@@ -42,6 +42,11 @@ export type UseSlotResult =
       action: 'deploy_cart';
       cartSize: 'small' | 'medium' | 'large';
       definition: ItemDefinition;
+    }
+  | {
+      ok: true;
+      action: 'deploy_tether_post';
+      definition: ItemDefinition;
     };
 
 export type DropSlotResult =
@@ -361,6 +366,14 @@ export class InventoryManager {
         ok: true,
         action: 'deploy_cart',
         cartSize: deployCartSize,
+        definition: def,
+      };
+    }
+
+    if (def.properties?.deployTetherPost) {
+      return {
+        ok: true,
+        action: 'deploy_tether_post',
         definition: def,
       };
     }

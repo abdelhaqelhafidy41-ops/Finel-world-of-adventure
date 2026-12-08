@@ -1749,6 +1749,24 @@ export interface UiStrings {
   transportLeashedNotice: (name: string) => string;
   transportUnleashedNotice: string;
   transportNeedRopeLeadNotice: string;
+  leashMaxReachedNotice: (max: number) => string;
+  leashAnchorFullNotice: string;
+  leashNeedHeldForAnchorNotice: string;
+  leashTiedToAnchorNotice: (animalName: string, anchorLabel: string) => string;
+  leashUntiedOneNotice: (animalName: string) => string;
+  leashReleasedAllNotice: (count: number) => string;
+  tetherPostPlacedNotice: string;
+  tetherPostRemovedNotice: string;
+  tetherPostNeedItemNotice: string;
+  leashCountLabel: string;
+  leashHeldStatusLabel: string;
+  leashTiedTreeStatusLabel: string;
+  leashTiedPostStatusLabel: string;
+  leashTiedAnchorStatusLabel: string;
+  leashUnleashOneBtn: string;
+  leashReleaseAllBtn: string;
+  leashTieHereBtn: string;
+  leashPlacePostBtn: string;
   transportCartPlacedNotice: (name: string) => string;
   transportCartPackedNotice: (name: string) => string;
   transportCartNotEmptyNotice: string;
@@ -3215,6 +3233,24 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     transportLeashedNotice: (name) => `Attached rope lead to ${name}.`,
     transportUnleashedNotice: 'Released rope lead.',
     transportNeedRopeLeadNotice: 'Craft or buy a Braided Rope Lead to lead this animal.',
+    leashMaxReachedNotice: (max) => `You can lead up to ${max} animals at once.`,
+    leashAnchorFullNotice: 'That anchor cannot hold any more animals.',
+    leashNeedHeldForAnchorNotice: 'Lead an animal first before tying it to this anchor.',
+    leashTiedToAnchorNotice: (animalName, anchorLabel) => `Tied ${animalName} to ${anchorLabel}.`,
+    leashUntiedOneNotice: (animalName) => `Unleashed ${animalName}.`,
+    leashReleasedAllNotice: (count) => `Released ${count} leashed animal${count === 1 ? '' : 's'}.`,
+    tetherPostPlacedNotice: 'Placed an Animal Tether Post.',
+    tetherPostRemovedNotice: 'Removed the Animal Tether Post.',
+    tetherPostNeedItemNotice: 'Craft an Animal Tether Post (or carry 3 Wood) to place one.',
+    leashCountLabel: 'Leashed',
+    leashHeldStatusLabel: 'Held',
+    leashTiedTreeStatusLabel: 'Tied to Tree',
+    leashTiedPostStatusLabel: 'Tied to Post',
+    leashTiedAnchorStatusLabel: 'Tied',
+    leashUnleashOneBtn: 'Unleash',
+    leashReleaseAllBtn: 'Release All',
+    leashTieHereBtn: 'Tie Here',
+    leashPlacePostBtn: 'Place Post',
     transportCartPlacedNotice: (name) => `Deployed ${name} in front of you.`,
     transportCartPackedNotice: (name) => `Packed ${name} back into your inventory.`,
     transportCartNotEmptyNotice: 'Empty the cart cargo and unhitch animals before packing it up.',
@@ -4662,6 +4698,24 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     transportLeashedNotice: (name) => `تم ربط حبل القيادة بـ ${name}.`,
     transportUnleashedNotice: 'تم فك حبل القيادة.',
     transportNeedRopeLeadNotice: 'تحتاج إلى حبل قيادة مجدول لقيادة هذا الحيوان.',
+    leashMaxReachedNotice: (max) => `يمكنك قيادة ما يصل إلى ${max} حيوانات في نفس الوقت.`,
+    leashAnchorFullNotice: 'نقطة الربط هذه ممتلئة ولا تستوعب حيوانات إضافية.',
+    leashNeedHeldForAnchorNotice: 'قُد حيوانًا بالحبل أولاً قبل ربطه بهذه النقطة.',
+    leashTiedToAnchorNotice: (animalName, anchorLabel) => `تم ربط ${animalName} بـ ${anchorLabel}.`,
+    leashUntiedOneNotice: (animalName) => `تم فك حبل ${animalName}.`,
+    leashReleasedAllNotice: (count) => `تم فك حبال ${count} حيوانات.`,
+    tetherPostPlacedNotice: 'تم وضع عمود ربط الحيوانات.',
+    tetherPostRemovedNotice: 'تمت إزالة عمود ربط الحيوانات.',
+    tetherPostNeedItemNotice: 'اصنع عمود ربط الحيوانات (أو احمل 3 خشب) لوضعه.',
+    leashCountLabel: 'مربوطة',
+    leashHeldStatusLabel: 'بيدك',
+    leashTiedTreeStatusLabel: 'مربوط بالشجرة',
+    leashTiedPostStatusLabel: 'مربوط بالعمود',
+    leashTiedAnchorStatusLabel: 'مربوط',
+    leashUnleashOneBtn: 'فك',
+    leashReleaseAllBtn: 'فك الكل',
+    leashTieHereBtn: 'ربط هنا',
+    leashPlacePostBtn: 'وضع عمود',
     transportCartPlacedNotice: (name) => `تم نشر ${name} أمامك.`,
     transportCartPackedNotice: (name) => `تم طي ${name} وإعادتها إلى الحقيبة.`,
     transportCartNotEmptyNotice: 'أفرغ حمولة العربة وفكّ الحيوانات قبل طيّها.',

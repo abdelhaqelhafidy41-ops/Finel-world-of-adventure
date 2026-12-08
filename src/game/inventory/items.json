@@ -1875,6 +1875,23 @@
     }
   },
   {
+    "id": "tether-post",
+    "name": "Animal Tether Post",
+    "nameAr": "عمود ربط الحيوانات",
+    "description": "Sturdy timber hitching post with forged iron ring. Place in the ground to securely tie up to 4 leashed animals.",
+    "descriptionAr": "عمود خشبي متين مزوّد بحلقة حديدية لربط وتثبيت ما يصل إلى 4 حيوانات في نفس الوقت.",
+    "category": "tool",
+    "icon": "wood",
+    "stackable": true,
+    "maxStack": 8,
+    "usable": true,
+    "droppable": true,
+    "valueCoins": 18,
+    "properties": {
+      "deployTetherPost": true
+    }
+  },
+  {
     "id": "saddle",
     "name": "Traveler's Leather Saddle",
     "nameAr": "سرج رحالة جلدي",

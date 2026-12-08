@@ -25,12 +25,19 @@ import {
 } from './src/game/wildlife/WildlifeManager';
 import { AnimalMountSystem } from './src/game/wildlife/AnimalMountSystem';
 import {
+  AnimalLeashSystem,
+  DEFAULT_MAX_PLAYER_LEASHES,
+  DEFAULT_TETHER_POST_MAX_ANIMALS,
+} from './src/game/wildlife/AnimalLeashSystem';
+import { migrateSaveData } from './src/game/save/saveMigrations';
+import { computeTransportHudPlacement } from './src/game/input/TransportHudLayout';
+import { DEFAULT_MOBILE_SETTINGS, type TransportHudSnapshot, type WorldCollider } from './src/game/types';
+import {
   CART_SEAT_CAPACITIES,
   getAuthoritativeAnimalCapacity,
 } from './shared/multiplayerProtocol';
 import { UI_TEXT } from './src/game/i18n/translations';
 import { WATER_LEVEL, groundHeightAt } from './src/game/math/noise';
-import type { WorldCollider } from './src/game/types';
 import type { NearbyAnimalEntry, WildlifeTickContext } from './src/game/wildlife/wildlifeTypes';
 
 import { ItemManager } from './src/game/inventory/ItemManager';
@@ -358,7 +365,211 @@ function runStateExclusionAndSimulationTests(): void {
   );
 }
 
+function runMultiLeashAndTetherTests(): void {
+  const scene = new THREE.Scene();
+  const dummyTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  const wildlife = new WildlifeManager(scene, dummyTex, true, 901, () => false);
+  wildlife.getAnimals();
+
+  const playerId = 'p1';
+  const horse = createAnimalBySpecies('horse', { id: 'a_horse', home: { x: 2, z: 2 }, seed: 1 });
+  const cow = createAnimalBySpecies('cow', { id: 'a_cow', home: { x: 2.5, z: 3 }, seed: 2 });
+  const goat = createAnimalBySpecies('goat', { id: 'a_goat', home: { x: 3, z: 2.2 }, seed: 3 });
+  const sheep = createAnimalBySpecies('sheep', { id: 'a_sheep', home: { x: 1.5, z: 2.8 }, seed: 4 });
+  const camel = createAnimalBySpecies('camel', { id: 'a_camel', home: { x: 4, z: 4 }, seed: 5 });
+
+  for (const a of [horse, cow, goat, sheep, camel]) {
+    a.ownershipState = 'tamed';
+    a.ownerPlayerId = playerId;
+    (wildlife as unknown as { animals: Array<typeof a> }).animals.push(a);
+  }
+
+  const leashSys = new AnimalLeashSystem(scene, wildlife, () => []);
+  assert.equal(leashSys.getMaxPlayerLeashes(), DEFAULT_MAX_PLAYER_LEASHES);
+
+  for (const a of [horse, cow, goat, sheep]) {
+    const res = leashSys.attachLeash(a, playerId);
+    assert.equal(res.ok, true, `Failed attaching ${a.species}: ${res.reason}`);
+  }
+  const held4 = leashSys.getPlayerHeldLeashes(playerId);
+  assert.equal(held4.length, 4, 'All 4 animals must remain attached simultaneously');
+  assert.deepEqual(
+    held4.map((h) => [h.animalId, h.handSide, h.handSlotIndex]),
+    [
+      ['a_horse', 'right', 0],
+      ['a_cow', 'left', 0],
+      ['a_goat', 'right', 1],
+      ['a_sheep', 'left', 1],
+    ],
+  );
+  assert.equal(leashSys.validateInvariants(true).ok, true);
+
+  const fifth = leashSys.attachLeash(camel, playerId);
+  assert.equal(fifth.ok, false);
+  assert.equal(fifth.reason, 'max_leashes_reached');
+  assert.equal(leashSys.getPlayerHeldLeashes(playerId).length, 4);
+
+  const playerPos = new THREE.Vector3(2, groundHeightAt(2, 2), 2);
+  for (let tick = 0; tick < 60; tick++) {
+    playerPos.x += 0.16;
+    playerPos.y = groundHeightAt(playerPos.x, playerPos.z);
+    leashSys.update(
+      0.05,
+      playerId,
+      (_pid, handSide, slotIdx, out) => {
+        out.set(playerPos.x + (handSide === 'right' ? 0.35 : -0.35), playerPos.y + 1.0, playerPos.z + slotIdx * 0.08);
+        return true;
+      },
+      playerPos,
+      Math.PI * 0.5,
+      3.2,
+      tick * 0.05,
+    );
+  }
+  const led = [horse, cow, goat, sheep];
+  for (let i = 0; i < led.length; i++) {
+    assert.ok(Number.isFinite(led[i].position.x) && Number.isFinite(led[i].position.z));
+    for (let j = i + 1; j < led.length; j++) {
+      const sep = Math.hypot(led[i].position.x - led[j].position.x, led[i].position.z - led[j].position.z);
+      assert.ok(sep > 0.75, `Led animals ${led[i].id} and ${led[j].id} collapsed together: sep=${sep}`);
+    }
+  }
+
+  const treeAnchor = {
+    anchorId: 'tree_10_10',
+    sourceType: 'TREE' as const,
+    x: playerPos.x + 1.5,
+    y: groundHeightAt(playerPos.x + 1.5, playerPos.z + 1.5),
+    z: playerPos.z + 1.5,
+    radius: 0.45,
+    tieHeight: 1.15,
+    maxAnimals: 6,
+    label: 'Tree Trunk',
+    labelAr: 'جذع شجرة',
+  };
+  const tieTreeRes = leashSys.tieOneHeldAnimalToAnchor(playerId, treeAnchor, 'a_cow');
+  assert.equal(tieTreeRes.ok, true);
+  assert.equal(leashSys.getPlayerHeldLeashes(playerId).length, 3);
+  assert.equal(cow.tetherAnchorId, 'tree_10_10');
+
+  const post = leashSys.createTetherPost({
+    postId: 'tpost_test_1',
+    x: playerPos.x - 2,
+    y: groundHeightAt(playerPos.x - 2, playerPos.z),
+    z: playerPos.z,
+    ownerPlayerId: playerId,
+    maxAnimals: DEFAULT_TETHER_POST_MAX_ANIMALS,
+    headless: true,
+  });
+  const postAnchor = {
+    anchorId: post.postId,
+    sourceType: 'POST' as const,
+    x: post.x,
+    y: post.y,
+    z: post.z,
+    radius: post.collider.radius,
+    tieHeight: 0.96,
+    maxAnimals: post.maxAnimals,
+    label: 'Tether Post',
+    labelAr: 'عمود الربط',
+  };
+  assert.equal(leashSys.tieAnimalToAnchor(horse, postAnchor, playerId).ok, true);
+  assert.equal(leashSys.tieAnimalToAnchor(goat, postAnchor, playerId).ok, true);
+  assert.equal(leashSys.tieAnimalToAnchor(sheep, postAnchor, playerId).ok, true);
+  assert.equal(leashSys.tieAnimalToAnchor(camel, postAnchor, playerId).ok, true);
+  const pig = createAnimalBySpecies('pig', { id: 'a_pig', home: { x: 0, z: 0 }, seed: 6 });
+  pig.ownershipState = 'tamed';
+  (wildlife as unknown as { animals: Array<typeof pig> }).animals.push(pig);
+  assert.equal(leashSys.tieAnimalToAnchor(pig, postAnchor, playerId).reason, 'anchor_full');
+
+  leashSys.attachLeash(pig, playerId);
+  leashSys.releaseAllForPlayer(playerId);
+  assert.equal(leashSys.getPlayerHeldLeashes(playerId).length, 0);
+  assert.equal(leashSys.getLeashesForAnchor(post.postId).length, 4);
+  assert.equal(leashSys.getLeashesForAnchor(treeAnchor.anchorId).length, 1);
+
+  const u1 = leashSys.unleashAnimal('a_goat', playerId);
+  assert.equal(u1.removed, true);
+  assert.equal(leashSys.getLeashesForAnchor(post.postId).length, 3);
+
+  const exportedLeashes = leashSys.exportWorldLeashes();
+  const migrated = migrateSaveData({
+    version: 6,
+    meta: { worldName: 'TestWorld', worldSeed: 1 },
+    player: { position: { x: 0, y: 0, z: 0 } },
+    inventory: { slots: [] },
+    world: {
+      leashedAnimalIds: ['a_horse', 'a_goat'],
+      tetherPosts: [{ postId: post.postId, x: post.x, y: post.y, z: post.z, yaw: 0, ownerPlayerId: playerId, maxAnimals: 4, createdAt: 100 }],
+      worldLeashes: exportedLeashes,
+    },
+  });
+  assert.ok(migrated && migrated.data);
+  assert.equal(migrated.data.world.tetherPosts?.length, 1);
+  assert.equal(migrated.data.world.worldLeashes?.length, 4);
+
+  leashSys.clearAll();
+  leashSys.createTetherPost({
+    postId: post.postId,
+    x: post.x,
+    y: post.y,
+    z: post.z,
+    ownerPlayerId: playerId,
+    maxAnimals: 4,
+    headless: true,
+  });
+  leashSys.restoreSavedWorldLeashes(exportedLeashes, (anchorId, sourceType) =>
+    sourceType === 'TREE' ? anchorId === treeAnchor.anchorId : sourceType === 'POST' ? Boolean(leashSys.getTetherPostById(anchorId)) : false,
+  );
+  assert.equal(leashSys.getAllLeashes().length, 4);
+  assert.equal(leashSys.onWorldAnchorDestroyed(treeAnchor.anchorId).length, 1);
+  leashSys.removeTetherPost(post.postId);
+  assert.equal(leashSys.validateInvariants(true).ok, true);
+
+  const sampleTransport: TransportHudSnapshot = {
+    mountedAnimal: null,
+    drivenCart: null,
+    leashedAnimal: null,
+    leashedAnimals: [1, 2, 3, 4].map((i) => ({
+      leashId: `l_${i}`,
+      animalId: `a_${i}`,
+      species: 'horse',
+      label: `Horse ${i}`,
+      labelAr: `حصان ${i}`,
+      stamina: 90,
+      maxStamina: 100,
+      exhausted: false,
+      statusKind: 'player',
+      statusLabel: 'Held',
+      statusLabelAr: 'بيدك',
+      sourceEntityId: 'p1',
+      tension: 0.2,
+      heldByLocalPlayer: true,
+    })),
+    maxPlayerLeashes: 4,
+    heldLeashCount: 4,
+    nearbyTargetLabel: null,
+    nearbyTargetLabelAr: null,
+    nearbyTargetMeta: null,
+    actions: [],
+  };
+  for (const [w, h, portrait] of [[390, 844, true], [844, 390, false]] as const) {
+    const safeRect: Parameters<typeof computeTransportHudPlacement>[0]['safeRect'] = {
+      viewportWidth: w, viewportHeight: h, insets: { top: 0, right: 0, bottom: 0, left: 0 },
+      left: 0, top: 0, right: w, bottom: h, width: w, height: h,
+    };
+    const placement = computeTransportHudPlacement({
+      viewportWidth: w, viewportHeight: h, safeRect, showMobileControls: true, isPortrait: portrait,
+      mobileSettings: DEFAULT_MOBILE_SETTINGS, hudPanelCollapsed: true, isMultiplayer: false,
+      hasControllerToggle: false, transport: sampleTransport,
+    });
+    assert.ok(placement.estimatedBox.left >= 0 && placement.estimatedBox.right <= w);
+  }
+  console.log('[PASS] Multi-leash, tree/post tethers, capacity limits, save migration, anchor destruction, and HUD layout checks');
+}
+
 runCapabilityAndDefinitionTests();
 runTraitSyncAndFeedingTests();
 runStateExclusionAndSimulationTests();
+runMultiLeashAndTetherTests();
 console.log('ALL ANIMAL SYSTEMS VERIFIED SUCCESSFULLY');

@@ -1095,6 +1095,49 @@ export class AnimalLeashSystem {
       );
     }
 
+    // 2b. Soft separation pass so 2-4 led animals do not merge/overlap on tight turns or stops
+    if (totalLocalHeld > 1) {
+      for (let i = 0; i < totalLocalHeld; i++) {
+        const a = this.wildlife.getAnimalById(localHeld[i].animalId);
+        if (!a || a.isDead) continue;
+        for (let j = i + 1; j < totalLocalHeld; j++) {
+          const b = this.wildlife.getAnimalById(localHeld[j].animalId);
+          if (!b || b.isDead) continue;
+          const dx = b.position.x - a.position.x;
+          const dz = b.position.z - a.position.z;
+          const minSep =
+            Math.max(0.55, a.traits.bodyRadius * a.scale) +
+            Math.max(0.55, b.traits.bodyRadius * b.scale) +
+            0.35;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < minSep * minSep) {
+            const d = Math.sqrt(Math.max(1e-5, dSq));
+            const nx = dSq > 1e-5 ? dx / d : Math.cos(localPlayerYaw);
+            const nz = dSq > 1e-5 ? dz / d : -Math.sin(localPlayerYaw);
+            const push = Math.min(0.32, (minSep - d) * 0.5);
+            a.position.x -= nx * push;
+            a.position.z -= nz * push;
+            b.position.x += nx * push;
+            b.position.z += nz * push;
+            a.syncTransportVisuals(
+              0.001,
+              this.elapsedAccum,
+              this.queryCollidersNear(a.position.x, a.position.z),
+              0,
+              'near',
+            );
+            b.syncTransportVisuals(
+              0.001,
+              this.elapsedAccum,
+              this.queryCollidersNear(b.position.x, b.position.z),
+              0,
+              'near',
+            );
+          }
+        }
+      }
+    }
+
     // 3. Render ALL active ropes (local player hands, remote player hands, and world-anchor tethers)
     const activeList = Array.from(this.activeLeashes.values());
     this.ensureRopePoolSize(activeList.length);

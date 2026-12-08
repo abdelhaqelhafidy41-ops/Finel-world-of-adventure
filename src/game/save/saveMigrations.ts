@@ -14,6 +14,8 @@ import {
   type SavedNpcState,
   type SavedPlacedStation,
   type SavedTamedAnimal,
+  type SavedTetherPost,
+  type SavedWorldLeash,
   type WorldType,
 } from './saveTypes';
 import type {
@@ -22,6 +24,7 @@ import type {
   AnimalOwnershipState,
   AnimalSpecies,
   CartSizeClass,
+  LeashSourceType,
 } from '../wildlife/wildlifeTypes';
 import type {
   BuildingPermissionScope,
@@ -653,6 +656,85 @@ export function migrateSaveData(
     typeof worldRaw.leashedAnimalId === 'string' && worldRaw.leashedAnimalId.length > 0
       ? worldRaw.leashedAnimalId
       : null;
+  const savedLeashedAnimalIds = asStringArray(worldRaw.leashedAnimalIds);
+  if (savedLeashedAnimalIds.length === 0 && savedLeashedAnimalId) {
+    savedLeashedAnimalIds.push(savedLeashedAnimalId);
+  }
+  const VALID_LEASH_SOURCES = new Set<LeashSourceType>([
+    'PLAYER',
+    'TREE',
+    'POST',
+    'FENCE',
+    'ANIMAL',
+    'OTHER_VALID_WORLD_ANCHOR',
+  ]);
+  const savedTetherPosts: SavedTetherPost[] = Array.isArray(worldRaw.tetherPosts)
+    ? worldRaw.tetherPosts
+        .filter((p): p is Record<string, unknown> => isRecord(p))
+        .map((p): SavedTetherPost | null => {
+          const postId = asString(p.postId, '').trim();
+          if (!postId) return null;
+          return {
+            postId,
+            x: asFiniteNumber(p.x, 0),
+            y: asFiniteNumber(p.y, 0),
+            z: asFiniteNumber(p.z, 0),
+            yaw: asFiniteNumber(p.yaw, 0),
+            ownerPlayerId: asString(p.ownerPlayerId, 'local') || 'local',
+            maxAnimals: Math.max(1, Math.min(8, Math.floor(asFiniteNumber(p.maxAnimals, 4)))),
+            ...(typeof p.createdAt === 'number' && Number.isFinite(p.createdAt)
+              ? { createdAt: p.createdAt }
+              : {}),
+          };
+        })
+        .filter((p): p is SavedTetherPost => p !== null)
+    : [];
+  const savedWorldLeashes: SavedWorldLeash[] = Array.isArray(worldRaw.worldLeashes)
+    ? worldRaw.worldLeashes
+        .filter((l): l is Record<string, unknown> => isRecord(l))
+        .map((l): SavedWorldLeash | null => {
+          const leashId = asString(l.leashId, '').trim();
+          const animalId = asString(l.animalId, '').trim();
+          const sourceEntityId = asString(l.sourceEntityId, '').trim();
+          const srcRaw = asString(l.sourceType, 'POST') as LeashSourceType;
+          const ptRaw = isRecord(l.attachmentPoint) ? l.attachmentPoint : null;
+          if (!leashId || !animalId || !sourceEntityId || !ptRaw) return null;
+          const sourceType: LeashSourceType = VALID_LEASH_SOURCES.has(srcRaw) ? srcRaw : 'POST';
+          if (sourceType === 'PLAYER') return null;
+          return {
+            leashId,
+            animalId,
+            sourceType,
+            sourceEntityId,
+            attachmentPoint: {
+              x: asFiniteNumber(ptRaw.x, 0),
+              y: asFiniteNumber(ptRaw.y, 0),
+              z: asFiniteNumber(ptRaw.z, 0),
+              ...(typeof ptRaw.normalX === 'number' && Number.isFinite(ptRaw.normalX)
+                ? { normalX: ptRaw.normalX }
+                : {}),
+              ...(typeof ptRaw.normalZ === 'number' && Number.isFinite(ptRaw.normalZ)
+                ? { normalZ: ptRaw.normalZ }
+                : {}),
+            },
+            ropeLength: Math.max(2.5, Math.min(20, asFiniteNumber(l.ropeLength, 6.5))),
+            ownerPlayerId: asString(l.ownerPlayerId, 'local') || 'local',
+            ...(typeof l.createdAt === 'number' && Number.isFinite(l.createdAt)
+              ? { createdAt: l.createdAt }
+              : {}),
+            ...(typeof l.anchorRadius === 'number' && Number.isFinite(l.anchorRadius)
+              ? { anchorRadius: l.anchorRadius }
+              : {}),
+            ...(typeof l.anchorLabel === 'string' && l.anchorLabel.length > 0
+              ? { anchorLabel: l.anchorLabel.slice(0, 48) }
+              : {}),
+            ...(typeof l.anchorLabelAr === 'string' && l.anchorLabelAr.length > 0
+              ? { anchorLabelAr: l.anchorLabelAr.slice(0, 48) }
+              : {}),
+          };
+        })
+        .filter((l): l is SavedWorldLeash => l !== null)
+    : [];
   const savedDrivenCartId =
     typeof worldRaw.drivenCartId === 'string' && worldRaw.drivenCartId.length > 0
       ? worldRaw.drivenCartId
@@ -946,6 +1028,9 @@ export function migrateSaveData(
       ...(cartsArray.length > 0 ? { carts: cartsArray } : {}),
       ...(savedMountedAnimalId ? { mountedAnimalId: savedMountedAnimalId } : {}),
       ...(savedLeashedAnimalId ? { leashedAnimalId: savedLeashedAnimalId } : {}),
+      ...(savedLeashedAnimalIds.length > 0 ? { leashedAnimalIds: savedLeashedAnimalIds } : {}),
+      ...(savedTetherPosts.length > 0 ? { tetherPosts: savedTetherPosts } : {}),
+      ...(savedWorldLeashes.length > 0 ? { worldLeashes: savedWorldLeashes } : {}),
       ...(savedDrivenCartId ? { drivenCartId: savedDrivenCartId } : {}),
       fogOfWar:
         isRecord(worldRaw.fogOfWar) &&

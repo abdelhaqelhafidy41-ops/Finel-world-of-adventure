@@ -93,6 +93,8 @@ import {
   type SyncedCartState,
   type SyncedEntityKind,
   type SyncedTamedAnimalState,
+  type SyncedTetherPostState,
+  type SyncedWorldLeashState,
   type TransportSeatAssignment,
   type TransportSeatRole,
   type VillageDevelopmentSyncRecord,
@@ -271,6 +273,8 @@ interface StoredSharedObjectsLayer {
   perPlayerPickups?: Record<string, string[]>;
   tamedAnimals?: Record<string, SyncedTamedAnimalState>;
   carts?: Record<string, SyncedCartState>;
+  tetherPosts?: Record<string, SyncedTetherPostState>;
+  activeLeashes?: Record<string, SyncedWorldLeashState>;
 }
 
 interface RoomQuestEntry {
@@ -690,6 +694,8 @@ export class MultiplayerRoomDO {
       villagesDev: {},
       tamedAnimals: {},
       carts: {},
+      tetherPosts: {},
+      activeLeashes: {},
     };
   }
 
@@ -751,6 +757,12 @@ export class MultiplayerRoomDO {
     }
     if (!this.sharedObjectsLayer.carts) {
       this.sharedObjectsLayer.carts = {};
+    }
+    if (!this.sharedObjectsLayer.tetherPosts) {
+      this.sharedObjectsLayer.tetherPosts = {};
+    }
+    if (!this.sharedObjectsLayer.activeLeashes) {
+      this.sharedObjectsLayer.activeLeashes = {};
     }
     return this.sharedObjectsLayer;
   }
@@ -964,10 +976,36 @@ export class MultiplayerRoomDO {
           }
         }
       }
-      if (animal.leaderPlayerId === playerId) {
+      const existingLeash = shared.activeLeashes?.[animal.id];
+      if (
+        animal.leaderPlayerId === playerId &&
+        (!existingLeash || existingLeash.sourceType === 'PLAYER')
+      ) {
         animal.leaderPlayerId = null;
         changed = true;
       }
+    }
+
+    // Release ONLY PLAYER-held leashes owned by disconnecting/dying player; preserve all world-anchored tethers!
+    const releasedAnimalIds: string[] = [];
+    for (const [aid, leash] of Object.entries(shared.activeLeashes ?? {})) {
+      if (leash.sourceType === 'PLAYER' && leash.sourceEntityId === playerId) {
+        delete shared.activeLeashes![aid];
+        const a = shared.tamedAnimals?.[aid];
+        if (a && a.leaderPlayerId === playerId) {
+          a.leaderPlayerId = null;
+        }
+        releasedAnimalIds.push(aid);
+        changed = true;
+      }
+    }
+    if (releasedAnimalIds.length > 0 && broadcastEvents && this.sessions.size > 0) {
+      this.broadcast('GAME_EVENT', playerId, {
+        event: 'ANIMAL_RELEASE_ALL',
+        data: {
+          releasedAnimalIdsJson: JSON.stringify(releasedAnimalIds),
+        },
+      });
     }
 
     for (const cart of Object.values(shared.carts ?? {})) {
@@ -2066,6 +2104,11 @@ export class MultiplayerRoomDO {
         this.ensureCartSeats(c);
         return { ...c };
       }),
+      tetherPosts: Object.values(shared.tetherPosts ?? {}).map((p) => ({ ...p })),
+      activeLeashes: Object.values(shared.activeLeashes ?? {}).map((l) => ({
+        ...l,
+        attachmentPoint: { ...l.attachmentPoint },
+      })),
       droppedItems: Object.values(shared.droppedItems),
       quests: Object.values(pData.quests).map((q) => ({
         questId: q.questId,
@@ -9234,6 +9277,13 @@ export class MultiplayerRoomDO {
             if (seatIdx === 0 && rec.leaderPlayerId === session.playerId) {
               rec.leaderPlayerId = null;
             }
+            if (shared.activeLeashes?.[animalId]) {
+              delete shared.activeLeashes[animalId];
+              this.broadcast('GAME_EVENT', session.playerId, {
+                event: 'ANIMAL_UNLEASH_ONE',
+                data: { animalId },
+              });
+            }
             this.writeAnimalSeats(rec, seats);
             this.dirtyShared = true;
           }
@@ -9277,7 +9327,9 @@ export class MultiplayerRoomDO {
           if (!animalId) return;
           const locked = Boolean(eventData.locked);
           const shared = this.ensureSharedObjectsLayer();
+          if (!shared.activeLeashes) shared.activeLeashes = {};
           const existing = shared.tamedAnimals?.[animalId];
+          const existingLeash = shared.activeLeashes[animalId];
           if (locked && existing) {
             const seats = this.ensureAnimalSeats(existing);
             if (seats.some(Boolean)) {
@@ -9290,8 +9342,10 @@ export class MultiplayerRoomDO {
           }
           if (
             locked &&
-            existing?.leaderPlayerId &&
-            existing.leaderPlayerId !== session.playerId
+            ((existingLeash &&
+              existingLeash.sourceType === 'PLAYER' &&
+              existingLeash.sourceEntityId !== session.playerId) ||
+              (existing?.leaderPlayerId && existing.leaderPlayerId !== session.playerId))
           ) {
             this.sendToSocket(session.ws, 'ERROR', session.playerId, {
               code: 'TRANSPORT_LOCKED',
@@ -9299,15 +9353,258 @@ export class MultiplayerRoomDO {
             });
             return;
           }
+          if (locked) {
+            const heldByPlayer = Object.values(shared.activeLeashes).filter(
+              (l) =>
+                l.sourceType === 'PLAYER' &&
+                l.sourceEntityId === session.playerId &&
+                l.animalId !== animalId,
+            ).length;
+            if (heldByPlayer >= 4) {
+              this.sendToSocket(session.ws, 'ERROR', session.playerId, {
+                code: 'TRANSPORT_LOCKED',
+                message: 'Maximum number of simultaneously led animals reached.',
+              });
+              return;
+            }
+          }
           const rec =
             this.upsertSyncedTamedAnimal(shared, animalId, eventData, session.playerId) ?? existing;
           if (rec) {
             rec.leaderPlayerId = locked ? session.playerId : null;
-            if (locked) rec.hasHalter = true;
+            if (locked) {
+              rec.hasHalter = true;
+              const leashId =
+                typeof eventData.leashId === 'string' && eventData.leashId.trim()
+                  ? eventData.leashId.trim().slice(0, 64)
+                  : `leash_${now}_${animalId}`;
+              shared.activeLeashes[animalId] = {
+                leashId,
+                animalId,
+                sourceType: 'PLAYER',
+                sourceEntityId: session.playerId,
+                attachmentPoint: { x: 0, y: 0, z: 0 },
+                ropeLength: 6.5,
+                ownerPlayerId: session.playerId,
+                createdAt: now,
+                anchorLabel: 'Player Hand',
+                anchorLabelAr: 'يد اللاعب',
+              };
+            } else {
+              delete shared.activeLeashes[animalId];
+            }
             this.dirtyShared = true;
           }
           this.touchRoomActivity(now);
           await this.flushDirtyLayers({ room: true, shared: true });
+          this.broadcast('GAME_EVENT', session.playerId, msg.gameEvent);
+          break;
+        }
+
+        if (eventName === 'ANIMAL_TETHER_ANCHOR') {
+          if (pData.vitals.isDead) return;
+          const animalId =
+            typeof eventData.animalId === 'string' ? eventData.animalId.trim().slice(0, 64) : '';
+          const anchorId =
+            typeof eventData.sourceEntityId === 'string'
+              ? eventData.sourceEntityId.trim().slice(0, 80)
+              : '';
+          if (!animalId || !anchorId) return;
+          const rawType = typeof eventData.sourceType === 'string' ? eventData.sourceType : 'TREE';
+          const sourceType: 'TREE' | 'POST' | 'FENCE' | 'OTHER_VALID_WORLD_ANCHOR' =
+            rawType === 'POST' || rawType === 'FENCE' || rawType === 'OTHER_VALID_WORLD_ANCHOR'
+              ? rawType
+              : 'TREE';
+          const shared = this.ensureSharedObjectsLayer();
+          if (!shared.activeLeashes) shared.activeLeashes = {};
+          const existingLeash = shared.activeLeashes[animalId];
+          if (
+            existingLeash &&
+            existingLeash.sourceType === 'PLAYER' &&
+            existingLeash.sourceEntityId !== session.playerId
+          ) {
+            this.sendToSocket(session.ws, 'ERROR', session.playerId, {
+              code: 'TRANSPORT_LOCKED',
+              message: 'Another explorer is currently leading this animal.',
+            });
+            return;
+          }
+          let maxCap =
+            typeof eventData.maxAnimals === 'number' && Number.isFinite(eventData.maxAnimals)
+              ? Math.max(1, Math.min(8, Math.floor(eventData.maxAnimals)))
+              : 6;
+          if (sourceType === 'POST') {
+            const post = shared.tetherPosts?.[anchorId];
+            if (!post) return;
+            maxCap = post.maxAnimals;
+          }
+          const currentOnAnchor = Object.values(shared.activeLeashes).filter(
+            (l) => l.sourceType !== 'PLAYER' && l.sourceEntityId === anchorId && l.animalId !== animalId,
+          ).length;
+          if (currentOnAnchor >= maxCap) {
+            this.sendToSocket(session.ws, 'ERROR', session.playerId, {
+              code: 'TRANSPORT_LOCKED',
+              message: 'Tether anchor capacity reached.',
+            });
+            return;
+          }
+          const rec = this.upsertSyncedTamedAnimal(shared, animalId, eventData, session.playerId);
+          if (rec) {
+            rec.leaderPlayerId = null;
+            rec.hasHalter = true;
+          }
+          const leashId =
+            typeof eventData.leashId === 'string' && eventData.leashId.trim()
+              ? eventData.leashId.trim().slice(0, 64)
+              : `tether_${now}_${animalId}`;
+          shared.activeLeashes[animalId] = {
+            leashId,
+            animalId,
+            sourceType,
+            sourceEntityId: anchorId,
+            attachmentPoint: {
+              x: typeof eventData.attachX === 'number' ? eventData.attachX : 0,
+              y: typeof eventData.attachY === 'number' ? eventData.attachY : 0,
+              z: typeof eventData.attachZ === 'number' ? eventData.attachZ : 0,
+              normalX: typeof eventData.normalX === 'number' ? eventData.normalX : 0,
+              normalZ: typeof eventData.normalZ === 'number' ? eventData.normalZ : 0,
+            },
+            ropeLength:
+              typeof eventData.ropeLength === 'number' && Number.isFinite(eventData.ropeLength)
+                ? eventData.ropeLength
+                : 6.5,
+            ownerPlayerId: session.playerId,
+            createdAt: now,
+            anchorRadius:
+              typeof eventData.anchorRadius === 'number' ? eventData.anchorRadius : 0.25,
+            anchorLabel:
+              typeof eventData.anchorLabel === 'string' ? eventData.anchorLabel : 'Anchor',
+            anchorLabelAr:
+              typeof eventData.anchorLabelAr === 'string' ? eventData.anchorLabelAr : 'مرساة',
+          };
+          this.dirtyShared = true;
+          this.touchRoomActivity(now);
+          await this.flushDirtyLayers({ room: true, shared: true });
+          this.broadcast('GAME_EVENT', session.playerId, msg.gameEvent);
+          break;
+        }
+
+        if (eventName === 'ANIMAL_UNLEASH_ONE') {
+          const animalId =
+            typeof eventData.animalId === 'string' ? eventData.animalId.trim().slice(0, 64) : '';
+          if (!animalId) return;
+          const shared = this.ensureSharedObjectsLayer();
+          if (shared.activeLeashes?.[animalId]) {
+            const existing = shared.activeLeashes[animalId];
+            if (existing.sourceType === 'PLAYER' && existing.sourceEntityId !== session.playerId) {
+              return;
+            }
+            delete shared.activeLeashes[animalId];
+          }
+          const rec = shared.tamedAnimals?.[animalId];
+          if (rec && (!rec.leaderPlayerId || rec.leaderPlayerId === session.playerId)) {
+            rec.leaderPlayerId = null;
+          }
+          this.dirtyShared = true;
+          this.touchRoomActivity(now);
+          await this.flushDirtyLayers({ room: true, shared: true });
+          this.broadcast('GAME_EVENT', session.playerId, msg.gameEvent);
+          break;
+        }
+
+        if (eventName === 'ANIMAL_RELEASE_ALL') {
+          const shared = this.ensureSharedObjectsLayer();
+          let anyChanged = false;
+          for (const [aid, leash] of Object.entries(shared.activeLeashes ?? {})) {
+            if (leash.sourceType === 'PLAYER' && leash.sourceEntityId === session.playerId) {
+              delete shared.activeLeashes![aid];
+              const rec = shared.tamedAnimals?.[aid];
+              if (rec && rec.leaderPlayerId === session.playerId) {
+                rec.leaderPlayerId = null;
+              }
+              anyChanged = true;
+            }
+          }
+          if (anyChanged) {
+            this.dirtyShared = true;
+          }
+          this.touchRoomActivity(now);
+          await this.flushDirtyLayers({ room: true, shared: true });
+          this.broadcast('GAME_EVENT', session.playerId, msg.gameEvent);
+          break;
+        }
+
+        if (eventName === 'TETHER_POST_PLACE') {
+          if (pData.vitals.isDead) return;
+          const postId =
+            typeof eventData.postId === 'string' ? eventData.postId.trim().slice(0, 64) : '';
+          if (!postId) return;
+          const shared = this.ensureSharedObjectsLayer();
+          if (!shared.tetherPosts) shared.tetherPosts = {};
+          const maxAnimals =
+            typeof eventData.maxAnimals === 'number' && Number.isFinite(eventData.maxAnimals)
+              ? Math.max(1, Math.min(8, Math.floor(eventData.maxAnimals)))
+              : 4;
+          shared.tetherPosts[postId] = {
+            postId,
+            x: typeof eventData.x === 'number' && Number.isFinite(eventData.x) ? eventData.x : pData.position.x,
+            y: typeof eventData.y === 'number' && Number.isFinite(eventData.y) ? eventData.y : pData.position.y,
+            z: typeof eventData.z === 'number' && Number.isFinite(eventData.z) ? eventData.z : pData.position.z,
+            yaw: typeof eventData.yaw === 'number' && Number.isFinite(eventData.yaw) ? eventData.yaw : 0,
+            ownerPlayerId: session.playerId,
+            maxAnimals,
+            createdAt: now,
+          };
+          if (this.roomLayer?.gameMode.worldType !== 'creative') {
+            const postCount = pData.inventory.itemCounts?.['tether-post'] ?? 0;
+            if (postCount > 0) {
+              this.adjustPlayerItemCount(pData, 'tether-post', -1);
+            } else if (
+              (pData.inventory.itemCounts?.wood ?? 0) >= 3 &&
+              (pData.inventory.itemCounts?.stone ?? 0) >= 1
+            ) {
+              this.adjustPlayerItemCount(pData, 'wood', -3);
+              this.adjustPlayerItemCount(pData, 'stone', -1);
+            }
+            pData.updatedAt = now;
+          }
+          this.dirtyShared = true;
+          this.touchRoomActivity(now);
+          await this.flushDirtyLayers({
+            room: true,
+            shared: true,
+            playerKeys: [pData.persistentKey],
+          });
+          this.broadcast('GAME_EVENT', session.playerId, msg.gameEvent);
+          break;
+        }
+
+        if (eventName === 'TETHER_POST_REMOVE') {
+          if (pData.vitals.isDead) return;
+          const postId =
+            typeof eventData.postId === 'string' ? eventData.postId.trim().slice(0, 64) : '';
+          if (!postId) return;
+          const shared = this.ensureSharedObjectsLayer();
+          const post = shared.tetherPosts?.[postId];
+          if (post) {
+            delete shared.tetherPosts![postId];
+            for (const [aid, leash] of Object.entries(shared.activeLeashes ?? {})) {
+              if (leash.sourceType === 'POST' && leash.sourceEntityId === postId) {
+                delete shared.activeLeashes![aid];
+              }
+            }
+            if (this.roomLayer?.gameMode.worldType !== 'creative') {
+              this.adjustPlayerItemCount(pData, 'tether-post', 1);
+              pData.updatedAt = now;
+            }
+            this.dirtyShared = true;
+          }
+          this.touchRoomActivity(now);
+          await this.flushDirtyLayers({
+            room: true,
+            shared: true,
+            playerKeys: [pData.persistentKey],
+          });
           this.broadcast('GAME_EVENT', session.playerId, msg.gameEvent);
           break;
         }
@@ -9509,6 +9806,9 @@ export class MultiplayerRoomDO {
               animal.cartId = cartId;
               animal.hasHarness = true;
               animal.leaderPlayerId = null;
+            }
+            if (shared.activeLeashes?.[animalId]) {
+              delete shared.activeLeashes[animalId];
             }
           } else {
             cart.hitchedAnimalIds = cart.hitchedAnimalIds.filter((id) => id !== animalId);

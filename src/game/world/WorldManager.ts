@@ -1712,6 +1712,8 @@ export class WorldManager {
                 radius: 0.55 * sc,
                 minY: wy - 0.5,
                 maxY: wy + 6.5 * sc,
+                tag: 'tree',
+                anchorId: `tree_${Math.round(wx * 10)}_${Math.round(wz * 10)}`,
               },
               chunk.key,
             );
@@ -1729,6 +1731,8 @@ export class WorldManager {
                 radius: 0.65 * sc,
                 minY: wy - 0.5,
                 maxY: wy + 5.5 * sc,
+                tag: 'tree',
+                anchorId: `tree_${Math.round(wx * 10)}_${Math.round(wz * 10)}`,
               },
               chunk.key,
             );
@@ -1754,6 +1758,8 @@ export class WorldManager {
               radius: 0.65 * sc,
               minY: wy - 0.5,
               maxY: wy + 5.5 * sc,
+              tag: 'tree',
+              anchorId: `tree_${Math.round(wx * 10)}_${Math.round(wz * 10)}`,
             },
             chunk.key,
           );
@@ -1778,6 +1784,8 @@ export class WorldManager {
               radius: 0.54 * sc,
               minY: wy - 0.5,
               maxY: wy + 6.2 * sc,
+              tag: 'tree',
+              anchorId: `tree_${Math.round(wx * 10)}_${Math.round(wz * 10)}`,
             },
             chunk.key,
           );
@@ -1826,6 +1834,8 @@ export class WorldManager {
               radius: 0.44 * sc,
               minY: wy - 0.5,
               maxY: wy + 5.8 * sc,
+              tag: 'tree',
+              anchorId: `tree_${Math.round(wx * 10)}_${Math.round(wz * 10)}`,
             },
             chunk.key,
           );
@@ -2692,6 +2702,7 @@ export class WorldManager {
             radius: isTree ? 0.58 : resKind === 'cactus' ? 0.5 : 0.85,
             minY: wy - 0.5,
             maxY: wy + (isTree ? 5.2 : resKind === 'cactus' ? 2.4 : 1.5),
+            ...(isTree ? { tag: 'tree' as const, anchorId: id } : {}),
           },
           chunk.key,
         );
@@ -3771,6 +3782,11 @@ export class WorldManager {
         item.meshGroup.visible = !item.collected;
       }
     }
+  }
+
+  public isTreeNodeDepleted(nodeId: string): boolean {
+    const dep = this.depletedNodes.get(nodeId);
+    return Boolean(dep && dep.usesRemaining <= 0);
   }
 
   public markObjectDestroyed(id: string): void {

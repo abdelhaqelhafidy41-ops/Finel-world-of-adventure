@@ -125,7 +125,7 @@ interface HudOverlayProps {
   canToggleTouchControlsWithController?: boolean;
   hideTouchWithController?: boolean;
   onToggleHideTouchWithController?: () => void;
-  onTransportAction?: (action: TransportActionKind) => void;
+  onTransportAction?: (action: TransportActionKind, targetId?: string) => void;
 }
 
 function getCardinalDirection(deg: number, lang: Language): string {
@@ -1955,7 +1955,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             ? 'cart'
             : tr.mountedAnimal
               ? 'mounted'
-              : tr.leashedAnimal
+              : tr.leashedAnimal || (tr.leashedAnimals && tr.leashedAnimals.length > 0)
                 ? 'leashed'
                 : 'nearby';
           const isCompact = transportPlacement.compact;
@@ -2182,22 +2182,107 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 );
               })()}
 
-              {tr.leashedAnimal && (
+              {tr.leashedAnimals && tr.leashedAnimals.length > 0 ? (
                 <div
-                  className={`${
-                    isCompact ? 'mb-1 text-[10px]' : 'mb-1.5 text-[11px]'
-                  } flex items-center justify-between gap-2 text-[#dce8dc]`}
+                  data-testid="transport-leashed-list"
+                  className={isCompact ? 'mb-1' : 'mb-1.5'}
                 >
-                  <span className="truncate">
-                    {t.leashedCompanionLabel}:{' '}
-                    <strong className="text-[#f5d388]">
-                      {isRtl ? tr.leashedAnimal.labelAr : tr.leashedAnimal.label}
-                    </strong>
-                  </span>
-                  <span dir="ltr" className="font-mono-num text-[9.5px] text-[#9cb0a0] shrink-0">
-                    {Math.round(tr.leashedAnimal.stamina)}/{Math.round(tr.leashedAnimal.maxStamina)}
-                  </span>
+                  <div
+                    className={`flex items-center justify-between gap-1.5 ${
+                      isCompact ? 'mb-0.5 text-[10px]' : 'mb-1 text-[11px]'
+                    } text-[#dce8dc]`}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-semibold text-[#f5d388] truncate">
+                        {t.leashCountLabel}
+                      </span>
+                      <span
+                        dir="ltr"
+                        data-testid="transport-leash-count-badge"
+                        className="px-1.5 py-0.5 rounded bg-[#1a2b22] font-mono-num text-[9px] text-[#dce8dc] shrink-0"
+                      >
+                        {tr.heldLeashCount ?? 0}/{tr.maxPlayerLeashes ?? 4}
+                      </span>
+                    </div>
+                    {tr.nearbyLeashAnchor && (
+                      <span className="px-1.5 py-0.5 rounded bg-[#21382a] text-[9px] text-[#9be8b0] truncate max-w-[130px]">
+                        {isRtl ? tr.nearbyLeashAnchor.labelAr : tr.nearbyLeashAnchor.label}{' '}
+                        <span dir="ltr" className="font-mono-num">
+                          {tr.nearbyLeashAnchor.attachedCount}/{tr.nearbyLeashAnchor.maxCapacity}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    {tr.leashedAnimals.map((entry) => {
+                      const statusText =
+                        entry.statusKind === 'player'
+                          ? t.leashHeldStatusLabel
+                          : entry.statusKind === 'tree'
+                            ? t.leashTiedTreeStatusLabel
+                            : entry.statusKind === 'post'
+                              ? t.leashTiedPostStatusLabel
+                              : t.leashTiedAnchorStatusLabel;
+                      const statusColors =
+                        entry.statusKind === 'player'
+                          ? 'bg-[#2a331d] text-[#f5d388]'
+                          : 'bg-[#1a2e25] text-[#9be8b0]';
+                      return (
+                        <div
+                          key={entry.leashId}
+                          data-testid={`transport-leashed-row-${entry.animalId}`}
+                          className={`flex items-center justify-between gap-1.5 rounded-md bg-[#111f17]/75 border border-white/8 px-1.5 py-0.5 ${
+                            isCompact ? 'text-[9.5px]' : 'text-[10.5px]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span className="font-semibold text-[#f5f8f2] truncate">
+                              {isRtl ? entry.labelAr : entry.label}
+                            </span>
+                            <span className={`px-1 py-0.2 rounded text-[8.5px] shrink-0 ${statusColors}`}>
+                              {statusText}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {!isVeryCompact && (
+                              <span dir="ltr" className="font-mono-num text-[9px] text-[#9cb0a0]">
+                                {Math.round(entry.stamina)}/{Math.round(entry.maxStamina)}
+                              </span>
+                            )}
+                            {onTransportAction && (
+                              <button
+                                type="button"
+                                data-testid={`transport-unleash-${entry.animalId}`}
+                                onClick={() => onTransportAction('unleash_one', entry.animalId)}
+                                className="px-1.5 py-0.5 rounded bg-[#27382e] hover:bg-[#344b3d] border border-white/15 text-[9px] font-semibold text-[#eef3eb] cursor-pointer"
+                              >
+                                {t.leashUnleashOneBtn}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
+              ) : (
+                tr.leashedAnimal && (
+                  <div
+                    className={`${
+                      isCompact ? 'mb-1 text-[10px]' : 'mb-1.5 text-[11px]'
+                    } flex items-center justify-between gap-2 text-[#dce8dc]`}
+                  >
+                    <span className="truncate">
+                      {t.leashedCompanionLabel}:{' '}
+                      <strong className="text-[#f5d388]">
+                        {isRtl ? tr.leashedAnimal.labelAr : tr.leashedAnimal.label}
+                      </strong>
+                    </span>
+                    <span dir="ltr" className="font-mono-num text-[9.5px] text-[#9cb0a0] shrink-0">
+                      {Math.round(tr.leashedAnimal.stamina)}/{Math.round(tr.leashedAnimal.maxStamina)}
+                    </span>
+                  </div>
+                )
               )}
 
               {tr.nearbyTargetLabel &&

@@ -11,6 +11,8 @@ import type {
   AnimalOwnershipState,
   AnimalSpecies,
   CartSizeClass,
+  LeashAttachmentPoint,
+  LeashSourceType,
 } from '../wildlife/wildlifeTypes';
 
 export const CURRENT_SAVE_VERSION = 7;
@@ -224,6 +226,9 @@ export interface SavedWorldState {
   carts?: SavedCartState[];
   mountedAnimalId?: string | null;
   leashedAnimalId?: string | null;
+  leashedAnimalIds?: string[];
+  tetherPosts?: SavedTetherPost[];
+  worldLeashes?: SavedWorldLeash[];
   drivenCartId?: string | null;
   fogOfWar?: {
     gridSize: number;
@@ -272,6 +277,31 @@ export interface SavedCartState {
   ownerPlayerId: string | null;
   hitchedAnimalIds: string[];
   inventory: Array<{ itemId: string; quantity: number } | null>;
+}
+
+export interface SavedTetherPost {
+  postId: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  ownerPlayerId: string;
+  maxAnimals: number;
+  createdAt?: number;
+}
+
+export interface SavedWorldLeash {
+  leashId: string;
+  animalId: string;
+  sourceType: LeashSourceType;
+  sourceEntityId: string;
+  attachmentPoint: LeashAttachmentPoint;
+  ropeLength: number;
+  ownerPlayerId: string;
+  createdAt?: number;
+  anchorRadius?: number;
+  anchorLabel?: string;
+  anchorLabelAr?: string;
 }
 
 export interface SaveGameMeta {

@@ -87,7 +87,13 @@ function estimateTransportCardHeight(
   } else if (transport.nearbyTargetLabel) {
     h += veryCompact ? 17 : compact ? 19 : 24;
   }
-  if (transport.leashedAnimal) {
+  const leashedListCount = transport.leashedAnimals?.length ?? 0;
+  if (leashedListCount > 0) {
+    const headerH = veryCompact ? 16 : compact ? 18 : 20;
+    const rowH = veryCompact ? 18 : compact ? 20 : 22;
+    const shownRows = Math.min(leashedListCount, compact ? 3 : 4);
+    h += headerH + shownRows * rowH;
+  } else if (transport.leashedAnimal) {
     h += veryCompact ? 16 : compact ? 18 : 22;
   }
   const actionCount = transport.actions?.length ?? 0;
@@ -96,7 +102,8 @@ function estimateTransportCardHeight(
     const btnH = veryCompact ? 26 : compact ? 28 : 32;
     h += rows * btnH + (rows > 1 ? 4 : 0);
   }
-  return Math.max(52, Math.min(128, h));
+  const maxCap = leashedListCount > 1 ? (compact ? 176 : 210) : 128;
+  return Math.max(52, Math.min(maxCap, h));
 }
 
 function getCenterGameplayExclusionZone(

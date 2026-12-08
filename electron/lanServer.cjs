@@ -802,6 +802,11 @@ class OfflineLanServer {
           inventory: Array.isArray(c.inventory) ? c.inventory.map((s) => (s ? { ...s } : null)) : [],
         };
       }),
+      tetherPosts: Array.from((this.room.tetherPosts || new Map()).values()).map((p) => ({ ...p })),
+      activeLeashes: Array.from((this.room.activeLeashes || new Map()).values()).map((l) => ({
+        ...l,
+        attachmentPoint: l.attachmentPoint ? { ...l.attachmentPoint } : { x: 0, y: 0, z: 0 },
+      })),
       droppedItems,
       quests: [],
       discoveredLandmarks:
@@ -1089,10 +1094,138 @@ class OfflineLanServer {
       }
       case 'ANIMAL_LEASH_LOCK': {
         if (typeof data.animalId === 'string' && data.animalId) {
+          if (!this.room.activeLeashes) this.room.activeLeashes = new Map();
           const rec = this.upsertLanTamedAnimal(data.animalId, data, playerId);
+          const locked = Boolean(data.locked);
           if (rec) {
-            rec.leaderPlayerId = data.locked ? playerId : null;
-            if (data.locked) rec.hasHalter = true;
+            rec.leaderPlayerId = locked ? playerId : null;
+            if (locked) rec.hasHalter = true;
+          }
+          if (locked) {
+            const leashId =
+              typeof data.leashId === 'string' && data.leashId.trim()
+                ? data.leashId.trim().slice(0, 64)
+                : `leash_${now}_${data.animalId}`;
+            this.room.activeLeashes.set(data.animalId, {
+              leashId,
+              animalId: data.animalId,
+              sourceType: 'PLAYER',
+              sourceEntityId: playerId,
+              attachmentPoint: { x: 0, y: 0, z: 0 },
+              ropeLength: 6.5,
+              ownerPlayerId: playerId,
+              createdAt: now,
+              anchorLabel: 'Player Hand',
+              anchorLabelAr: 'يد اللاعب',
+            });
+          } else {
+            this.room.activeLeashes.delete(data.animalId);
+          }
+        }
+        break;
+      }
+      case 'ANIMAL_TETHER_ANCHOR': {
+        const animalId = typeof data.animalId === 'string' ? data.animalId.trim().slice(0, 64) : '';
+        const anchorId = typeof data.sourceEntityId === 'string' ? data.sourceEntityId.trim().slice(0, 80) : '';
+        if (!animalId || !anchorId) break;
+        if (!this.room.activeLeashes) this.room.activeLeashes = new Map();
+        const rawType = typeof data.sourceType === 'string' ? data.sourceType : 'TREE';
+        const sourceType =
+          rawType === 'POST' || rawType === 'FENCE' || rawType === 'OTHER_VALID_WORLD_ANCHOR'
+            ? rawType
+            : 'TREE';
+        const rec = this.upsertLanTamedAnimal(animalId, data, playerId);
+        if (rec) {
+          rec.leaderPlayerId = null;
+          rec.hasHalter = true;
+        }
+        const leashId =
+          typeof data.leashId === 'string' && data.leashId.trim()
+            ? data.leashId.trim().slice(0, 64)
+            : `tether_${now}_${animalId}`;
+        this.room.activeLeashes.set(animalId, {
+          leashId,
+          animalId,
+          sourceType,
+          sourceEntityId: anchorId,
+          attachmentPoint: {
+            x: typeof data.attachX === 'number' && Number.isFinite(data.attachX) ? data.attachX : 0,
+            y: typeof data.attachY === 'number' && Number.isFinite(data.attachY) ? data.attachY : 0,
+            z: typeof data.attachZ === 'number' && Number.isFinite(data.attachZ) ? data.attachZ : 0,
+            normalX: typeof data.normalX === 'number' && Number.isFinite(data.normalX) ? data.normalX : 0,
+            normalZ: typeof data.normalZ === 'number' && Number.isFinite(data.normalZ) ? data.normalZ : 0,
+          },
+          ropeLength:
+            typeof data.ropeLength === 'number' && Number.isFinite(data.ropeLength) ? data.ropeLength : 6.5,
+          ownerPlayerId: playerId,
+          createdAt: now,
+          anchorRadius: typeof data.anchorRadius === 'number' ? data.anchorRadius : 0.25,
+          anchorLabel: typeof data.anchorLabel === 'string' ? data.anchorLabel : 'Anchor',
+          anchorLabelAr: typeof data.anchorLabelAr === 'string' ? data.anchorLabelAr : 'مرساة',
+        });
+        break;
+      }
+      case 'ANIMAL_UNLEASH_ONE': {
+        const animalId = typeof data.animalId === 'string' ? data.animalId.trim().slice(0, 64) : '';
+        if (!animalId) break;
+        if (this.room.activeLeashes?.has(animalId)) {
+          const existing = this.room.activeLeashes.get(animalId);
+          if (existing && existing.sourceType === 'PLAYER' && existing.sourceEntityId !== playerId) {
+            break;
+          }
+          this.room.activeLeashes.delete(animalId);
+        }
+        const rec = this.room.tamedAnimals?.get(animalId);
+        if (rec && (!rec.leaderPlayerId || rec.leaderPlayerId === playerId)) {
+          rec.leaderPlayerId = null;
+        }
+        break;
+      }
+      case 'ANIMAL_RELEASE_ALL': {
+        if (this.room.activeLeashes) {
+          for (const [aid, leash] of this.room.activeLeashes.entries()) {
+            if (leash.sourceType === 'PLAYER' && leash.sourceEntityId === playerId) {
+              this.room.activeLeashes.delete(aid);
+              const rec = this.room.tamedAnimals?.get(aid);
+              if (rec && rec.leaderPlayerId === playerId) {
+                rec.leaderPlayerId = null;
+              }
+            }
+          }
+        }
+        break;
+      }
+      case 'TETHER_POST_PLACE': {
+        const postId = typeof data.postId === 'string' ? data.postId.trim().slice(0, 64) : '';
+        if (!postId) break;
+        if (!this.room.tetherPosts) this.room.tetherPosts = new Map();
+        const maxAnimals =
+          typeof data.maxAnimals === 'number' && Number.isFinite(data.maxAnimals)
+            ? Math.max(1, Math.min(8, Math.floor(data.maxAnimals)))
+            : 4;
+        this.room.tetherPosts.set(postId, {
+          postId,
+          x: typeof data.x === 'number' && Number.isFinite(data.x) ? data.x : 0,
+          y: typeof data.y === 'number' && Number.isFinite(data.y) ? data.y : 0,
+          z: typeof data.z === 'number' && Number.isFinite(data.z) ? data.z : 0,
+          yaw: typeof data.yaw === 'number' && Number.isFinite(data.yaw) ? data.yaw : 0,
+          ownerPlayerId: playerId,
+          maxAnimals,
+          createdAt: now,
+        });
+        break;
+      }
+      case 'TETHER_POST_REMOVE': {
+        const postId = typeof data.postId === 'string' ? data.postId.trim().slice(0, 64) : '';
+        if (!postId) break;
+        if (this.room.tetherPosts?.has(postId)) {
+          this.room.tetherPosts.delete(postId);
+          if (this.room.activeLeashes) {
+            for (const [aid, leash] of this.room.activeLeashes.entries()) {
+              if (leash.sourceType === 'POST' && leash.sourceEntityId === postId) {
+                this.room.activeLeashes.delete(aid);
+              }
+            }
           }
         }
         break;
@@ -1163,6 +1296,9 @@ class OfflineLanServer {
               animal.cartId = cartId;
               animal.hasHarness = true;
               animal.leaderPlayerId = null;
+            }
+            if (this.room.activeLeashes?.has(animalId)) {
+              this.room.activeLeashes.delete(animalId);
             }
           } else {
             cart.hitchedAnimalIds = cart.hitchedAnimalIds.filter((id) => id !== animalId);
@@ -1405,6 +1541,24 @@ class OfflineLanServer {
           animal.leaderPlayerId = null;
           changed = true;
         }
+      }
+    }
+    if (this.room.activeLeashes) {
+      let releasedLeashes = false;
+      for (const [aid, leash] of this.room.activeLeashes.entries()) {
+        if (leash.sourceType === 'PLAYER' && leash.sourceEntityId === playerId) {
+          this.room.activeLeashes.delete(aid);
+          releasedLeashes = true;
+          changed = true;
+        }
+      }
+      if (releasedLeashes && broadcastEvents && this.sessions.size > 0) {
+        this.broadcast('GAME_EVENT', playerId, {
+          event: 'ANIMAL_RELEASE_ALL',
+          data: {},
+          actorId: playerId,
+          serverTimestamp: now,
+        }, null);
       }
     }
     if (this.room.carts) {
@@ -1739,6 +1893,8 @@ class OfflineLanServer {
     const entities = new Map();
     const tamedAnimals = new Map();
     const carts = new Map();
+    const tetherPosts = new Map();
+    const activeLeashes = new Map();
 
     const savedState =
       options.savedWorldState && typeof options.savedWorldState === 'object'
@@ -1854,6 +2010,23 @@ class OfflineLanServer {
           }
         }
       }
+      if (Array.isArray(savedState.tetherPosts)) {
+        for (const tp of savedState.tetherPosts) {
+          if (tp && typeof tp.postId === 'string' && tp.postId) {
+            tetherPosts.set(tp.postId, { ...tp });
+          }
+        }
+      }
+      if (Array.isArray(savedState.activeLeashes)) {
+        for (const al of savedState.activeLeashes) {
+          if (al && typeof al.animalId === 'string' && al.animalId && al.sourceType !== 'PLAYER' && al.sourceEntityId) {
+            activeLeashes.set(al.animalId, {
+              ...al,
+              attachmentPoint: al.attachmentPoint ? { ...al.attachmentPoint } : { x: 0, y: 0, z: 0 },
+            });
+          }
+        }
+      }
       if (Array.isArray(savedState.deadEntities)) {
         for (const de of savedState.deadEntities) {
           if (de && typeof de.id === 'string' && de.id) {
@@ -1908,6 +2081,8 @@ class OfflineLanServer {
       villagesDev,
       tamedAnimals,
       carts,
+      tetherPosts,
+      activeLeashes,
       discoveredLandmarks,
       perPlayerPickups: new Map(),
       worldTime: {
@@ -3657,6 +3832,15 @@ class OfflineLanServer {
             if (seatIdx === 0 && rec.leaderPlayerId === playerId) {
               rec.leaderPlayerId = null;
             }
+            if (this.room.activeLeashes?.has(aid)) {
+              this.room.activeLeashes.delete(aid);
+              this.broadcast('GAME_EVENT', playerId, {
+                event: 'ANIMAL_UNLEASH_ONE',
+                data: { animalId: aid },
+                actorId: playerId,
+                serverTimestamp: now,
+              }, null);
+            }
             this.writeLanAnimalSeats(rec, seats);
           }
 
@@ -3694,6 +3878,7 @@ class OfflineLanServer {
         }
 
         if (eventName === 'ANIMAL_LEASH_LOCK' && eventData.locked) {
+          if (player.isDead) return;
           const aid = typeof eventData.animalId === 'string' ? eventData.animalId.trim().slice(0, 64) : '';
           const rec = aid ? this.room.tamedAnimals?.get(aid) : null;
           if (rec) {
@@ -3706,13 +3891,81 @@ class OfflineLanServer {
               return;
             }
           }
-          if (rec && rec.leaderPlayerId && rec.leaderPlayerId !== playerId) {
+          const existingLeash = aid ? this.room.activeLeashes?.get(aid) : null;
+          if (
+            (existingLeash && existingLeash.sourceType === 'PLAYER' && existingLeash.sourceEntityId !== playerId) ||
+            (rec && rec.leaderPlayerId && rec.leaderPlayerId !== playerId)
+          ) {
             this.sendTo(playerId, 'ERROR', {
               code: 'TRANSPORT_LOCKED',
               message: 'Another explorer is already leading this animal.',
             });
             return;
           }
+          if (aid) {
+            let heldCount = 0;
+            for (const l of (this.room.activeLeashes?.values() ?? [])) {
+              if (l.sourceType === 'PLAYER' && l.sourceEntityId === playerId && l.animalId !== aid) {
+                heldCount++;
+              }
+            }
+            if (heldCount >= 4) {
+              this.sendTo(playerId, 'ERROR', {
+                code: 'TRANSPORT_LOCKED',
+                message: 'Maximum number of simultaneously led animals reached.',
+              });
+              return;
+            }
+          }
+        } else if (eventName === 'ANIMAL_TETHER_ANCHOR') {
+          if (player.isDead) return;
+          const aid = typeof eventData.animalId === 'string' ? eventData.animalId.trim().slice(0, 64) : '';
+          const anchorId = typeof eventData.sourceEntityId === 'string' ? eventData.sourceEntityId.trim().slice(0, 80) : '';
+          if (!aid || !anchorId) return;
+          const rawType = typeof eventData.sourceType === 'string' ? eventData.sourceType : 'TREE';
+          const sourceType =
+            rawType === 'POST' || rawType === 'FENCE' || rawType === 'OTHER_VALID_WORLD_ANCHOR'
+              ? rawType
+              : 'TREE';
+          const existingLeash = this.room.activeLeashes?.get(aid);
+          if (existingLeash && existingLeash.sourceType === 'PLAYER' && existingLeash.sourceEntityId !== playerId) {
+            this.sendTo(playerId, 'ERROR', {
+              code: 'TRANSPORT_LOCKED',
+              message: 'Another explorer is currently leading this animal.',
+            });
+            return;
+          }
+          let maxCap =
+            typeof eventData.maxAnimals === 'number' && Number.isFinite(eventData.maxAnimals)
+              ? Math.max(1, Math.min(8, Math.floor(eventData.maxAnimals)))
+              : 6;
+          if (sourceType === 'POST') {
+            const post = this.room.tetherPosts?.get(anchorId);
+            if (!post) return;
+            maxCap = post.maxAnimals;
+          }
+          let currentOnAnchor = 0;
+          for (const l of (this.room.activeLeashes?.values() ?? [])) {
+            if (l.sourceType !== 'PLAYER' && l.sourceEntityId === anchorId && l.animalId !== aid) {
+              currentOnAnchor++;
+            }
+          }
+          if (currentOnAnchor >= maxCap) {
+            this.sendTo(playerId, 'ERROR', {
+              code: 'TRANSPORT_LOCKED',
+              message: 'Tether anchor capacity reached.',
+            });
+            return;
+          }
+        } else if (eventName === 'ANIMAL_UNLEASH_ONE') {
+          const aid = typeof eventData.animalId === 'string' ? eventData.animalId.trim().slice(0, 64) : '';
+          if (!aid) return;
+          const existingLeash = this.room.activeLeashes?.get(aid);
+          if (existingLeash && existingLeash.sourceType === 'PLAYER' && existingLeash.sourceEntityId !== playerId) {
+            return;
+          }
+        } else if (eventName === 'TETHER_POST_PLACE' || eventName === 'TETHER_POST_REMOVE') {
+          if (player.isDead) return;
         } else if (
           eventName === 'CART_ENTER_REQUEST' ||
           eventName === 'CART_EXIT_REQUEST' ||

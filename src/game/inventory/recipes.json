@@ -653,6 +653,18 @@
     ]
   },
   {
+    "id": "recipe-tether-post",
+    "resultItemId": "tether-post",
+    "resultCount": 1,
+    "category": "camp",
+    "station": "hand",
+    "craftingTimeSec": 0.45,
+    "ingredients": [
+      { "itemId": "wood", "count": 3 },
+      { "itemId": "stone", "count": 1 }
+    ]
+  },
+  {
     "id": "recipe-saddle",
     "resultItemId": "saddle",
     "resultCount": 1,

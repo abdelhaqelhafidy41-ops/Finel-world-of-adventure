@@ -2129,7 +2129,9 @@ export default function App() {
             canToggleTouchControlsWithController={baseShowMobileControls}
             hideTouchWithController={controllerSettings.hideTouchControlsWhenControllerConnected}
             onToggleHideTouchWithController={handleToggleHideTouchWithController}
-            onTransportAction={(action) => engineRef.current?.triggerTransportAction(action)}
+            onTransportAction={(action, targetId) =>
+              engineRef.current?.triggerTransportAction(action, targetId)
+            }
           />
 
           {((showMobileControls && activeModal === 'none') ||
@@ -2158,7 +2160,9 @@ export default function App() {
               }
               onToggleBuildMode={() => engineRef.current?.toggleBuildMode()}
               onOpenStructureManage={() => engineRef.current?.openStructureManageModal()}
-              onTransportAction={(action) => engineRef.current?.triggerTransportAction(action)}
+              onTransportAction={(action, targetId) =>
+                engineRef.current?.triggerTransportAction(action, targetId)
+              }
               onCanvasTap={(x, y) => engineRef.current?.handleScreenTap(x, y)}
             />
           )}

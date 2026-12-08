@@ -466,6 +466,8 @@ public class LanMultiplayerServer {
         final Map<String, JSONObject> villagesDev = new LinkedHashMap<>();
         final Map<String, JSONObject> tamedAnimals = new LinkedHashMap<>();
         final Map<String, JSONObject> carts = new LinkedHashMap<>();
+        final Map<String, JSONObject> tetherPosts = new LinkedHashMap<>();
+        final Map<String, JSONObject> activeLeashes = new LinkedHashMap<>();
         final Map<String, Set<String>> perPlayerPickups = new LinkedHashMap<>();
     }
 
@@ -1040,6 +1042,18 @@ public class LanMultiplayerServer {
         }
         ws.put("carts", cartsArr);
 
+        JSONArray postsArr = new JSONArray();
+        for (JSONObject p : room.tetherPosts.values()) {
+            postsArr.put(new JSONObject(p.toString()));
+        }
+        ws.put("tetherPosts", postsArr);
+
+        JSONArray leashesArr = new JSONArray();
+        for (JSONObject l : room.activeLeashes.values()) {
+            leashesArr.put(new JSONObject(l.toString()));
+        }
+        ws.put("activeLeashes", leashesArr);
+
         JSONArray droppedArr = new JSONArray();
         for (JSONObject d : room.droppedItems.values()) {
             droppedArr.put(new JSONObject(d.toString()));
@@ -1415,10 +1429,154 @@ public class LanMultiplayerServer {
                     String aid = data.optString("animalId", "");
                     if (!aid.isEmpty()) {
                         JSONObject rec = upsertLanTamedAnimal(aid, data, playerId);
+                        boolean locked = data.optBoolean("locked", false);
                         if (rec != null) {
-                            boolean locked = data.optBoolean("locked", false);
                             rec.put("leaderPlayerId", locked ? playerId : JSONObject.NULL);
                             if (locked) rec.put("hasHalter", true);
+                        }
+                        if (locked) {
+                            String leashId = data.optString("leashId", "").trim();
+                            if (leashId.isEmpty()) leashId = "leash_" + now + "_" + aid;
+                            if (leashId.length() > 64) leashId = leashId.substring(0, 64);
+                            JSONObject leash = new JSONObject();
+                            leash.put("leashId", leashId);
+                            leash.put("animalId", aid);
+                            leash.put("sourceType", "PLAYER");
+                            leash.put("sourceEntityId", playerId);
+                            JSONObject ap = new JSONObject();
+                            ap.put("x", 0.0);
+                            ap.put("y", 0.0);
+                            ap.put("z", 0.0);
+                            leash.put("attachmentPoint", ap);
+                            leash.put("ropeLength", 6.5);
+                            leash.put("ownerPlayerId", playerId);
+                            leash.put("createdAt", now);
+                            leash.put("anchorLabel", "Player Hand");
+                            leash.put("anchorLabelAr", "يد اللاعب");
+                            room.activeLeashes.put(aid, leash);
+                        } else {
+                            room.activeLeashes.remove(aid);
+                        }
+                    }
+                    break;
+                }
+                case "ANIMAL_TETHER_ANCHOR": {
+                    String aid = data.optString("animalId", "").trim();
+                    if (aid.length() > 64) aid = aid.substring(0, 64);
+                    String anchorId = data.optString("sourceEntityId", "").trim();
+                    if (anchorId.length() > 80) anchorId = anchorId.substring(0, 80);
+                    if (aid.isEmpty() || anchorId.isEmpty()) break;
+                    String rawType = data.optString("sourceType", "TREE");
+                    String sourceType = ("POST".equals(rawType) || "FENCE".equals(rawType) || "OTHER_VALID_WORLD_ANCHOR".equals(rawType))
+                            ? rawType
+                            : "TREE";
+                    JSONObject rec = upsertLanTamedAnimal(aid, data, playerId);
+                    if (rec != null) {
+                        rec.put("leaderPlayerId", JSONObject.NULL);
+                        rec.put("hasHalter", true);
+                    }
+                    String leashId = data.optString("leashId", "").trim();
+                    if (leashId.isEmpty()) leashId = "tether_" + now + "_" + aid;
+                    if (leashId.length() > 64) leashId = leashId.substring(0, 64);
+                    JSONObject leash = new JSONObject();
+                    leash.put("leashId", leashId);
+                    leash.put("animalId", aid);
+                    leash.put("sourceType", sourceType);
+                    leash.put("sourceEntityId", anchorId);
+                    JSONObject ap = new JSONObject();
+                    double ax = data.optDouble("attachX", 0.0);
+                    double ay = data.optDouble("attachY", 0.0);
+                    double az = data.optDouble("attachZ", 0.0);
+                    double nx = data.optDouble("normalX", 0.0);
+                    double nz = data.optDouble("normalZ", 0.0);
+                    ap.put("x", Double.isFinite(ax) ? ax : 0.0);
+                    ap.put("y", Double.isFinite(ay) ? ay : 0.0);
+                    ap.put("z", Double.isFinite(az) ? az : 0.0);
+                    ap.put("normalX", Double.isFinite(nx) ? nx : 0.0);
+                    ap.put("normalZ", Double.isFinite(nz) ? nz : 0.0);
+                    leash.put("attachmentPoint", ap);
+                    double ropeLen = data.optDouble("ropeLength", 6.5);
+                    leash.put("ropeLength", Double.isFinite(ropeLen) ? ropeLen : 6.5);
+                    leash.put("ownerPlayerId", playerId);
+                    leash.put("createdAt", now);
+                    double aRad = data.optDouble("anchorRadius", 0.25);
+                    leash.put("anchorRadius", Double.isFinite(aRad) ? aRad : 0.25);
+                    leash.put("anchorLabel", data.optString("anchorLabel", "Anchor"));
+                    leash.put("anchorLabelAr", data.optString("anchorLabelAr", "مرساة"));
+                    room.activeLeashes.put(aid, leash);
+                    break;
+                }
+                case "ANIMAL_UNLEASH_ONE": {
+                    String aid = data.optString("animalId", "").trim();
+                    if (aid.length() > 64) aid = aid.substring(0, 64);
+                    if (aid.isEmpty()) break;
+                    JSONObject existing = room.activeLeashes.get(aid);
+                    if (existing != null) {
+                        if ("PLAYER".equals(existing.optString("sourceType", ""))
+                                && !playerId.equals(existing.optString("sourceEntityId", ""))) {
+                            break;
+                        }
+                        room.activeLeashes.remove(aid);
+                    }
+                    JSONObject rec = room.tamedAnimals.get(aid);
+                    if (rec != null) {
+                        String curLeader = optNullableString(rec, "leaderPlayerId");
+                        if (curLeader == null || playerId.equals(curLeader)) {
+                            rec.put("leaderPlayerId", JSONObject.NULL);
+                        }
+                    }
+                    break;
+                }
+                case "ANIMAL_RELEASE_ALL": {
+                    Iterator<Map.Entry<String, JSONObject>> it = room.activeLeashes.entrySet().iterator();
+                    while (it.hasNext()) {
+                        Map.Entry<String, JSONObject> entry = it.next();
+                        JSONObject l = entry.getValue();
+                        if (l != null && "PLAYER".equals(l.optString("sourceType", ""))
+                                && playerId.equals(l.optString("sourceEntityId", ""))) {
+                            String aid = entry.getKey();
+                            it.remove();
+                            JSONObject rec = room.tamedAnimals.get(aid);
+                            if (rec != null && playerId.equals(optNullableString(rec, "leaderPlayerId"))) {
+                                rec.put("leaderPlayerId", JSONObject.NULL);
+                            }
+                        }
+                    }
+                    break;
+                }
+                case "TETHER_POST_PLACE": {
+                    String postId = data.optString("postId", "").trim();
+                    if (postId.length() > 64) postId = postId.substring(0, 64);
+                    if (postId.isEmpty()) break;
+                    int maxAnimals = Math.max(1, Math.min(8, data.optInt("maxAnimals", 4)));
+                    JSONObject post = new JSONObject();
+                    post.put("postId", postId);
+                    double px = data.optDouble("x", 0.0);
+                    double py = data.optDouble("y", 0.0);
+                    double pz = data.optDouble("z", 0.0);
+                    double pyaw = data.optDouble("yaw", 0.0);
+                    post.put("x", Double.isFinite(px) ? px : 0.0);
+                    post.put("y", Double.isFinite(py) ? py : 0.0);
+                    post.put("z", Double.isFinite(pz) ? pz : 0.0);
+                    post.put("yaw", Double.isFinite(pyaw) ? pyaw : 0.0);
+                    post.put("ownerPlayerId", playerId);
+                    post.put("maxAnimals", maxAnimals);
+                    post.put("createdAt", now);
+                    room.tetherPosts.put(postId, post);
+                    break;
+                }
+                case "TETHER_POST_REMOVE": {
+                    String postId = data.optString("postId", "").trim();
+                    if (postId.length() > 64) postId = postId.substring(0, 64);
+                    if (postId.isEmpty()) break;
+                    if (room.tetherPosts.remove(postId) != null) {
+                        Iterator<Map.Entry<String, JSONObject>> it = room.activeLeashes.entrySet().iterator();
+                        while (it.hasNext()) {
+                            JSONObject l = it.next().getValue();
+                            if (l != null && "POST".equals(l.optString("sourceType", ""))
+                                    && postId.equals(l.optString("sourceEntityId", ""))) {
+                                it.remove();
+                            }
                         }
                     }
                     break;
@@ -1509,6 +1667,7 @@ public class LanMultiplayerServer {
                                 animal.put("hasHarness", true);
                                 animal.put("leaderPlayerId", JSONObject.NULL);
                             }
+                            room.activeLeashes.remove(aid);
                         } else {
                             JSONArray nextArr = new JSONArray();
                             for (int i = 0; i < hitchedArr.length(); i++) {
@@ -1803,6 +1962,25 @@ public class LanMultiplayerServer {
                     animal.put("leaderPlayerId", JSONObject.NULL);
                     changed = true;
                 }
+            }
+            boolean releasedLeashes = false;
+            Iterator<Map.Entry<String, JSONObject>> leashIt = room.activeLeashes.entrySet().iterator();
+            while (leashIt.hasNext()) {
+                JSONObject l = leashIt.next().getValue();
+                if (l != null && "PLAYER".equals(l.optString("sourceType", ""))
+                        && playerId.equals(l.optString("sourceEntityId", ""))) {
+                    leashIt.remove();
+                    releasedLeashes = true;
+                    changed = true;
+                }
+            }
+            if (releasedLeashes && broadcastEvents && !sessions.isEmpty()) {
+                JSONObject relEnv = new JSONObject();
+                relEnv.put("event", "ANIMAL_RELEASE_ALL");
+                relEnv.put("data", new JSONObject());
+                relEnv.put("actorId", playerId);
+                relEnv.put("serverTimestamp", now);
+                broadcast("GAME_EVENT", playerId, relEnv, null);
             }
             for (JSONObject cart : room.carts.values()) {
                 String[] seats = ensureLanCartSeats(cart);
@@ -2363,6 +2541,22 @@ public class LanMultiplayerServer {
                             }
                         }
                         r.carts.put(cid, copy);
+                    }
+                }
+                JSONArray tpa = savedState.optJSONArray("tetherPosts");
+                if (tpa != null) for (int i = 0; i < tpa.length(); i++) {
+                    JSONObject obj = tpa.optJSONObject(i);
+                    if (obj != null && !obj.optString("postId", "").isEmpty()) {
+                        r.tetherPosts.put(obj.optString("postId"), new JSONObject(obj.toString()));
+                    }
+                }
+                JSONArray ala = savedState.optJSONArray("activeLeashes");
+                if (ala != null) for (int i = 0; i < ala.length(); i++) {
+                    JSONObject obj = ala.optJSONObject(i);
+                    if (obj != null && !obj.optString("animalId", "").isEmpty()
+                            && !"PLAYER".equals(obj.optString("sourceType", ""))
+                            && !obj.optString("sourceEntityId", "").isEmpty()) {
+                        r.activeLeashes.put(obj.optString("animalId"), new JSONObject(obj.toString()));
                     }
                 }
                 JSONArray de = savedState.optJSONArray("deadEntities");
@@ -4024,6 +4218,16 @@ public class LanMultiplayerServer {
                                 if (seatIdx == 0 && playerId.equals(optNullableString(rec, "leaderPlayerId"))) {
                                     rec.put("leaderPlayerId", JSONObject.NULL);
                                 }
+                                if (room.activeLeashes.remove(aid) != null) {
+                                    JSONObject ulData = new JSONObject();
+                                    ulData.put("animalId", aid);
+                                    JSONObject ulEnv = new JSONObject();
+                                    ulEnv.put("event", "ANIMAL_UNLEASH_ONE");
+                                    ulEnv.put("data", ulData);
+                                    ulEnv.put("actorId", playerId);
+                                    ulEnv.put("serverTimestamp", now);
+                                    broadcast("GAME_EVENT", playerId, ulEnv, null);
+                                }
                                 writeLanAnimalSeats(rec, seats);
                             }
 
@@ -4064,6 +4268,7 @@ public class LanMultiplayerServer {
                         }
 
                         if ("ANIMAL_LEASH_LOCK".equals(ev) && eventData.optBoolean("locked", false)) {
+                            if (player.isDead) return;
                             String aid = eventData.optString("animalId", "").trim();
                             if (aid.length() > 64) aid = aid.substring(0, 64);
                             JSONObject rec = aid.isEmpty() ? null : room.tamedAnimals.get(aid);
@@ -4081,14 +4286,86 @@ public class LanMultiplayerServer {
                                     return;
                                 }
                             }
+                            JSONObject existingLeash = aid.isEmpty() ? null : room.activeLeashes.get(aid);
                             String existingLeader = optNullableString(rec, "leaderPlayerId");
-                            if (existingLeader != null && !playerId.equals(existingLeader)) {
+                            if ((existingLeash != null && "PLAYER".equals(existingLeash.optString("sourceType", ""))
+                                    && !playerId.equals(existingLeash.optString("sourceEntityId", "")))
+                                    || (existingLeader != null && !playerId.equals(existingLeader))) {
                                 JSONObject err = new JSONObject();
                                 err.put("code", "TRANSPORT_LOCKED");
                                 err.put("message", "Another explorer is already leading this animal.");
                                 sendTo(playerId, "ERROR", err);
                                 return;
                             }
+                            if (!aid.isEmpty()) {
+                                int heldCount = 0;
+                                for (JSONObject l : room.activeLeashes.values()) {
+                                    if (l != null && "PLAYER".equals(l.optString("sourceType", ""))
+                                            && playerId.equals(l.optString("sourceEntityId", ""))
+                                            && !aid.equals(l.optString("animalId", ""))) {
+                                        heldCount++;
+                                    }
+                                }
+                                if (heldCount >= 4) {
+                                    JSONObject err = new JSONObject();
+                                    err.put("code", "TRANSPORT_LOCKED");
+                                    err.put("message", "Maximum number of simultaneously led animals reached.");
+                                    sendTo(playerId, "ERROR", err);
+                                    return;
+                                }
+                            }
+                        } else if ("ANIMAL_TETHER_ANCHOR".equals(ev)) {
+                            if (player.isDead) return;
+                            String aid = eventData.optString("animalId", "").trim();
+                            if (aid.length() > 64) aid = aid.substring(0, 64);
+                            String anchorId = eventData.optString("sourceEntityId", "").trim();
+                            if (anchorId.length() > 80) anchorId = anchorId.substring(0, 80);
+                            if (aid.isEmpty() || anchorId.isEmpty()) return;
+                            String rawType = eventData.optString("sourceType", "TREE");
+                            String sourceType = ("POST".equals(rawType) || "FENCE".equals(rawType) || "OTHER_VALID_WORLD_ANCHOR".equals(rawType))
+                                    ? rawType
+                                    : "TREE";
+                            JSONObject existingLeash = room.activeLeashes.get(aid);
+                            if (existingLeash != null && "PLAYER".equals(existingLeash.optString("sourceType", ""))
+                                    && !playerId.equals(existingLeash.optString("sourceEntityId", ""))) {
+                                JSONObject err = new JSONObject();
+                                err.put("code", "TRANSPORT_LOCKED");
+                                err.put("message", "Another explorer is currently leading this animal.");
+                                sendTo(playerId, "ERROR", err);
+                                return;
+                            }
+                            int maxCap = Math.max(1, Math.min(8, eventData.optInt("maxAnimals", 6)));
+                            if ("POST".equals(sourceType)) {
+                                JSONObject post = room.tetherPosts.get(anchorId);
+                                if (post == null) return;
+                                maxCap = Math.max(1, post.optInt("maxAnimals", 4));
+                            }
+                            int currentOnAnchor = 0;
+                            for (JSONObject l : room.activeLeashes.values()) {
+                                if (l != null && !"PLAYER".equals(l.optString("sourceType", ""))
+                                        && anchorId.equals(l.optString("sourceEntityId", ""))
+                                        && !aid.equals(l.optString("animalId", ""))) {
+                                    currentOnAnchor++;
+                                }
+                            }
+                            if (currentOnAnchor >= maxCap) {
+                                JSONObject err = new JSONObject();
+                                err.put("code", "TRANSPORT_LOCKED");
+                                err.put("message", "Tether anchor capacity reached.");
+                                sendTo(playerId, "ERROR", err);
+                                return;
+                            }
+                        } else if ("ANIMAL_UNLEASH_ONE".equals(ev)) {
+                            String aid = eventData.optString("animalId", "").trim();
+                            if (aid.length() > 64) aid = aid.substring(0, 64);
+                            if (aid.isEmpty()) return;
+                            JSONObject existingLeash = room.activeLeashes.get(aid);
+                            if (existingLeash != null && "PLAYER".equals(existingLeash.optString("sourceType", ""))
+                                    && !playerId.equals(existingLeash.optString("sourceEntityId", ""))) {
+                                return;
+                            }
+                        } else if ("TETHER_POST_PLACE".equals(ev) || "TETHER_POST_REMOVE".equals(ev)) {
+                            if (player.isDead) return;
                         } else if ("CART_ENTER_REQUEST".equals(ev) || "CART_EXIT_REQUEST".equals(ev) || "CART_DRIVER_LOCK".equals(ev)) {
                             boolean isExit = "CART_EXIT_REQUEST".equals(ev)
                                     || ("CART_DRIVER_LOCK".equals(ev) && !eventData.optBoolean("locked", false));

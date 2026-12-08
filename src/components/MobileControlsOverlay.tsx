@@ -75,7 +75,7 @@ interface MobileControlsOverlayProps {
   onToggleBuildMode?: () => void;
   onOpenStructureManage?: () => void;
   transportActions?: TransportHudActionButton[];
-  onTransportAction?: (action: TransportActionKind) => void;
+  onTransportAction?: (action: TransportActionKind, targetId?: string) => void;
 }
 
 interface ActiveDragState {

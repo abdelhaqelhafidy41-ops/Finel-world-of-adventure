@@ -618,6 +618,18 @@ export class RemotePlayersManager {
     return Array.from(this.entities.values()).map((e) => e.networkEntityId);
   }
 
+  public getRemotePlayerLeashHandWorldPosition(
+    playerId: string,
+    handSide: 'left' | 'right',
+    slotIndex: number,
+    out: THREE.Vector3,
+  ): boolean {
+    const entity = this.entities.get(playerId);
+    if (!entity || entity.isDead) return false;
+    entity.character.getLeashHandWorldPosition(handSide, slotIndex, out);
+    return true;
+  }
+
   public setPartyState(party: PartyRecord | null): void {
     const memberById = new Map<string, { markerIndex: number; markerColor: string }>();
     if (party) {
