@@ -10,8 +10,15 @@ import type { UnifiedPlayerInput, WorldCollider } from '../types';
 import type { Animal } from './Animal';
 import {
   getAnimalDefinition,
+  getAnimalLocomotionProfile,
   getAnimalSeatLayout,
 } from './AnimalDefinitions';
+import {
+  type TerrainAlignmentSample,
+  sampleTerrainAlignment,
+  stepJumpStateMachine,
+  triggerAnimalJump,
+} from './AnimalLocomotion';
 import { stepAnimalStamina } from './AnimalStaminaSystem';
 import { computeCargoWeightKg } from './AnimalCargoHelper';
 import type { WildlifeManager } from './WildlifeManager';
@@ -68,12 +75,23 @@ export interface MountedSeatPose {
   spineLean: number;
   cameraEyeLift: number;
   cameraDistanceFactor: number;
+  mountPitch: number;
+  mountRoll: number;
+  mountTurnRate: number;
+  landingCompression: number;
+  mountBlend: number;
 }
 
 const _saddleVec = new THREE.Vector3();
 const _forward = new THREE.Vector3();
 const _right = new THREE.Vector3();
 const _moveDir = new THREE.Vector3();
+const _mountAlignSample: TerrainAlignmentSample = {
+  groundY: 0,
+  pitch: 0,
+  roll: 0,
+  aheadSlope: 0,
+};
 
 function normalizeAngle(rad: number): number {
   let a = rad;
@@ -92,6 +110,8 @@ export class AnimalMountSystem {
   private grounded = true;
   private stepAccum = 0;
   private swimEnterLock = false;
+  private elapsedAccum = 0;
+  private mountBlendTimer = 0;
 
   constructor(wildlife: WildlifeManager, callbacks: MountSystemCallbacks) {
     this.wildlife = wildlife;
@@ -143,7 +163,10 @@ export class AnimalMountSystem {
     if (!animal) return { ok: false, reason: 'not_found' };
     if (animal.isDead) return { ok: false, reason: 'dead' };
     if (animal.ageStage === 'young') return { ok: false, reason: 'young' };
-    if (!animal.hasCapability('rideable') || !animal.hasCapability('canCarryPlayer')) {
+    if (
+      !animal.hasCapability('canRide') &&
+      (!animal.hasCapability('rideable') || !animal.hasCapability('canCarryPlayer'))
+    ) {
       return { ok: false, reason: 'not_rideable' };
     }
     if (animal.cartId !== null) {
@@ -184,7 +207,10 @@ export class AnimalMountSystem {
       if (!animal) return { ok: false, reason: 'not_found' };
       if (animal.isDead) return { ok: false, reason: 'dead' };
       if (animal.ageStage === 'young') return { ok: false, reason: 'young' };
-      if (!animal.hasCapability('rideable') || !animal.hasCapability('canCarryPlayer')) {
+      if (
+        !animal.hasCapability('canRide') &&
+        (!animal.hasCapability('rideable') || !animal.hasCapability('canCarryPlayer'))
+      ) {
         return { ok: false, reason: 'not_rideable' };
       }
       if (animal.cartId !== null) return { ok: false, reason: 'already_hitched' };
@@ -225,6 +251,10 @@ export class AnimalMountSystem {
     this.verticalVel = 0;
     this.grounded = true;
     this.stepAccum = 0;
+    this.mountBlendTimer = 0.22;
+    animal.locomotionCtrl.jumpPhase = 'none';
+    animal.locomotionCtrl.jumpTimer = 0;
+    animal.locomotionCtrl.landingCompression = 0;
     this.swimEnterLock = animal.position.y < WATER_LEVEL - 0.3;
     return {
       ok: true,
@@ -242,6 +272,7 @@ export class AnimalMountSystem {
   }
 
   public restoreMountedAnimalId(animalId: string | null, localPlayerId: string): void {
+    this.mountBlendTimer = 0;
     if (!animalId) {
       this.activeMountId = null;
       this.activeSeatIndex = -1;
@@ -269,7 +300,12 @@ export class AnimalMountSystem {
     this.activeSeatIndex = -1;
     this.verticalVel = 0;
     this.grounded = true;
+    this.mountBlendTimer = 0;
     if (!animal) return null;
+
+    animal.altitude = 0;
+    animal.locomotionCtrl.jumpPhase = 'none';
+    animal.locomotionCtrl.landingCompression = 0;
 
     const release = animal.releaseSeat(localPlayerId);
     if (animal.getOccupiedSeatCount() === 0) {
@@ -296,12 +332,14 @@ export class AnimalMountSystem {
 
   public computeSafeDismountPosition(animal: Animal, seatIndex = 0): THREE.Vector3 {
     const def = getAnimalDefinition(animal.species);
+    const profile = getAnimalLocomotionProfile(animal.species);
     const sideDist = Math.max(1.25, def.mountOffset.dismountSideOffset * animal.scale);
     const rightX = Math.cos(animal.yaw);
     const rightZ = -Math.sin(animal.yaw);
     const backX = -Math.sin(animal.yaw);
     const backZ = -Math.cos(animal.yaw);
-    const preferRight = seatIndex > 0;
+    const baseRight = profile.mountingSide === 'right';
+    const preferRight = seatIndex > 0 ? !baseRight : baseRight;
 
     const candidates: Array<[number, number]> = preferRight
       ? [
@@ -311,28 +349,32 @@ export class AnimalMountSystem {
           [-backX * (sideDist + 0.35), -backZ * (sideDist + 0.35)],
         ]
       : [
-          [-rightX * sideDist, -rightZ * sideDist], // left side standard dismount
-          [rightX * sideDist, rightZ * sideDist],   // right side fallback
+          [-rightX * sideDist, -rightZ * sideDist],
+          [rightX * sideDist, rightZ * sideDist],
           [backX * (sideDist + 0.35), backZ * (sideDist + 0.35)],
           [-backX * (sideDist + 0.35), -backZ * (sideDist + 0.35)],
         ];
 
-    for (let i = 0; i < candidates.length; i++) {
-      const cx = animal.position.x + candidates[i][0];
-      const cz = animal.position.z + candidates[i][1];
-      if (Math.hypot(cx, cz) > PLAYABLE_RADIUS - 2) continue;
-      const gY = groundHeightAt(cx, cz);
-      const bY = sampleWalkableBridgeHeight(
-        cx,
-        cz,
-        animal.position.y,
-        this.callbacks.queryCollidersNear(cx, cz),
-      );
-      const surfY = bY !== null ? Math.max(gY, bY) : gY;
-      const slope = groundSlopeAt(cx, cz);
-      if (slope > 0.85 && bY === null) continue;
-      if (this.isPointInsideObstacle(cx, surfY + 0.4, cz)) continue;
-      return new THREE.Vector3(cx, surfY, cz);
+    // First pass: prefer dry, walkable spots clear of obstacles and water
+    for (let allowWaterPass = 0; allowWaterPass < 2; allowWaterPass++) {
+      for (let i = 0; i < candidates.length; i++) {
+        const cx = animal.position.x + candidates[i][0];
+        const cz = animal.position.z + candidates[i][1];
+        if (Math.hypot(cx, cz) > PLAYABLE_RADIUS - 2) continue;
+        const gY = groundHeightAt(cx, cz);
+        const bY = sampleWalkableBridgeHeight(
+          cx,
+          cz,
+          animal.position.y,
+          this.callbacks.queryCollidersNear(cx, cz),
+        );
+        const surfY = bY !== null ? Math.max(gY, bY) : gY;
+        if (allowWaterPass === 0 && surfY < WATER_LEVEL - 0.32 && bY === null) continue;
+        const slope = groundSlopeAt(cx, cz);
+        if (slope > 0.85 && bY === null) continue;
+        if (this.isPointInsideObstacle(cx, surfY + 0.4, cz)) continue;
+        return new THREE.Vector3(cx, surfY, cz);
+      }
     }
 
     const gFallback = groundHeightAt(animal.position.x, animal.position.z);
@@ -371,9 +413,20 @@ export class AnimalMountSystem {
     pullTeamCount = 1,
     cartLoadFraction = 0,
     localPlayerId?: string,
+    elapsedTime?: number,
   ): MountedSeatPose | null {
     const animal = this.getActiveMount();
     if (!animal) return null;
+
+    const clampedDt = Math.min(0.08, Math.max(0.001, dt));
+    this.elapsedAccum =
+      elapsedTime !== undefined && Number.isFinite(elapsedTime)
+        ? elapsedTime
+        : this.elapsedAccum + clampedDt;
+    if (this.mountBlendTimer > 0) {
+      this.mountBlendTimer = Math.max(0, this.mountBlendTimer - clampedDt);
+    }
+    const mountBlend = 1 - Math.min(1, this.mountBlendTimer / 0.22);
 
     const resolvedSeatIndex = localPlayerId
       ? animal.getPlayerSeatIndex(localPlayerId)
@@ -388,9 +441,12 @@ export class AnimalMountSystem {
     const role: MountSeatRole = seatIndex === 0 ? 'driver' : 'passenger';
     const seatLayout = getAnimalSeatLayout(animal.species, seatIndex);
     const def = getAnimalDefinition(animal.species);
+    const profile = getAnimalLocomotionProfile(animal.species);
 
     // Passenger Seat (>= 1) never steers, accelerates, or drains mount stamina: passively rides behind driver
     if (role === 'passenger') {
+      const pColliders = this.callbacks.queryCollidersNear(animal.position.x, animal.position.z);
+      animal.syncTransportVisuals(clampedDt, this.elapsedAccum, pColliders, cartLoadFraction, 'near');
       animal.getSeatWorldPosition(seatIndex, _saddleVec);
       const horizSpeed = Math.hypot(animal.velocity.x, animal.velocity.z);
       const gSurf = groundHeightAt(animal.position.x, animal.position.z);
@@ -412,11 +468,15 @@ export class AnimalMountSystem {
         spineLean: seatLayout.riderSpineLean,
         cameraEyeLift: seatLayout.firstPersonEyeLift * animal.scale - 1.55,
         cameraDistanceFactor: seatLayout.cameraDistanceFactor,
+        mountPitch: animal.locomotionCtrl.terrainPitch,
+        mountRoll: animal.locomotionCtrl.terrainRoll,
+        mountTurnRate: animal.locomotionCtrl.visualTurnRate,
+        landingCompression: animal.locomotionCtrl.landingCompression,
+        mountBlend,
       };
     }
 
     animal.isRemotelyDrivenMount = false;
-    const clampedDt = Math.min(0.08, Math.max(0.001, dt));
 
     // Camera-relative movement direction
     _forward.set(-Math.sin(cameraYaw), 0, -Math.cos(cameraYaw));
@@ -430,20 +490,18 @@ export class AnimalMountSystem {
     const hasMove = analogMag > 0.04;
     if (hasMove) _moveDir.normalize();
 
+    const nearColliders = this.callbacks.queryCollidersNear(animal.position.x, animal.position.z);
     const groundNow = groundHeightAt(animal.position.x, animal.position.z);
     const bridgeNow = sampleWalkableBridgeHeight(
       animal.position.x,
       animal.position.z,
       animal.position.y,
-      this.callbacks.queryCollidersNear(animal.position.x, animal.position.z),
+      nearColliders,
     );
     const surfNow = bridgeNow !== null ? Math.max(groundNow, bridgeNow) : groundNow;
     const slopeNow = bridgeNow !== null ? 0 : groundSlopeAt(animal.position.x, animal.position.z);
     const waterDepth = Math.max(0, WATER_LEVEL - surfNow);
     const inWater = animal.hasCapability('swimmable') && waterDepth > 0.55;
-    if (!animal.hasCapability('swimmable') && waterDepth > 0.95) {
-      // Non-swimmable mount refuses deep water, stops smoothly at edge
-    }
 
     const packKg = computeCargoWeightKg(animal.packInventory, this.callbacks.getCategory);
     const packMax = Math.max(1, animal.getMaxCargoKg());
@@ -469,6 +527,35 @@ export class AnimalMountSystem {
       this.callbacks.onAnimalExhausted?.(animal);
     }
 
+    // Slope speed factor along mount heading
+    sampleTerrainAlignment(
+      animal.position.x,
+      animal.position.z,
+      animal.yaw,
+      Math.max(0.55, animal.traits.bodyRadius * 1.15),
+      Math.max(0.32, animal.traits.bodyRadius * 0.65),
+      surfNow,
+      !this.grounded,
+      inWater,
+      false,
+      nearColliders,
+      _mountAlignSample,
+    );
+    const slopeSpeedMult =
+      _mountAlignSample.aheadSlope > 0.05
+        ? THREE.MathUtils.lerp(
+            1,
+            profile.gaitProfile.uphillFactor,
+            Math.min(1, _mountAlignSample.aheadSlope / 0.6),
+          )
+        : _mountAlignSample.aheadSlope < -0.05
+          ? THREE.MathUtils.lerp(
+              1,
+              profile.gaitProfile.downhillFactor,
+              Math.min(1, -_mountAlignSample.aheadSlope / 0.6),
+            )
+          : 1.0;
+
     // Saddle slightly smooths turning & rider control feel
     const saddleTurnBonus = animal.hasSaddle ? 1.15 : 0.9;
     const saddleSpeedBonus = animal.hasSaddle ? 1.04 : 0.96;
@@ -476,7 +563,8 @@ export class AnimalMountSystem {
     if (hasMove) {
       const targetYaw = Math.atan2(_moveDir.x, _moveDir.z);
       const diff = normalizeAngle(targetYaw - animal.yaw);
-      const maxTurn = staminaRes.effectiveTurnSpeed * saddleTurnBonus * clampedDt;
+      const airTurnMult = this.grounded ? 1.0 : 0.42;
+      const maxTurn = staminaRes.effectiveTurnSpeed * saddleTurnBonus * airTurnMult * clampedDt;
       const appliedTurn = Math.max(-maxTurn, Math.min(maxTurn, diff * Math.min(1, clampedDt * 8)));
       animal.yaw = normalizeAngle(animal.yaw + appliedTurn);
       animal.turnRate = appliedTurn / clampedDt;
@@ -485,6 +573,7 @@ export class AnimalMountSystem {
       const desiredSpeed =
         staminaRes.effectiveSpeed *
         saddleSpeedBonus *
+        slopeSpeedMult *
         analogMag *
         (Math.abs(diff) > 1.35 ? 0.45 : 1.0);
       const fx = Math.sin(animal.yaw);
@@ -494,7 +583,7 @@ export class AnimalMountSystem {
       animal.velocity.z += (fz * desiredSpeed - animal.velocity.z) * blend;
     } else {
       animal.turnRate = THREE.MathUtils.damp(animal.turnRate, 0, 10, clampedDt);
-      const decel = 1 - Math.exp(-9.5 * clampedDt);
+      const decel = 1 - Math.exp(-profile.deceleration * clampedDt);
       animal.velocity.x += (0 - animal.velocity.x) * decel;
       animal.velocity.z += (0 - animal.velocity.z) * decel;
       if (Math.hypot(animal.velocity.x, animal.velocity.z) < 0.05) {
@@ -503,17 +592,29 @@ export class AnimalMountSystem {
       }
     }
 
-    // Jumping
+    animal.locomotionCtrl.visualTurnRate = THREE.MathUtils.damp(
+      animal.locomotionCtrl.visualTurnRate,
+      animal.turnRate,
+      10,
+      clampedDt,
+    );
+
+    // Jumping with 6-stage animation linkage
     if (
       input.jump &&
       this.grounded &&
       !inWater &&
       def.canJump &&
       !animal.staminaState.exhausted &&
-      animal.staminaState.stamina >= 8
+      animal.staminaState.stamina >= 8 &&
+      animal.locomotionCtrl.jumpCooldownTimer <= 0
     ) {
       this.verticalVel = def.jumpStrength;
       this.grounded = false;
+      triggerAnimalJump(animal.locomotionCtrl, profile, def.jumpStrength, true);
+      animal.locomotionCtrl.jumpPhase = 'takeoff';
+      animal.locomotionCtrl.jumpTimer = 0;
+      animal.locomotionCtrl.jumpVerticalVel = def.jumpStrength;
       animal.staminaState.stamina = Math.max(0, animal.staminaState.stamina - 6);
       this.callbacks.onMountJump?.(animal);
     }
@@ -555,12 +656,13 @@ export class AnimalMountSystem {
     }
 
     // Vertical integration & water buoyancy
+    const postColliders = this.callbacks.queryCollidersNear(animal.position.x, animal.position.z);
     const postGround = groundHeightAt(animal.position.x, animal.position.z);
     const postBridge = sampleWalkableBridgeHeight(
       animal.position.x,
       animal.position.z,
       animal.position.y,
-      this.callbacks.queryCollidersNear(animal.position.x, animal.position.z),
+      postColliders,
     );
     const postSurf = postBridge !== null ? Math.max(postGround, postBridge) : postGround;
     const postDepth = Math.max(0, WATER_LEVEL - postSurf);
@@ -568,11 +670,20 @@ export class AnimalMountSystem {
 
     if (animal.hasCapability('swimmable') && postDepth > 0.62) {
       animal.blackboard.inWater = true;
+      animal.blackboard.airborne = false;
       this.swimEnterLock = true;
       const targetWaterY = Math.max(postSurf, swimSurfaceY);
       this.verticalVel = 0;
       animal.position.y = THREE.MathUtils.damp(animal.position.y, targetWaterY, 10, clampedDt);
+      animal.altitude = 0;
       this.grounded = false;
+      animal.locomotionCtrl.jumpPhase = 'none';
+      animal.locomotionCtrl.landingCompression = THREE.MathUtils.damp(
+        animal.locomotionCtrl.landingCompression,
+        0,
+        12,
+        clampedDt,
+      );
     } else {
       if (this.swimEnterLock && postDepth <= 0.62) {
         this.swimEnterLock = false;
@@ -580,21 +691,45 @@ export class AnimalMountSystem {
       animal.blackboard.inWater = postDepth > 0.14;
       if (!this.grounded) {
         this.verticalVel -= 24.5 * clampedDt;
-        animal.position.y += this.verticalVel * clampedDt;
-        if (animal.position.y <= postSurf) {
+        const nextY = animal.position.y + this.verticalVel * clampedDt;
+        if (nextY <= postSurf) {
           animal.position.y = postSurf;
+          animal.altitude = 0;
           if (this.verticalVel < -4.5) {
             this.callbacks.onMountLand?.(animal, postDepth > 0.14);
           }
+          const impactComp = Math.min(0.4, Math.abs(this.verticalVel) / 14);
+          animal.locomotionCtrl.jumpPhase = 'landing';
+          animal.locomotionCtrl.jumpTimer = 0.09;
+          animal.locomotionCtrl.landingCompression = Math.max(
+            animal.locomotionCtrl.landingCompression,
+            impactComp,
+          );
+          animal.locomotionCtrl.jumpCooldownTimer = profile.jumpCooldown;
+          animal.locomotionCtrl.jumpVerticalVel = 0;
           this.verticalVel = 0;
           this.grounded = true;
+          animal.blackboard.airborne = false;
+        } else {
+          animal.position.y = nextY;
+          animal.altitude = Math.max(0, nextY - postSurf);
+          animal.blackboard.airborne = true;
+          animal.locomotionCtrl.jumpVerticalVel = this.verticalVel;
+          animal.locomotionCtrl.jumpPhase =
+            this.verticalVel > 1.2 ? 'airborne' : 'descent';
         }
       } else {
         animal.position.y = THREE.MathUtils.damp(animal.position.y, postSurf, 22, clampedDt);
+        animal.altitude = 0;
+        animal.blackboard.airborne = false;
+        // Advance landing/recovery cushion cleanly after touchdown
+        const jumpRes = stepJumpStateMachine(animal.locomotionCtrl, profile, 0, clampedDt, 24.5);
+        animal.locomotionCtrl.landingCompression = jumpRes.groundedNow
+          ? animal.locomotionCtrl.landingCompression
+          : 0;
       }
     }
 
-    animal.altitude = 0;
     animal.behaviorState = animal.staminaState.exhausted ? 'exhausted' : 'mounted';
 
     // Hoof / step audio cadence
@@ -607,6 +742,9 @@ export class AnimalMountSystem {
         this.callbacks.onMountStep?.(animal, staminaRes.canSprint, animal.blackboard.inWater);
       }
     }
+
+    // Synchronize animal rig BEFORE computing seat world position (zero 1-frame saddle lag!)
+    animal.syncTransportVisuals(clampedDt, this.elapsedAccum, postColliders, cartLoadFraction, 'near');
 
     // Compute exact rider seat point from rig anchor or AnimalDefinition mountOffset
     animal.getSeatWorldPosition(seatIndex, _saddleVec);
@@ -631,6 +769,11 @@ export class AnimalMountSystem {
       spineLean: seatLayout.riderSpineLean,
       cameraEyeLift: seatLayout.firstPersonEyeLift * animal.scale - 1.55,
       cameraDistanceFactor: seatLayout.cameraDistanceFactor,
+      mountPitch: animal.locomotionCtrl.terrainPitch,
+      mountRoll: animal.locomotionCtrl.terrainRoll,
+      mountTurnRate: animal.locomotionCtrl.visualTurnRate,
+      landingCompression: animal.locomotionCtrl.landingCompression,
+      mountBlend,
     };
   }
 

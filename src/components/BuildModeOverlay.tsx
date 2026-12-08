@@ -119,6 +119,36 @@ export const BuildModeOverlay: React.FC<BuildModeOverlayProps> = ({
     : '';
 
   const reasonText = t.buildReasonLabels[buildMode.validationReason];
+  const footprintCols = Math.max(1, buildMode.footprintCols ?? selectedBlueprint?.gridWidth ?? 1);
+  const footprintRows = Math.max(1, buildMode.footprintRows ?? selectedBlueprint?.gridDepth ?? 1);
+
+  const renderFootprintBadge = () => (
+    <span
+      data-testid="build-footprint-grid-badge"
+      className="px-1.5 py-0.5 rounded-md bg-[#15241c] border border-white/15 text-[10px] font-mono-num font-semibold text-[#d7e6da] inline-flex items-center gap-1.5 shrink-0"
+      title={`${t.buildFootprintLabel}: ${footprintCols}×${footprintRows}`}
+    >
+      <span
+        dir="ltr"
+        className="inline-grid gap-[2px]"
+        style={{
+          gridTemplateColumns: `repeat(${Math.min(4, footprintCols)}, 6px)`,
+        }}
+      >
+        {Array.from({ length: Math.min(16, footprintCols * footprintRows) }).map((_, idx) => (
+          <span
+            key={idx}
+            className={`w-[6px] h-[6px] rounded-[1px] ${
+              buildMode.validPlacement ? 'bg-[#4ade80]' : 'bg-[#f87171]'
+            }`}
+          />
+        ))}
+      </span>
+      <span dir="ltr">
+        {footprintCols}×{footprintRows}
+      </span>
+    </span>
+  );
 
   const handleCyclePermission = () => {
     const idx = PERMISSION_SCOPES.indexOf(defaultPermission);
@@ -207,6 +237,7 @@ export const BuildModeOverlay: React.FC<BuildModeOverlayProps> = ({
                   ? t.buildValidPlacement
                   : `${t.buildInvalidPlacement}: ${reasonText}`}
               </span>
+              {renderFootprintBadge()}
               {buildMode.snappedToId && (
                 <span className="px-1.5 py-0.5 rounded-md bg-[#1d312a] border border-[#7dd3fc]/50 text-[#bae6fd] text-[10px] font-semibold">
                   {t.buildSnappedBadge}
@@ -562,6 +593,7 @@ export const BuildModeOverlay: React.FC<BuildModeOverlayProps> = ({
                     ? t.buildValidPlacement
                     : `${t.buildInvalidPlacement}: ${reasonText}`}
                 </span>
+                {renderFootprintBadge()}
                 {buildMode.snappedToId && (
                   <span className="px-1.5 py-0.5 rounded-md bg-[#1d312a] border border-[#7dd3fc]/50 text-[#bae6fd] text-[10px] font-semibold">
                     {t.buildSnappedBadge}

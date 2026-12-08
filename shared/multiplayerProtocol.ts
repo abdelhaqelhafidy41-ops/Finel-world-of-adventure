@@ -703,11 +703,14 @@ export const ANIMAL_SEAT_CAPACITIES: Record<string, number> = {
   dromedary: 2,
   elephant: 2,
   ox: 1,
+  musk_ox: 1,
   bull: 1,
   water_buffalo: 1,
   reindeer: 1,
   elk: 1,
   moose: 1,
+  goat: 1,
+  ibex: 1,
   zebra: 1,
   giraffe: 1,
 };
@@ -946,6 +949,10 @@ export interface SyncedEntityDelta {
   z: number;
   yaw: number;
   state: string;
+  vx?: number;
+  vz?: number;
+  animState?: string;
+  grounded?: boolean;
   hp?: number;
   maxHp?: number;
   isDead?: boolean;
@@ -1143,6 +1150,10 @@ export interface RoomBuildingState {
   y?: number;
   z?: number;
   yaw?: number;
+  scale?: { x: number; y: number; z: number };
+  gridWidth?: number;
+  gridDepth?: number;
+  structuralConnections?: string[];
   updatedBy?: string;
   updatedAtMs: number;
 }
@@ -1280,9 +1291,37 @@ export interface PartyStateSnapshot {
   outgoingInvites: PartyInviteRecord[];
 }
 
+export type ServerBuildingCollisionCategory =
+  | 'foundation'
+  | 'floor'
+  | 'wall'
+  | 'pillar'
+  | 'roof'
+  | 'roof_accessory'
+  | 'stairs'
+  | 'house'
+  | 'farm'
+  | 'furniture'
+  | 'prop';
+
+export type ServerRoofAssemblyRole =
+  | 'full'
+  | 'half_a'
+  | 'half_b'
+  | 'ridge'
+  | 'end'
+  | 'accessory';
+
 export interface ServerBuildingSpec {
   id: string;
   maxHp: number;
+  width?: number;
+  depth?: number;
+  height?: number;
+  gridWidth?: number;
+  gridDepth?: number;
+  collisionCategory?: ServerBuildingCollisionCategory;
+  roofAssemblyRole?: ServerRoofAssemblyRole;
   upgradeToId?: string;
   storageCapacity?: number;
   hasDoor?: boolean;
@@ -1291,71 +1330,266 @@ export interface ServerBuildingSpec {
 }
 
 export const SERVER_BUILDING_SPECS: Record<string, ServerBuildingSpec> = {
-  'wood-foundation': { id: 'wood-foundation', maxHp: 240, upgradeToId: 'stone-foundation' },
-  'stone-foundation': { id: 'stone-foundation', maxHp: 420 },
-  'wood-floor': { id: 'wood-floor', maxHp: 180 },
-  'wood-wall': { id: 'wood-wall', maxHp: 220, upgradeToId: 'stone-wall' },
-  'stone-wall': { id: 'stone-wall', maxHp: 440, upgradeToId: 'reinforced-wall' },
-  'reinforced-wall': { id: 'reinforced-wall', maxHp: 760 },
-  'wood-half-wall': { id: 'wood-half-wall', maxHp: 150 },
-  'timber-pillar': { id: 'timber-pillar', maxHp: 200 },
-  'pitched-roof': { id: 'pitched-roof', maxHp: 240 },
-  'stone-gable-roof': { id: 'stone-gable-roof', maxHp: 420 },
-  'wood-flat-roof': { id: 'wood-flat-roof', maxHp: 220 },
-  'stone-flat-roof': { id: 'stone-flat-roof', maxHp: 400 },
-  'wood-sloped-roof': { id: 'wood-sloped-roof', maxHp: 240 },
-  'tile-sloped-roof': { id: 'tile-sloped-roof', maxHp: 360 },
-  'corner-roof': { id: 'corner-roof', maxHp: 240 },
-  'stone-corner-roof': { id: 'stone-corner-roof', maxHp: 390 },
-  'hip-roof': { id: 'hip-roof', maxHp: 260 },
-  'stone-hip-roof': { id: 'stone-hip-roof', maxHp: 430 },
-  'small-roof': { id: 'small-roof', maxHp: 160 },
-  'large-roof': { id: 'large-roof', maxHp: 620 },
-  'roof-ridge': { id: 'roof-ridge', maxHp: 180 },
-  'roof-edge': { id: 'roof-edge', maxHp: 150 },
-  'roof-cap': { id: 'roof-cap', maxHp: 180 },
-  'roof-beam': { id: 'roof-beam', maxHp: 240 },
-  'roof-overhang': { id: 'roof-overhang', maxHp: 190 },
-  'roof-trim': { id: 'roof-trim', maxHp: 220 },
-  'wood-stairs': { id: 'wood-stairs', maxHp: 220 },
-  'wide-wood-stairs': { id: 'wide-wood-stairs', maxHp: 280 },
-  'narrow-wood-stairs': { id: 'narrow-wood-stairs', maxHp: 180 },
-  'stone-stairs': { id: 'stone-stairs', maxHp: 450 },
-  'corner-stairs': { id: 'corner-stairs', maxHp: 260 },
-  'short-stairs': { id: 'short-stairs', maxHp: 160 },
-  'stair-railing': { id: 'stair-railing', maxHp: 140 },
-  'small-house': { id: 'small-house', maxHp: 520, hasDoor: true, upgradeToId: 'medium-house' },
-  'medium-house': { id: 'medium-house', maxHp: 850, hasDoor: true, upgradeToId: 'large-house' },
-  'large-house': { id: 'large-house', maxHp: 1350, hasDoor: true },
-  'log-cabin': { id: 'log-cabin', maxHp: 640, hasDoor: true },
-  'storage-building': { id: 'storage-building', maxHp: 620, hasDoor: true, storageCapacity: 20 },
-  'craft-workshop': { id: 'craft-workshop', maxHp: 780, hasDoor: true },
-  'defensive-wall': { id: 'defensive-wall', maxHp: 680 },
-  watchtower: { id: 'watchtower', maxHp: 980 },
-  'wooden-door': { id: 'wooden-door', maxHp: 220, hasDoor: true, upgradeToId: 'reinforced-door' },
-  'reinforced-door': { id: 'reinforced-door', maxHp: 540, hasDoor: true },
-  'framed-window': { id: 'framed-window', maxHp: 200 },
-  'timber-gate': { id: 'timber-gate', maxHp: 360, hasDoor: true },
-  'wooden-chest': { id: 'wooden-chest', maxHp: 220, storageCapacity: 12, upgradeToId: 'reinforced-storage-box' },
-  'reinforced-storage-box': { id: 'reinforced-storage-box', maxHp: 480, storageCapacity: 20 },
-  'build-workbench': { id: 'build-workbench', maxHp: 240 },
-  'build-crafting-table': { id: 'build-crafting-table', maxHp: 280 },
-  'build-forge': { id: 'build-forge', maxHp: 520 },
-  'build-furnace': { id: 'build-furnace', maxHp: 460 },
-  'small-farm-plot': { id: 'small-farm-plot', maxHp: 160, isFarm: true, farmYieldCount: 3 },
-  'large-farm-field': { id: 'large-farm-field', maxHp: 240, isFarm: true, farmYieldCount: 6 },
-  'farm-water-trough': { id: 'farm-water-trough', maxHp: 220 },
-  'farm-chicken-coop': { id: 'farm-chicken-coop', maxHp: 280 },
-  'farm-animal-pen': { id: 'farm-animal-pen', maxHp: 340 },
-  'farm-silo-shed': { id: 'farm-silo-shed', maxHp: 440, storageCapacity: 16 },
-  'wooden-fence': { id: 'wooden-fence', maxHp: 150 },
-  'oak-bed': { id: 'oak-bed', maxHp: 180 },
-  'dining-table': { id: 'dining-table', maxHp: 150 },
-  'wooden-chair': { id: 'wooden-chair', maxHp: 120 },
-  'lantern-post': { id: 'lantern-post', maxHp: 180 },
-  'storage-shelf': { id: 'storage-shelf', maxHp: 160 },
-  'stone-fireplace': { id: 'stone-fireplace', maxHp: 400 },
+  'wood-foundation': { id: 'wood-foundation', maxHp: 240, width: 3.6, depth: 3.6, height: 0.45, gridWidth: 1, gridDepth: 1, collisionCategory: 'foundation', upgradeToId: 'stone-foundation' },
+  'stone-foundation': { id: 'stone-foundation', maxHp: 420, width: 3.6, depth: 3.6, height: 0.45, gridWidth: 1, gridDepth: 1, collisionCategory: 'foundation' },
+  'wood-floor': { id: 'wood-floor', maxHp: 180, width: 3.6, depth: 3.6, height: 0.24, gridWidth: 1, gridDepth: 1, collisionCategory: 'floor' },
+  'wood-wall': { id: 'wood-wall', maxHp: 220, width: 3.6, depth: 0.34, height: 3.0, gridWidth: 1, gridDepth: 1, collisionCategory: 'wall', upgradeToId: 'stone-wall' },
+  'stone-wall': { id: 'stone-wall', maxHp: 440, width: 3.6, depth: 0.42, height: 3.0, gridWidth: 1, gridDepth: 1, collisionCategory: 'wall', upgradeToId: 'reinforced-wall' },
+  'reinforced-wall': { id: 'reinforced-wall', maxHp: 760, width: 3.6, depth: 0.46, height: 3.0, gridWidth: 1, gridDepth: 1, collisionCategory: 'wall' },
+  'wood-half-wall': { id: 'wood-half-wall', maxHp: 150, width: 3.6, depth: 0.3, height: 1.5, gridWidth: 1, gridDepth: 1, collisionCategory: 'wall' },
+  'timber-pillar': { id: 'timber-pillar', maxHp: 200, width: 0.45, depth: 0.45, height: 3.0, gridWidth: 1, gridDepth: 1, collisionCategory: 'pillar' },
+  'pitched-roof': { id: 'pitched-roof', maxHp: 240, width: 3.6, depth: 3.6, height: 1.6, gridWidth: 1, gridDepth: 1, collisionCategory: 'roof', roofAssemblyRole: 'full' },
+  'stone-gable-roof': { id: 'stone-gable-roof', maxHp: 420, width: 3.6, depth: 3.6, height: 1.6, gridWidth: 1, gridDepth: 1, collisionCategory: 'roof', roofAssemblyRole: 'full' },
+  'wood-flat-roof': { id: 'wood-flat-roof', maxHp: 220, width: 3.6, depth: 3.6, height: 0.28, gridWidth: 1, gridDepth: 1, collisionCategory: 'roof', roofAssemblyRole: 'full' },
+  'stone-flat-roof': { id: 'stone-flat-roof', maxHp: 400, width: 3.6, depth: 3.6, height: 0.32, gridWidth: 1, gridDepth: 1, collisionCategory: 'roof', roofAssemblyRole: 'full' },
+  'wood-sloped-roof': { id: 'wood-sloped-roof', maxHp: 240, width: 3.6, depth: 3.6, height: 1.6, gridWidth: 1, gridDepth: 1, collisionCategory: 'roof', roofAssemblyRole: 'full' },
+  'tile-sloped-roof': { id: 'tile-sloped-roof', maxHp: 360, width: 3.6, depth: 3.6, height: 1.6, gridWidth: 1, gridDepth: 1, collisionCategory: 'roof', roofAssemblyRole: 'full' },
+  'corner-roof': { id: 'corner-roof', maxHp: 240, width: 3.6, depth: 3.6, height: 1.6, gridWidth: 1, gridDepth: 1, collisionCategory: 'roof', roofAssemblyRole: 'full' },
+  'stone-corner-roof': { id: 'stone-corner-roof', maxHp: 390, width: 3.6, depth: 3.6, height: 1.6, gridWidth: 1, gridDepth: 1, collisionCategory: 'roof', roofAssemblyRole: 'full' },
+  'hip-roof': { id: 'hip-roof', maxHp: 260, width: 3.6, depth: 3.6, height: 1.6, gridWidth: 1, gridDepth: 1, collisionCategory: 'roof', roofAssemblyRole: 'full' },
+  'stone-hip-roof': { id: 'stone-hip-roof', maxHp: 430, width: 3.6, depth: 3.6, height: 1.6, gridWidth: 1, gridDepth: 1, collisionCategory: 'roof', roofAssemblyRole: 'full' },
+  'small-roof': { id: 'small-roof', maxHp: 160, width: 1.8, depth: 1.8, height: 0.9, gridWidth: 1, gridDepth: 1, collisionCategory: 'roof', roofAssemblyRole: 'full' },
+  'large-roof': { id: 'large-roof', maxHp: 620, width: 7.2, depth: 7.2, height: 2.2, gridWidth: 2, gridDepth: 2, collisionCategory: 'roof', roofAssemblyRole: 'full' },
+  'large-gable-roof-2x2': { id: 'large-gable-roof-2x2', maxHp: 660, width: 7.2, depth: 7.2, height: 2.8, gridWidth: 2, gridDepth: 2, collisionCategory: 'roof', roofAssemblyRole: 'full' },
+  'large-gable-roof-half-a': { id: 'large-gable-roof-half-a', maxHp: 340, width: 3.6, depth: 7.2, height: 2.8, gridWidth: 1, gridDepth: 2, collisionCategory: 'roof', roofAssemblyRole: 'half_a' },
+  'large-gable-roof-half-b': { id: 'large-gable-roof-half-b', maxHp: 340, width: 3.6, depth: 7.2, height: 2.8, gridWidth: 1, gridDepth: 2, collisionCategory: 'roof', roofAssemblyRole: 'half_b' },
+  'large-roof-ridge-2x2': { id: 'large-roof-ridge-2x2', maxHp: 280, width: 0.78, depth: 7.2, height: 0.52, gridWidth: 1, gridDepth: 2, collisionCategory: 'roof_accessory', roofAssemblyRole: 'ridge' },
+  'large-roof-end-2x2': { id: 'large-roof-end-2x2', maxHp: 310, width: 7.2, depth: 0.44, height: 2.8, gridWidth: 2, gridDepth: 1, collisionCategory: 'roof_accessory', roofAssemblyRole: 'end' },
+  'roof-ridge': { id: 'roof-ridge', maxHp: 180, width: 0.65, depth: 3.6, height: 0.45, gridWidth: 1, gridDepth: 1, collisionCategory: 'roof_accessory', roofAssemblyRole: 'ridge' },
+  'roof-edge': { id: 'roof-edge', maxHp: 150, width: 3.6, depth: 0.45, height: 0.4, gridWidth: 1, gridDepth: 1, collisionCategory: 'roof_accessory', roofAssemblyRole: 'accessory' },
+  'roof-cap': { id: 'roof-cap', maxHp: 180, width: 3.6, depth: 0.36, height: 1.6, gridWidth: 1, gridDepth: 1, collisionCategory: 'roof_accessory', roofAssemblyRole: 'end' },
+  'roof-beam': { id: 'roof-beam', maxHp: 240, width: 3.6, depth: 0.4, height: 0.65, gridWidth: 1, gridDepth: 1, collisionCategory: 'roof_accessory', roofAssemblyRole: 'accessory' },
+  'roof-overhang': { id: 'roof-overhang', maxHp: 190, width: 3.6, depth: 1.4, height: 0.75, gridWidth: 1, gridDepth: 1, collisionCategory: 'roof_accessory', roofAssemblyRole: 'accessory' },
+  'roof-trim': { id: 'roof-trim', maxHp: 220, width: 3.6, depth: 0.42, height: 0.55, gridWidth: 1, gridDepth: 1, collisionCategory: 'roof_accessory', roofAssemblyRole: 'accessory' },
+  'wood-stairs': { id: 'wood-stairs', maxHp: 220, width: 3.6, depth: 3.6, height: 3.15, gridWidth: 1, gridDepth: 1, collisionCategory: 'stairs' },
+  'wide-wood-stairs': { id: 'wide-wood-stairs', maxHp: 280, width: 3.6, depth: 3.6, height: 3.15, gridWidth: 1, gridDepth: 1, collisionCategory: 'stairs' },
+  'narrow-wood-stairs': { id: 'narrow-wood-stairs', maxHp: 180, width: 1.8, depth: 3.6, height: 3.15, gridWidth: 1, gridDepth: 1, collisionCategory: 'stairs' },
+  'stone-stairs': { id: 'stone-stairs', maxHp: 450, width: 3.6, depth: 3.6, height: 3.15, gridWidth: 1, gridDepth: 1, collisionCategory: 'stairs' },
+  'corner-stairs': { id: 'corner-stairs', maxHp: 260, width: 3.6, depth: 3.6, height: 3.15, gridWidth: 1, gridDepth: 1, collisionCategory: 'stairs' },
+  'short-stairs': { id: 'short-stairs', maxHp: 160, width: 3.6, depth: 1.8, height: 1.45, gridWidth: 1, gridDepth: 1, collisionCategory: 'stairs' },
+  'stair-railing': { id: 'stair-railing', maxHp: 140, width: 0.25, depth: 3.6, height: 1.15, gridWidth: 1, gridDepth: 1, collisionCategory: 'wall' },
+  'small-house': { id: 'small-house', maxHp: 520, width: 6.2, depth: 5.6, height: 5.2, collisionCategory: 'house', hasDoor: true, upgradeToId: 'medium-house' },
+  'medium-house': { id: 'medium-house', maxHp: 850, width: 8.4, depth: 7.4, height: 6.2, collisionCategory: 'house', hasDoor: true, upgradeToId: 'large-house' },
+  'large-house': { id: 'large-house', maxHp: 1350, width: 10.6, depth: 8.8, height: 7.4, collisionCategory: 'house', hasDoor: true },
+  'log-cabin': { id: 'log-cabin', maxHp: 640, width: 6.8, depth: 6.2, height: 5.4, collisionCategory: 'house', hasDoor: true },
+  'storage-building': { id: 'storage-building', maxHp: 620, width: 6.6, depth: 5.4, height: 5.0, collisionCategory: 'house', hasDoor: true, storageCapacity: 20 },
+  'craft-workshop': { id: 'craft-workshop', maxHp: 780, width: 7.4, depth: 6.0, height: 5.4, collisionCategory: 'house', hasDoor: true },
+  'defensive-wall': { id: 'defensive-wall', maxHp: 680, width: 4.4, depth: 1.1, height: 3.6, collisionCategory: 'wall' },
+  watchtower: { id: 'watchtower', maxHp: 980, width: 4.2, depth: 4.2, height: 7.4, collisionCategory: 'prop' },
+  'wooden-door': { id: 'wooden-door', maxHp: 220, width: 3.6, depth: 0.36, height: 3.0, gridWidth: 1, gridDepth: 1, collisionCategory: 'wall', hasDoor: true, upgradeToId: 'reinforced-door' },
+  'reinforced-door': { id: 'reinforced-door', maxHp: 540, width: 3.6, depth: 0.44, height: 3.0, gridWidth: 1, gridDepth: 1, collisionCategory: 'wall', hasDoor: true },
+  'framed-window': { id: 'framed-window', maxHp: 200, width: 3.6, depth: 0.36, height: 3.0, gridWidth: 1, gridDepth: 1, collisionCategory: 'wall' },
+  'timber-gate': { id: 'timber-gate', maxHp: 360, width: 4.2, depth: 0.5, height: 2.9, collisionCategory: 'wall', hasDoor: true },
+  'wooden-chest': { id: 'wooden-chest', maxHp: 220, width: 1.35, depth: 0.85, height: 0.85, collisionCategory: 'furniture', storageCapacity: 12, upgradeToId: 'reinforced-storage-box' },
+  'reinforced-storage-box': { id: 'reinforced-storage-box', maxHp: 480, width: 1.45, depth: 0.9, height: 0.92, collisionCategory: 'furniture', storageCapacity: 20 },
+  'build-workbench': { id: 'build-workbench', maxHp: 240, width: 2.0, depth: 1.0, height: 1.05, collisionCategory: 'furniture' },
+  'build-crafting-table': { id: 'build-crafting-table', maxHp: 280, width: 1.7, depth: 0.95, height: 1.05, collisionCategory: 'furniture' },
+  'build-forge': { id: 'build-forge', maxHp: 520, width: 2.4, depth: 1.7, height: 2.0, collisionCategory: 'furniture' },
+  'build-furnace': { id: 'build-furnace', maxHp: 460, width: 1.8, depth: 1.8, height: 2.4, collisionCategory: 'furniture' },
+  'small-farm-plot': { id: 'small-farm-plot', maxHp: 160, width: 2.6, depth: 2.6, height: 0.35, collisionCategory: 'farm', isFarm: true, farmYieldCount: 3 },
+  'large-farm-field': { id: 'large-farm-field', maxHp: 240, width: 4.8, depth: 3.6, height: 0.35, collisionCategory: 'farm', isFarm: true, farmYieldCount: 6 },
+  'farm-water-trough': { id: 'farm-water-trough', maxHp: 220, width: 2.0, depth: 1.3, height: 1.25, collisionCategory: 'furniture' },
+  'farm-chicken-coop': { id: 'farm-chicken-coop', maxHp: 280, width: 2.8, depth: 2.2, height: 1.9, collisionCategory: 'farm' },
+  'farm-animal-pen': { id: 'farm-animal-pen', maxHp: 340, width: 5.4, depth: 4.8, height: 2.2, collisionCategory: 'farm' },
+  'farm-silo-shed': { id: 'farm-silo-shed', maxHp: 440, width: 3.6, depth: 3.6, height: 2.5, collisionCategory: 'farm', storageCapacity: 16 },
+  'wooden-fence': { id: 'wooden-fence', maxHp: 150, width: 3.4, depth: 0.34, height: 1.18, collisionCategory: 'wall' },
+  'oak-bed': { id: 'oak-bed', maxHp: 180, width: 1.3, depth: 2.1, height: 0.9, collisionCategory: 'furniture' },
+  'dining-table': { id: 'dining-table', maxHp: 150, width: 1.9, depth: 1.05, height: 0.85, collisionCategory: 'furniture' },
+  'wooden-chair': { id: 'wooden-chair', maxHp: 120, width: 0.65, depth: 0.65, height: 1.0, collisionCategory: 'furniture' },
+  'lantern-post': { id: 'lantern-post', maxHp: 180, width: 0.65, depth: 0.65, height: 2.9, collisionCategory: 'furniture' },
+  'storage-shelf': { id: 'storage-shelf', maxHp: 160, width: 1.6, depth: 0.6, height: 2.05, collisionCategory: 'furniture' },
+  'stone-fireplace': { id: 'stone-fireplace', maxHp: 400, width: 2.1, depth: 1.15, height: 2.9, collisionCategory: 'furniture' },
 };
+
+function serverBoxesOverlap2D(
+  ax: number,
+  az: number,
+  ahw: number,
+  ahd: number,
+  ayaw: number,
+  bx: number,
+  bz: number,
+  bhw: number,
+  bhd: number,
+  byaw: number,
+): boolean {
+  if (ahw <= 0 || ahd <= 0 || bhw <= 0 || bhd <= 0) return false;
+  const dx = bx - ax;
+  const dz = bz - az;
+  const ac = Math.cos(ayaw);
+  const as = Math.sin(ayaw);
+  const bc = Math.cos(byaw);
+  const bs = Math.sin(byaw);
+  const axes: ReadonlyArray<readonly [number, number]> = [
+    [ac, -as],
+    [as, ac],
+    [bc, -bs],
+    [bs, bc],
+  ];
+  for (let i = 0; i < axes.length; i++) {
+    const ux = axes[i][0];
+    const uz = axes[i][1];
+    const dist = Math.abs(dx * ux + dz * uz);
+    const projA = ahw * Math.abs(ac * ux - as * uz) + ahd * Math.abs(as * ux + ac * uz);
+    const projB = bhw * Math.abs(bc * ux - bs * uz) + bhd * Math.abs(bs * ux + bc * uz);
+    if (dist >= projA + projB) return false;
+  }
+  return true;
+}
+
+export function doServerBuildingsConflict(
+  specA: ServerBuildingSpec,
+  ax: number,
+  ay: number,
+  az: number,
+  ayaw: number,
+  specB: ServerBuildingSpec,
+  b: Pick<PlayerBuiltStructureSnapshot, 'x' | 'y' | 'z' | 'yaw' | 'scale'>,
+): boolean {
+  const catA = specA.collisionCategory ?? 'prop';
+  const catB = specB.collisionCategory ?? 'prop';
+  const bScaleX = b.scale?.x && b.scale.x > 0 ? b.scale.x : 1;
+  const bScaleY = b.scale?.y && b.scale.y > 0 ? b.scale.y : 1;
+  const bScaleZ = b.scale?.z && b.scale.z > 0 ? b.scale.z : 1;
+
+  const wA = specA.width ?? 2;
+  const dA = specA.depth ?? 2;
+  const hA = specA.height ?? 1.5;
+  const wB = (specB.width ?? 2) * bScaleX;
+  const dB = (specB.depth ?? 2) * bScaleZ;
+  const hB = (specB.height ?? 1.5) * bScaleY;
+
+  const sameSpotSq = (ax - b.x) * (ax - b.x) + (ay - b.y) * (ay - b.y) + (az - b.z) * (az - b.z);
+  const restingOnTopOfB =
+    (catB === 'foundation' || catB === 'floor' || catB === 'house' || specB.id === 'wood-flat-roof' || specB.id === 'stone-flat-roof') &&
+    Math.abs(ay - (b.y + (catB === 'house' ? 0.42 : hB))) <= 0.24;
+
+  if (!restingOnTopOfB && sameSpotSq < 0.28 * 0.28) {
+    if (
+      catA === 'roof_accessory' &&
+      catB === 'roof_accessory' &&
+      specA.id !== specB.id &&
+      specA.roofAssemblyRole !== specB.roofAssemblyRole
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  const aMinY = ay + 0.08;
+  const aMaxY = ay + Math.max(0.24, hA) - 0.08;
+  const bMinY = b.y + 0.08;
+  const bMaxY = b.y + Math.max(0.24, hB) - 0.08;
+  if (aMaxY <= bMinY + 0.06 || aMinY >= bMaxY - 0.06) {
+    return false;
+  }
+
+  const hwA = wA * 0.5;
+  const hdA = dA * 0.5;
+  const hwB = wB * 0.5;
+  const hdB = dB * 0.5;
+
+  if (catA === 'roof_accessory') {
+    if (catB === 'wall' || catB === 'pillar' || catB === 'floor' || catB === 'foundation' || catB === 'roof') {
+      return false;
+    }
+    if (catB === 'roof_accessory') {
+      if (specA.roofAssemblyRole && specB.roofAssemblyRole && specA.roofAssemblyRole !== specB.roofAssemblyRole) {
+        return false;
+      }
+      return serverBoxesOverlap2D(ax, az, Math.max(0.15, hwA - 0.2), Math.max(0.15, hdA - 0.2), ayaw, b.x, b.z, Math.max(0.15, hwB - 0.2), Math.max(0.15, hdB - 0.2), b.yaw);
+    }
+  }
+  if (catB === 'roof_accessory') {
+    if (catA === 'roof' || catA === 'wall' || catA === 'pillar' || catA === 'floor' || catA === 'foundation') {
+      return false;
+    }
+  }
+
+  if (catA === 'roof') {
+    if (catB === 'wall' || catB === 'pillar') {
+      return ay < b.y + hB - 0.65 && serverBoxesOverlap2D(ax, az, Math.max(0.2, hwA - 0.22), Math.max(0.2, hdA - 0.22), ayaw, b.x, b.z, hwB, hdB, b.yaw);
+    }
+    if (catB === 'floor' || catB === 'foundation') {
+      return ay < b.y + hB - 0.22 && serverBoxesOverlap2D(ax, az, Math.max(0.2, hwA - 0.22), Math.max(0.2, hdA - 0.22), ayaw, b.x, b.z, Math.max(0.2, hwB - 0.22), Math.max(0.2, hdB - 0.22), b.yaw);
+    }
+    if (catB === 'roof') {
+      return serverBoxesOverlap2D(ax, az, Math.max(0.2, hwA - 0.24), Math.max(0.2, hdA - 0.24), ayaw, b.x, b.z, Math.max(0.2, hwB - 0.24), Math.max(0.2, hdB - 0.24), b.yaw);
+    }
+  }
+
+  if (catA === 'wall') {
+    if (catB === 'floor' || catB === 'foundation') return ay < b.y + hB - 0.22;
+    if (catB === 'roof') {
+      return ay + hA > b.y + 0.65 && serverBoxesOverlap2D(ax, az, Math.max(0.15, hwA - 0.12), Math.max(0.08, hdA), ayaw, b.x, b.z, Math.max(0.2, hwB - 0.22), Math.max(0.2, hdB - 0.22), b.yaw);
+    }
+    if (catB === 'pillar') {
+      const cos = Math.cos(ayaw);
+      const sin = Math.sin(ayaw);
+      const lx = (b.x - ax) * cos - (b.z - az) * sin;
+      if (Math.abs(lx) >= Math.max(0.9, hwA - 0.45)) return false;
+    }
+    if (catB === 'wall') {
+      const dirDot = Math.abs(Math.cos(ayaw - b.yaw));
+      if (dirDot < 0.35) {
+        const ca = Math.cos(ayaw);
+        const sa = Math.sin(ayaw);
+        const cb = Math.cos(b.yaw);
+        const sb = Math.sin(b.yaw);
+        const lxOther = (b.x - ax) * ca - (b.z - az) * sa;
+        const lxSelf = (ax - b.x) * cb - (az - b.z) * sb;
+        if (Math.abs(lxOther) >= Math.max(0.95, hwA - 0.48) || Math.abs(lxSelf) >= Math.max(0.95, hwB - 0.48)) {
+          return false;
+        }
+      }
+      return serverBoxesOverlap2D(ax, az, Math.max(0.18, hwA - 0.22), Math.max(0.1, hdA - 0.04), ayaw, b.x, b.z, Math.max(0.18, hwB - 0.22), Math.max(0.1, hdB - 0.04), b.yaw);
+    }
+  }
+
+  if (catA === 'pillar') {
+    if (catB === 'floor' || catB === 'foundation') return ay < b.y + hB - 0.22;
+    if (catB === 'wall') {
+      const cos = Math.cos(b.yaw);
+      const sin = Math.sin(b.yaw);
+      const lx = (ax - b.x) * cos - (az - b.z) * sin;
+      if (Math.abs(lx) >= Math.max(0.9, hwB - 0.45)) return false;
+    }
+    if (catB === 'roof') return ay + hA > b.y + 0.65;
+  }
+
+  if (catA === 'foundation' || catA === 'floor') {
+    if (catB === 'wall' || catB === 'pillar') {
+      return ay + hA > b.y + 0.22 && ay < b.y + hB - 0.22 ? Math.hypot(ax - b.x, az - b.z) < 1.2 : false;
+    }
+    if (catB === 'roof' || catB === 'foundation' || catB === 'floor') {
+      return serverBoxesOverlap2D(ax, az, Math.max(0.2, hwA - 0.24), Math.max(0.2, hdA - 0.24), ayaw, b.x, b.z, Math.max(0.2, hwB - 0.24), Math.max(0.2, hdB - 0.24), b.yaw);
+    }
+  }
+
+  if ((catA === 'stairs' && (catB === 'foundation' || catB === 'floor')) || (catB === 'stairs' && (catA === 'foundation' || catA === 'floor'))) {
+    return false;
+  }
+
+  if (catA === 'furniture' && (catB === 'foundation' || catB === 'floor' || catB === 'house')) {
+    return ay < b.y + (catB === 'house' ? 0.42 : hB) - 0.2;
+  }
+  if (catB === 'furniture' && (catA === 'foundation' || catA === 'floor' || catA === 'house')) {
+    return b.y < ay + (catA === 'house' ? 0.42 : hA) - 0.2;
+  }
+
+  return serverBoxesOverlap2D(
+    ax,
+    az,
+    Math.max(0.15, hwA - 0.16),
+    Math.max(0.15, hdA - 0.16),
+    ayaw,
+    b.x,
+    b.z,
+    Math.max(0.15, hwB - 0.16),
+    Math.max(0.15, hdB - 0.16),
+    b.yaw,
+  );
+}
 
 export const SERVER_CROP_SPECS: Record<
   string,
@@ -1536,6 +1770,10 @@ export interface PlayerBuiltStructureSnapshot {
   y: number;
   z: number;
   yaw: number;
+  scale?: { x: number; y: number; z: number };
+  gridWidth?: number;
+  gridDepth?: number;
+  structuralConnections?: string[];
   structureHp: number;
   maxStructureHp: number;
   ownerId: string;
@@ -2596,6 +2834,18 @@ export function validateEntitySyncBatchPayload(
     }
     if (typeof rec.tz === 'number' && Number.isFinite(rec.tz)) {
       delta.tz = round2(rec.tz);
+    }
+    if (typeof rec.vx === 'number' && Number.isFinite(rec.vx)) {
+      delta.vx = Math.max(-60, Math.min(60, round2(rec.vx)));
+    }
+    if (typeof rec.vz === 'number' && Number.isFinite(rec.vz)) {
+      delta.vz = Math.max(-60, Math.min(60, round2(rec.vz)));
+    }
+    if (typeof rec.animState === 'string' && rec.animState.length > 0 && rec.animState.length <= 24) {
+      delta.animState = rec.animState;
+    }
+    if (typeof rec.grounded === 'boolean') {
+      delta.grounded = rec.grounded;
     }
     if (typeof rec.hp === 'number' && Number.isFinite(rec.hp)) {
       delta.hp = Math.max(0, Math.round(rec.hp));

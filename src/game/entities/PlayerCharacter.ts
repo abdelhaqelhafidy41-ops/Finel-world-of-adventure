@@ -177,6 +177,49 @@ export class PlayerCharacter {
     return out;
   }
 
+  public getLeftHandWorldPosition(out: THREE.Vector3): THREE.Vector3 {
+    this.root.updateMatrixWorld(true);
+    if (!this.firstPersonMode) {
+      // Transform local left hand grip point (0, -0.445, 0.045) from leftArmPivot into world space
+      out.set(0, -0.445, 0.045);
+      this.builtRig.leftArmPivot.localToWorld(out);
+      return out;
+    }
+    const yaw = this.root.rotation.y;
+    out.set(
+      this.root.position.x - Math.cos(yaw) * 0.28 + Math.sin(yaw) * 0.35,
+      this.root.position.y + 1.13,
+      this.root.position.z + Math.sin(yaw) * 0.28 + Math.cos(yaw) * 0.35,
+    );
+    return out;
+  }
+
+  public getLeashHandWorldPosition(
+    handSide: 'left' | 'right',
+    slotOffsetIndex: number,
+    out: THREE.Vector3,
+  ): THREE.Vector3 {
+    if (handSide === 'left') {
+      this.getLeftHandWorldPosition(out);
+    } else {
+      this.getRightHandWorldPosition(out);
+    }
+    if (slotOffsetIndex > 0) {
+      const yaw = this.root.rotation.y;
+      const rightX = Math.cos(yaw);
+      const rightZ = -Math.sin(yaw);
+      const fwdX = Math.sin(yaw);
+      const fwdZ = Math.cos(yaw);
+      const latSign = handSide === 'left' ? -1 : 1;
+      const lateralOffset = latSign * (0.045 * slotOffsetIndex);
+      const forwardOffset = 0.035 * slotOffsetIndex;
+      out.x += rightX * lateralOffset + fwdX * forwardOffset;
+      out.y -= 0.02 * Math.min(2, slotOffsetIndex);
+      out.z += rightZ * lateralOffset + fwdZ * forwardOffset;
+    }
+    return out;
+  }
+
   public setLocalCrouch(crouching: boolean, dt: number): void {
     this.crouchBlend = THREE.MathUtils.damp(
       this.crouchBlend,

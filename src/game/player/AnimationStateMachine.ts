@@ -22,6 +22,11 @@ export interface MountPoseState {
   spineLean: number;
   speedRatio: number;
   hasLeadRope?: boolean;
+  mountPitch?: number;
+  mountRoll?: number;
+  mountTurnRate?: number;
+  landingCompression?: number;
+  mountBlend?: number;
 }
 
 export interface PlayerAnimationContext {
@@ -101,6 +106,11 @@ export class AnimationStateMachine {
     spineLean: 0.08,
     speedRatio: 0,
     hasLeadRope: false,
+    mountPitch: 0,
+    mountRoll: 0,
+    mountTurnRate: 0,
+    landingCompression: 0,
+    mountBlend: 1,
   };
 
   constructor() {
@@ -370,20 +380,37 @@ export class AnimationStateMachine {
         this.isUpperBodyLockedByBow() ||
         this.internal.attackTimer > 0 ||
         this.internal.gatherTimer > 0;
+      const mountBlend = THREE.MathUtils.clamp(this.mountPose.mountBlend ?? 1, 0, 1);
+      const speedClamped = Math.min(1.4, this.mountPose.speedRatio);
+      const gaitFreq = 1.0 + speedClamped * 0.45;
       const saddleBounce =
-        Math.sin(animPhaseOrWalk(this.internal)) * 0.03 * Math.min(1.2, this.mountPose.speedRatio);
-      const seatDrop = this.mountPose.inCart ? -0.22 : -0.14;
+        Math.sin(animPhaseOrWalk(this.internal) * gaitFreq) *
+        (this.mountPose.inCart ? 0.018 : 0.034) *
+        Math.min(1.2, this.mountPose.speedRatio);
+      const landingDrop = (this.mountPose.landingCompression ?? 0) * 0.14;
+      const seatDrop = (this.mountPose.inCart ? -0.22 : -0.14) * mountBlend - landingDrop;
       rig.bodyPivot.position.y = THREE.MathUtils.damp(
         rig.bodyPivot.position.y,
         seatDrop + saddleBounce,
         16,
         dt,
       );
+      const mPitch = THREE.MathUtils.clamp(this.mountPose.mountPitch ?? 0, -0.45, 0.45);
+      const mRoll = THREE.MathUtils.clamp(this.mountPose.mountRoll ?? 0, -0.35, 0.35);
+      const mTurn = THREE.MathUtils.clamp(-(this.mountPose.mountTurnRate ?? 0) * 0.038, -0.09, 0.09);
+      rig.bodyPivot.rotation.z = THREE.MathUtils.damp(
+        rig.bodyPivot.rotation.z,
+        mTurn + mRoll * 0.25,
+        12,
+        dt,
+      );
       if (!upperLocked) {
         const isPassenger = Boolean(this.mountPose.isPassenger);
         const lean =
           this.mountPose.spineLean +
-          Math.min(isPassenger ? 0.1 : 0.18, this.mountPose.speedRatio * (isPassenger ? 0.08 : 0.12));
+          Math.min(isPassenger ? 0.1 : 0.2, this.mountPose.speedRatio * (isPassenger ? 0.08 : 0.13)) -
+          mPitch * 0.28 +
+          landingDrop * 0.55;
         rig.bodyPivot.rotation.x = THREE.MathUtils.damp(rig.bodyPivot.rotation.x, lean, 14, dt);
         const armPitch = isPassenger
           ? (this.mountPose.inCart ? -0.34 : -0.44)
@@ -416,8 +443,8 @@ export class AnimationStateMachine {
           );
         }
       }
-      const targetStraddle = this.mountPose.inCart ? 0.1 : this.mountPose.straddleAngle;
-      const targetHipPitch = this.mountPose.inCart ? -1.32 : this.mountPose.hipPitch;
+      const targetStraddle = (this.mountPose.inCart ? 0.1 : this.mountPose.straddleAngle) * mountBlend;
+      const targetHipPitch = (this.mountPose.inCart ? -1.32 : this.mountPose.hipPitch) * mountBlend;
       rig.leftLegPivot.rotation.x = THREE.MathUtils.damp(
         rig.leftLegPivot.rotation.x,
         targetHipPitch,
@@ -443,6 +470,7 @@ export class AnimationStateMachine {
         dt,
       );
     } else {
+      rig.bodyPivot.rotation.z = THREE.MathUtils.damp(rig.bodyPivot.rotation.z, 0, 14, dt);
       rig.leftLegPivot.rotation.z = THREE.MathUtils.damp(rig.leftLegPivot.rotation.z, 0, 16, dt);
       rig.rightLegPivot.rotation.z = THREE.MathUtils.damp(rig.rightLegPivot.rotation.z, 0, 16, dt);
       if (this.mountPose.hasLeadRope && !this.firstPersonActive && this.internal.attackTimer <= 0 && !this.bowChargeActive && this.internal.gatherTimer <= 0) {

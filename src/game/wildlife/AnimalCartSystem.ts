@@ -9,7 +9,7 @@ import { sampleWalkableBridgeHeight } from '../world/BridgeSystem';
 import type { CartSizeClass } from './wildlifeTypes';
 import type { UnifiedPlayerInput, WorldCollider } from '../types';
 import type { Animal, AnimalPackSlot } from './Animal';
-import { getAnimalDefinition } from './AnimalDefinitions';
+import { canAnimalPullCart, getAnimalDefinition } from './AnimalDefinitions';
 import { stepAnimalStamina } from './AnimalStaminaSystem';
 import { computeCargoWeightKg } from './AnimalCargoHelper';
 import type { WildlifeManager } from './WildlifeManager';
@@ -205,15 +205,21 @@ export interface WorldCartEntity {
   yaw: number;
   pitch: number;
   roll: number;
+  hitchYaw: number;
   wheelAngle: number;
   speed: number;
   inventory: Array<AnimalPackSlot | null>;
   meshGroup: THREE.Group;
   wheelPivots: THREE.Group[];
   shaftGroup: THREE.Group;
+  traceStraps: THREE.Mesh[];
+  crossbarLocalZ: number;
+  crossbarLocalY: number;
+  crossbarHalfW: number;
   remoteTargetPos?: THREE.Vector3;
   remoteTargetYaw?: number;
   remoteTargetPitch?: number;
+  remoteTargetRoll?: number;
   remoteTargetSpeed?: number;
   hasRemoteTarget?: boolean;
 }
@@ -234,6 +240,8 @@ export interface CartDriverSeatPose {
   spineLean: number;
   cameraEyeLift: number;
   cameraDistanceFactor: number;
+  cartPitch: number;
+  cartRoll: number;
 }
 
 export interface CartEnterResult {
@@ -267,6 +275,13 @@ const _right = new THREE.Vector3();
 const _moveDir = new THREE.Vector3();
 const _seatVec = new THREE.Vector3();
 const _seatEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _strapAWorld = new THREE.Vector3();
+const _strapBWorld = new THREE.Vector3();
+const _strapALocal = new THREE.Vector3();
+const _strapBLocal = new THREE.Vector3();
+const _strapMid = new THREE.Vector3();
+const _strapDir = new THREE.Vector3();
+const _strapUnitZ = new THREE.Vector3(0, 0, 1);
 
 export function getCartSeatAssignmentsList(cart: WorldCartEntity): Array<{
   seatIndex: number;
@@ -328,9 +343,9 @@ export function computeCartSeatWorldPose(
   const layout = spec.seatLayouts[clampedIdx] ?? spec.seatLayouts[0];
   const target = out ?? new THREE.Vector3();
 
-  // Rotate bench anchor in cart local frame so pitched slopes align cleanly, then apply pelvis root offset
+  // Rotate bench anchor in cart local frame so pitched and rolled slopes align cleanly
   _seatVec.set(layout.localX, layout.localY + 0.58, layout.localZ);
-  _seatEuler.set(cart.pitch, cart.yaw, 0, 'YXZ');
+  _seatEuler.set(cart.pitch, cart.yaw, cart.roll, 'YXZ');
   _seatVec.applyEuler(_seatEuler);
 
   target.set(
@@ -387,6 +402,10 @@ function buildCartMesh(sizeClass: CartSizeClass): {
   group: THREE.Group;
   wheels: THREE.Group[];
   shafts: THREE.Group;
+  traceStraps: THREE.Mesh[];
+  crossbarLocalZ: number;
+  crossbarLocalY: number;
+  crossbarHalfW: number;
 } {
   const spec = CART_SPECS[sizeClass];
   const group = new THREE.Group();
@@ -396,6 +415,7 @@ function buildCartMesh(sizeClass: CartSizeClass): {
   const trimMat = new THREE.MeshStandardMaterial({ color: 0x5c3b22, roughness: 0.88, metalness: 0.05 });
   const ironMat = new THREE.MeshStandardMaterial({ color: 0x383c42, roughness: 0.52, metalness: 0.72 });
   const clothMat = new THREE.MeshStandardMaterial({ color: 0xd9cdb8, roughness: 0.92, metalness: 0.02 });
+  const strapMat = new THREE.MeshStandardMaterial({ color: 0x432917, roughness: 0.85, metalness: 0.08 });
 
   const bedY = spec.wheelRadius + 0.1;
 
@@ -516,11 +536,31 @@ function buildCartMesh(sizeClass: CartSizeClass): {
     new THREE.BoxGeometry(shaftOffset * 2.2, 0.06, 0.08),
     ironMat,
   );
-  crossbar.position.set(0, 0.08, shaftLen * 0.88);
+  const crossbarZ = shaftLen * 0.88;
+  crossbar.position.set(0, 0.08, crossbarZ);
   shafts.add(crossbar);
   group.add(shafts);
 
-  return { group, wheels, shafts };
+  // Pooled dynamic 3D leather trace straps (2 per max puller slot) connecting shaft/crossbar to puller harnesses
+  const traceStraps: THREE.Mesh[] = [];
+  const strapGeo = new THREE.BoxGeometry(0.028, 0.022, 1.0);
+  for (let i = 0; i < spec.maxPullers * 2; i++) {
+    const strap = new THREE.Mesh(strapGeo, strapMat);
+    strap.visible = false;
+    strap.castShadow = false;
+    group.add(strap);
+    traceStraps.push(strap);
+  }
+
+  return {
+    group,
+    wheels,
+    shafts,
+    traceStraps,
+    crossbarLocalZ: spec.bedLength * 0.5 + crossbarZ,
+    crossbarLocalY: bedY + 0.14,
+    crossbarHalfW: shaftOffset * 0.95,
+  };
 }
 
 export class AnimalCartSystem {
@@ -529,6 +569,7 @@ export class AnimalCartSystem {
   private readonly callbacks: CartSystemCallbacks;
   private readonly carts: WorldCartEntity[] = [];
   private cartRollAccum = 0;
+  private elapsedAccum = 0;
 
   constructor(
     scene: THREE.Scene,
@@ -610,18 +651,32 @@ export class AnimalCartSystem {
     const existing = this.getCartById(id);
     if (existing) return existing;
 
-    const gY = groundHeightAt(opts.x, opts.z);
+    let safeX = Number.isFinite(opts.x) ? opts.x : 0;
+    let safeZ = Number.isFinite(opts.z) ? opts.z : 4;
+    const radial = Math.hypot(safeX, safeZ);
+    if (radial > PLAYABLE_RADIUS - 3) {
+      const clampScale = (PLAYABLE_RADIUS - 3) / radial;
+      safeX *= clampScale;
+      safeZ *= clampScale;
+    }
+    const safeYaw = Number.isFinite(opts.yaw) ? opts.yaw : 0;
+
+    const gY = groundHeightAt(safeX, safeZ);
     const bY = sampleWalkableBridgeHeight(
-      opts.x,
-      opts.z,
+      safeX,
+      safeZ,
       gY,
-      this.callbacks.queryCollidersNear(opts.x, opts.z),
+      this.callbacks.queryCollidersNear(safeX, safeZ),
     );
-    const y = opts.y !== undefined && Number.isFinite(opts.y) ? opts.y : bY !== null ? Math.max(gY, bY) : gY;
+    const minSurf = bY !== null ? Math.max(gY, bY) : gY;
+    const y =
+      opts.y !== undefined && Number.isFinite(opts.y) && opts.y >= minSurf - 0.15 && opts.y <= minSurf + 120
+        ? opts.y
+        : minSurf;
 
     const built = buildCartMesh(opts.sizeClass);
-    built.group.position.set(opts.x, y, opts.z);
-    built.group.rotation.y = opts.yaw;
+    built.group.position.set(safeX, y, safeZ);
+    built.group.rotation.y = safeYaw;
     this.scene.add(built.group);
 
     const inventory = new Array<AnimalPackSlot | null>(spec.cargoSlots).fill(null);
@@ -632,35 +687,43 @@ export class AnimalCartSystem {
       }
     }
 
+    const validHitchedIds: string[] = [];
+    for (const aId of opts.hitchedAnimalIds ?? []) {
+      if (validHitchedIds.includes(aId)) continue;
+      const a = this.wildlife.getAnimalById(aId);
+      if (a && !a.isDead && a.hasCapability('cartPulling')) {
+        a.cartId = id;
+        a.leaderPlayerId = null;
+        a.hasHarness = true;
+        a.behaviorState = 'pulling_cart';
+        a.syncEquipmentToRig();
+        validHitchedIds.push(aId);
+      }
+    }
+
     const cart: WorldCartEntity = {
       id,
       sizeClass: opts.sizeClass,
       ownerPlayerId: opts.ownerPlayerId,
       driverPlayerId: null,
       seatAssignments: new Array<string | null>(spec.seatCapacity).fill(null),
-      hitchedAnimalIds: [...(opts.hitchedAnimalIds ?? [])],
-      position: new THREE.Vector3(opts.x, y, opts.z),
-      yaw: opts.yaw,
+      hitchedAnimalIds: validHitchedIds,
+      position: new THREE.Vector3(safeX, y, safeZ),
+      yaw: safeYaw,
       pitch: 0,
       roll: 0,
+      hitchYaw: safeYaw,
       wheelAngle: 0,
       speed: 0,
       inventory,
       meshGroup: built.group,
       wheelPivots: built.wheels,
       shaftGroup: built.shafts,
+      traceStraps: built.traceStraps,
+      crossbarLocalZ: built.crossbarLocalZ,
+      crossbarLocalY: built.crossbarLocalY,
+      crossbarHalfW: built.crossbarHalfW,
     };
-
-    // Re-bind any restored hitched animal references
-    for (const aId of cart.hitchedAnimalIds) {
-      const a = this.wildlife.getAnimalById(aId);
-      if (a && !a.isDead) {
-        a.cartId = cart.id;
-        a.hasHarness = true;
-        a.behaviorState = 'pulling_cart';
-        a.syncEquipmentToRig();
-      }
-    }
 
     this.carts.push(cart);
     return cart;
@@ -675,12 +738,14 @@ export class AnimalCartSystem {
     if (!cart) return { ok: false, reason: 'cart_not_found' };
     if (animal.isDead) return { ok: false, reason: 'dead' };
     if (animal.ageStage === 'young') return { ok: false, reason: 'young' };
-    if (!animal.hasCapability('cartPulling')) return { ok: false, reason: 'cannot_pull' };
+    if (!animal.hasCapability('canPullCart') && !animal.hasCapability('cartPulling')) {
+      return { ok: false, reason: 'cannot_pull' };
+    }
     if (animal.getOccupiedSeatCount() > 0) return { ok: false, reason: 'mounted' };
     if (animal.cartId && animal.cartId !== cart.id) return { ok: false, reason: 'already_hitched' };
 
     const def = getAnimalDefinition(animal.species);
-    if (!def.cartCompatibility.includes(cart.sizeClass)) {
+    if (!canAnimalPullCart(animal.species, cart.sizeClass, animal.ageStage)) {
       return { ok: false, reason: 'incompatible_cart_size' };
     }
     if (!def.defaultDomestic && animal.ownershipState === 'wild') {
@@ -900,19 +965,38 @@ export class AnimalCartSystem {
   }
 
   private computeSafeExitPosition(cart: WorldCartEntity, prevSeatIndex: number): THREE.Vector3 {
-    const sideSign = prevSeatIndex % 2 === 1 ? 1 : -1;
+    const primarySign = prevSeatIndex % 2 === 1 ? -1 : 1;
     const rightX = Math.cos(cart.yaw);
     const rightZ = -Math.sin(cart.yaw);
-    const sx = cart.position.x + rightX * 1.48 * sideSign;
-    const sz = cart.position.z + rightZ * 1.48 * sideSign;
-    const sg = groundHeightAt(sx, sz);
-    const sb = sampleWalkableBridgeHeight(
-      sx,
-      sz,
-      cart.position.y,
-      this.callbacks.queryCollidersNear(sx, sz),
-    );
-    return new THREE.Vector3(sx, sb !== null ? Math.max(sg, sb) : sg, sz);
+    const backX = -Math.sin(cart.yaw);
+    const backZ = -Math.cos(cart.yaw);
+    const spec = CART_SPECS[cart.sizeClass];
+    const sideDist = Math.max(1.38, spec.axleHalfWidth + 0.58);
+    const candidates: Array<[number, number]> = [
+      [rightX * sideDist * primarySign, rightZ * sideDist * primarySign],
+      [-rightX * sideDist * primarySign, -rightZ * sideDist * primarySign],
+      [backX * (spec.bedLength * 0.55 + 0.9), backZ * (spec.bedLength * 0.55 + 0.9)],
+    ];
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < candidates.length; i++) {
+        const sx = cart.position.x + candidates[i][0];
+        const sz = cart.position.z + candidates[i][1];
+        if (Math.hypot(sx, sz) > PLAYABLE_RADIUS - 2) continue;
+        const sg = groundHeightAt(sx, sz);
+        const sb = sampleWalkableBridgeHeight(
+          sx,
+          sz,
+          cart.position.y,
+          this.callbacks.queryCollidersNear(sx, sz),
+        );
+        const surf = sb !== null ? Math.max(sg, sb) : sg;
+        if (pass === 0 && surf < WATER_LEVEL - 0.3 && sb === null) continue;
+        if (groundSlopeAt(sx, sz) > 0.85 && sb === null) continue;
+        return new THREE.Vector3(sx, surf, sz);
+      }
+    }
+    const g = groundHeightAt(cart.position.x, cart.position.z);
+    return new THREE.Vector3(cart.position.x, Math.max(g, cart.position.y), cart.position.z);
   }
 
   private exitSeatFromCart(cart: WorldCartEntity, playerId: string): CartExitResult | null {
@@ -962,6 +1046,7 @@ export class AnimalCartSystem {
       z: number;
       yaw: number;
       pitch?: number;
+      roll?: number;
       speed?: number;
     },
   ): void {
@@ -974,13 +1059,16 @@ export class AnimalCartSystem {
     }
     cart.remoteTargetYaw = sync.yaw;
     cart.remoteTargetPitch = typeof sync.pitch === 'number' ? sync.pitch : cart.pitch;
+    cart.remoteTargetRoll = typeof sync.roll === 'number' ? sync.roll : cart.roll;
     cart.remoteTargetSpeed = typeof sync.speed === 'number' ? sync.speed : 0;
     cart.hasRemoteTarget = true;
     const dist = cart.position.distanceTo(cart.remoteTargetPos);
     if (dist > 14) {
       cart.position.copy(cart.remoteTargetPos);
       cart.yaw = sync.yaw;
+      cart.hitchYaw = sync.yaw;
       cart.pitch = cart.remoteTargetPitch;
+      cart.roll = cart.remoteTargetRoll;
     }
   }
 
@@ -988,8 +1076,10 @@ export class AnimalCartSystem {
     const row = Math.floor(teamIdx / 2);
     const rowCount = Math.min(2, teamLen - row * 2);
     const col = teamIdx % 2;
-    const lat = rowCount === 2 ? (col === 0 ? -0.68 : 0.68) : 0;
-    return { lat, row: row * (spec.hitchDistance * 0.92) };
+    const latSpacing = spec.sizeClass === 'large' ? 0.78 : 0.7;
+    const lat = rowCount === 2 ? (col === 0 ? -latSpacing : latSpacing) : 0;
+    const rowSpacing = Math.max(2.15, spec.hitchDistance * 0.94);
+    return { lat, row: row * rowSpacing };
   }
 
   private placePullerAtHitch(cart: WorldCartEntity, animal: Animal, teamIdx: number, teamLen: number): void {
@@ -1016,8 +1106,13 @@ export class AnimalCartSystem {
     localPlayerId: string,
     input: UnifiedPlayerInput,
     cameraYaw: number,
+    elapsedTime?: number,
   ): CartDriverSeatPose | null {
     const clampedDt = Math.min(0.08, Math.max(0.001, dt));
+    this.elapsedAccum =
+      elapsedTime !== undefined && Number.isFinite(elapsedTime)
+        ? elapsedTime
+        : this.elapsedAccum + clampedDt;
     let activeSeatPose: CartDriverSeatPose | null = null;
 
     for (let cIdx = 0; cIdx < this.carts.length; cIdx++) {
@@ -1041,6 +1136,13 @@ export class AnimalCartSystem {
       const localSeatIdx = cart.seatAssignments.indexOf(localPlayerId);
       const isDrivenLocally = localSeatIdx === 0 && pullers.length > 0;
       const loadFraction = this.getCartLoadFraction(cart);
+      const seatLoadMult = getCartOccupiedSeatCount(cart) * 0.06;
+      const sizeTurnMult =
+        cart.sizeClass === 'large' ? 0.56 : cart.sizeClass === 'medium' ? 0.74 : 0.95;
+      const massInertia =
+        (cart.sizeClass === 'large' ? 1.7 : cart.sizeClass === 'medium' ? 1.32 : 1.0) +
+        loadFraction * 0.75 +
+        seatLoadMult;
       let anySprint = false;
       let cDepth = Math.max(0, WATER_LEVEL - cart.position.y);
 
@@ -1095,23 +1197,68 @@ export class AnimalCartSystem {
         }
 
         const teamSpeedCap = pullers.length < spec.minPullers ? 0.55 : 1.0;
+        const accelLambda = Math.max(2.2, 6.2 / massInertia);
+        const decelLambda = Math.max(3.6, 8.2 / (0.85 + loadFraction * 0.35));
 
         if (hasMove) {
-          const targetYaw = Math.atan2(_moveDir.x, _moveDir.z);
-          const diff = normalizeAngle(targetYaw - cart.yaw);
-          const maxTurn = (Number.isFinite(teamTurnSpeed) ? teamTurnSpeed : 2.1) * clampedDt;
-          const appliedTurn = Math.max(-maxTurn, Math.min(maxTurn, diff * Math.min(1, clampedDt * 5.2)));
-          cart.yaw = normalizeAngle(cart.yaw + appliedTurn);
+          const cartFx = Math.sin(cart.yaw);
+          const cartFz = Math.cos(cart.yaw);
+          const forwardAlign = _moveDir.x * cartFx + _moveDir.z * cartFz;
+          const isBackingCommand = forwardAlign < -0.62 && cart.speed <= 1.15;
 
-          const goalSpeed =
-            (Number.isFinite(teamMinSpeed) ? teamMinSpeed : 5.5) *
-            teamSpeedCap *
-            analogMag *
-            (Math.abs(diff) > 1.3 ? 0.45 : 1.0);
-          cart.speed = THREE.MathUtils.damp(cart.speed, goalSpeed, 6.5, clampedDt);
+          if (isBackingCommand) {
+            // Controlled slow reverse without spinning or jackknifing the wagon
+            const reverseSteer = (_moveDir.x * cartFz - _moveDir.z * cartFx);
+            const reverseYawStep = THREE.MathUtils.clamp(reverseSteer, -1, 1) * 0.55 * sizeTurnMult * clampedDt;
+            cart.hitchYaw = normalizeAngle(cart.hitchYaw - reverseYawStep);
+            const maxJack = 0.52;
+            const relHitch = normalizeAngle(cart.hitchYaw - cart.yaw);
+            if (Math.abs(relHitch) > maxJack) {
+              cart.hitchYaw = normalizeAngle(cart.yaw + Math.sign(relHitch) * maxJack);
+            }
+            const revSpeed = -Math.min(1.9, (Number.isFinite(teamMinSpeed) ? teamMinSpeed : 5.0) * 0.32 * analogMag);
+            cart.speed = THREE.MathUtils.damp(cart.speed, revSpeed, accelLambda, clampedDt);
+            const axleFollow = Math.sin(normalizeAngle(cart.hitchYaw - cart.yaw)) * (cart.speed * clampedDt) / Math.max(1.4, spec.hitchDistance);
+            cart.yaw = normalizeAngle(cart.yaw - axleFollow);
+          } else {
+            const targetYaw = Math.atan2(_moveDir.x, _moveDir.z);
+            const hitchDiff = normalizeAngle(targetYaw - cart.hitchYaw);
+            const multiRowScale = pullers.length > 2 ? 0.84 : 1.0;
+            const maxTurn =
+              (Number.isFinite(teamTurnSpeed) ? teamTurnSpeed : 2.1) *
+              sizeTurnMult *
+              multiRowScale *
+              clampedDt;
+            const appliedTurn = Math.max(
+              -maxTurn,
+              Math.min(maxTurn, hitchDiff * Math.min(1, clampedDt * 4.8)),
+            );
+            cart.hitchYaw = normalizeAngle(cart.hitchYaw + appliedTurn);
+
+            // Prevent team from twisting more than +-0.62 rad relative to wagon shafts
+            const maxArticulation = 0.62;
+            const relArt = normalizeAngle(cart.hitchYaw - cart.yaw);
+            if (Math.abs(relArt) > maxArticulation) {
+              cart.hitchYaw = normalizeAngle(cart.yaw + Math.sign(relArt) * maxArticulation);
+            }
+
+            // Coupled trailer yaw follows hitch heading smoothly proportional to travel & wheelbase
+            const wheelbase = Math.max(1.5, spec.hitchDistance * 1.15);
+            const followRate = Math.min(6.5, (Math.max(0.75, Math.abs(cart.speed)) / wheelbase) * 1.85);
+            cart.yaw = dampAngle(cart.yaw, cart.hitchYaw, followRate, clampedDt);
+
+            const alignFactor = Math.abs(normalizeAngle(targetYaw - cart.yaw)) > 1.35 ? 0.5 : 1.0;
+            const goalSpeed =
+              (Number.isFinite(teamMinSpeed) ? teamMinSpeed : 5.5) *
+              teamSpeedCap *
+              analogMag *
+              alignFactor;
+            cart.speed = THREE.MathUtils.damp(cart.speed, goalSpeed, accelLambda, clampedDt);
+          }
         } else {
-          cart.speed = THREE.MathUtils.damp(cart.speed, 0, 8.0, clampedDt);
+          cart.speed = THREE.MathUtils.damp(cart.speed, 0, decelLambda, clampedDt);
           if (Math.abs(cart.speed) < 0.05) cart.speed = 0;
+          cart.hitchYaw = dampAngle(cart.hitchYaw, cart.yaw, 2.5, clampedDt);
         }
 
         const fx = Math.sin(cart.yaw);
@@ -1155,7 +1302,7 @@ export class AnimalCartSystem {
         const postSurf = postB !== null ? Math.max(postG, postB) : postG;
         cart.position.y = THREE.MathUtils.damp(cart.position.y, postSurf, 16, clampedDt);
 
-        // Rotate wheels accurately by arc distance / wheel radius
+        // Rotate wheels accurately by signed arc distance / wheel radius
         cart.wheelAngle += (cart.speed * clampedDt) / spec.wheelRadius;
         for (let w = 0; w < cart.wheelPivots.length; w++) {
           cart.wheelPivots[w].rotation.x = cart.wheelAngle;
@@ -1170,23 +1317,30 @@ export class AnimalCartSystem {
           }
         }
 
-        // Keep pulling team positioned cleanly in harness shafts without clipping
+        // Keep pulling team positioned cleanly along hitchYaw without clipping into cart or teammates
+        const hSin = Math.sin(cart.hitchYaw);
+        const hCos = Math.cos(cart.hitchYaw);
+        const pivotFwd = spec.bedLength * 0.45;
+        const pivotX = cart.position.x + fx * pivotFwd;
+        const pivotZ = cart.position.z + fz * pivotFwd;
+        const pullRadiusOffset = spec.hitchDistance - pivotFwd;
+
         for (let p = 0; p < pullers.length; p++) {
           const puller = pullers[p];
+          const prevYaw = puller.yaw;
           const { lat, row } = this.getPullerLateralAndRow(p, pullers.length, spec);
-          const fwdDist = spec.hitchDistance + row;
-          const sinY = Math.sin(cart.yaw);
-          const cosY = Math.cos(cart.yaw);
-          const tx = cart.position.x + sinY * fwdDist + cosY * lat;
-          const tz = cart.position.z + cosY * fwdDist - sinY * lat;
+          const minPullerFwd = Math.max(pullRadiusOffset + row, 0.95 + puller.traits.bodyRadius * puller.scale + row);
+          const tx = pivotX + hSin * minPullerFwd + hCos * lat;
+          const tz = pivotZ + hCos * minPullerFwd - hSin * lat;
           puller.position.x = THREE.MathUtils.damp(puller.position.x, tx, 18, clampedDt);
           puller.position.z = THREE.MathUtils.damp(puller.position.z, tz, 18, clampedDt);
           const ag = groundHeightAt(puller.position.x, puller.position.z);
+          const pullColliders = this.callbacks.queryCollidersNear(puller.position.x, puller.position.z);
           const ab = sampleWalkableBridgeHeight(
             puller.position.x,
             puller.position.z,
             puller.position.y,
-            this.callbacks.queryCollidersNear(puller.position.x, puller.position.z),
+            pullColliders,
           );
           puller.position.y = THREE.MathUtils.damp(
             puller.position.y,
@@ -1194,17 +1348,44 @@ export class AnimalCartSystem {
             18,
             clampedDt,
           );
-          puller.yaw = cart.yaw;
-          puller.velocity.set(fx * cart.speed, 0, fz * cart.speed);
+          puller.yaw = dampAngle(puller.yaw, cart.hitchYaw, 14, clampedDt);
+          puller.turnRate = normalizeAngle(puller.yaw - prevYaw) / clampedDt;
+          puller.locomotionCtrl.visualTurnRate = THREE.MathUtils.damp(
+            puller.locomotionCtrl.visualTurnRate,
+            puller.turnRate,
+            10,
+            clampedDt,
+          );
+          puller.velocity.set(hSin * cart.speed, 0, hCos * cart.speed);
           puller.behaviorState = puller.staminaState.exhausted ? 'exhausted' : 'pulling_cart';
+          puller.syncTransportVisuals(clampedDt, this.elapsedAccum, pullColliders, loadFraction, 'near');
         }
+
+        // Anti-clipping pairwise separation among multi-animal pull teams
+        this.enforcePullerTeamSpacing(pullers);
 
         // Slope pitch & roll alignment
         const frontH = groundHeightAt(cart.position.x + fx * 0.9, cart.position.z + fz * 0.9);
         const backH = groundHeightAt(cart.position.x - fx * 0.9, cart.position.z - fz * 0.9);
+        const rx = Math.cos(cart.yaw);
+        const rz = -Math.sin(cart.yaw);
+        const rightH = groundHeightAt(
+          cart.position.x + rx * spec.axleHalfWidth,
+          cart.position.z + rz * spec.axleHalfWidth,
+        );
+        const leftH = groundHeightAt(
+          cart.position.x - rx * spec.axleHalfWidth,
+          cart.position.z - rz * spec.axleHalfWidth,
+        );
         cart.pitch = THREE.MathUtils.damp(
           cart.pitch,
           THREE.MathUtils.clamp(Math.atan2(backH - frontH, 1.8), -0.35, 0.35),
+          12,
+          clampedDt,
+        );
+        cart.roll = THREE.MathUtils.damp(
+          cart.roll,
+          THREE.MathUtils.clamp(Math.atan2(rightH - leftH, spec.axleHalfWidth * 2), -0.24, 0.24),
           12,
           clampedDt,
         );
@@ -1215,9 +1396,13 @@ export class AnimalCartSystem {
         cart.position.z = THREE.MathUtils.damp(cart.position.z, cart.remoteTargetPos.z, 14, clampedDt);
         if (cart.remoteTargetYaw !== undefined) {
           cart.yaw = dampAngle(cart.yaw, cart.remoteTargetYaw, 14, clampedDt);
+          cart.hitchYaw = dampAngle(cart.hitchYaw, cart.remoteTargetYaw, 12, clampedDt);
         }
         if (cart.remoteTargetPitch !== undefined) {
           cart.pitch = THREE.MathUtils.damp(cart.pitch, cart.remoteTargetPitch, 12, clampedDt);
+        }
+        if (cart.remoteTargetRoll !== undefined) {
+          cart.roll = THREE.MathUtils.damp(cart.roll, cart.remoteTargetRoll, 12, clampedDt);
         }
         cart.speed = THREE.MathUtils.damp(cart.speed, cart.remoteTargetSpeed ?? 0, 12, clampedDt);
         anySprint = Math.abs(cart.speed) > 6.5;
@@ -1232,6 +1417,7 @@ export class AnimalCartSystem {
         cDepth = Math.max(0, WATER_LEVEL - cart.position.y);
         for (let p = 0; p < pullers.length; p++) {
           const puller = pullers[p];
+          const prevYaw = puller.yaw;
           const { lat, row } = this.getPullerLateralAndRow(p, pullers.length, spec);
           const fwdDist = spec.hitchDistance + row;
           const tx = cart.position.x + fx * fwdDist + Math.cos(cart.yaw) * lat;
@@ -1241,19 +1427,38 @@ export class AnimalCartSystem {
           const ag = groundHeightAt(puller.position.x, puller.position.z);
           puller.position.y = THREE.MathUtils.damp(puller.position.y, ag, 16, clampedDt);
           puller.yaw = cart.yaw;
+          puller.turnRate = normalizeAngle(puller.yaw - prevYaw) / clampedDt;
           puller.velocity.set(fx * cart.speed, 0, fz * cart.speed);
           puller.behaviorState = 'pulling_cart';
+          puller.syncTransportVisuals(clampedDt, this.elapsedAccum, undefined, loadFraction, 'near');
         }
       } else {
         // Stationary cart still keeps its mesh and any hitched pullers aligned & resting
         cart.speed = THREE.MathUtils.damp(cart.speed, 0, 8, clampedDt);
+        cart.hitchYaw = dampAngle(cart.hitchYaw, cart.yaw, 5, clampedDt);
         const fx = Math.sin(cart.yaw);
         const fz = Math.cos(cart.yaw);
         const frontH = groundHeightAt(cart.position.x + fx * 0.9, cart.position.z + fz * 0.9);
         const backH = groundHeightAt(cart.position.x - fx * 0.9, cart.position.z - fz * 0.9);
+        const rx = Math.cos(cart.yaw);
+        const rz = -Math.sin(cart.yaw);
+        const rightH = groundHeightAt(
+          cart.position.x + rx * spec.axleHalfWidth,
+          cart.position.z + rz * spec.axleHalfWidth,
+        );
+        const leftH = groundHeightAt(
+          cart.position.x - rx * spec.axleHalfWidth,
+          cart.position.z - rz * spec.axleHalfWidth,
+        );
         cart.pitch = THREE.MathUtils.damp(
           cart.pitch,
           THREE.MathUtils.clamp(Math.atan2(backH - frontH, 1.8), -0.35, 0.35),
+          10,
+          clampedDt,
+        );
+        cart.roll = THREE.MathUtils.damp(
+          cart.roll,
+          THREE.MathUtils.clamp(Math.atan2(rightH - leftH, spec.axleHalfWidth * 2), -0.24, 0.24),
           10,
           clampedDt,
         );
@@ -1269,6 +1474,7 @@ export class AnimalCartSystem {
           const ag = groundHeightAt(puller.position.x, puller.position.z);
           puller.position.y = THREE.MathUtils.damp(puller.position.y, ag, 14, clampedDt);
           puller.yaw = cart.yaw;
+          puller.turnRate = 0;
           puller.velocity.set(0, 0, 0);
           stepAnimalStamina({
             species: puller.species,
@@ -1284,22 +1490,26 @@ export class AnimalCartSystem {
             slope: 0,
             pullSupportCount: pullers.length,
           });
+          puller.syncTransportVisuals(clampedDt, this.elapsedAccum, undefined, loadFraction, 'near');
         }
       }
 
       cart.meshGroup.position.copy(cart.position);
-      cart.meshGroup.rotation.set(cart.pitch, cart.yaw, 0, 'YXZ');
+      cart.meshGroup.rotation.set(cart.pitch, cart.yaw, cart.roll, 'YXZ');
 
-      // Aim shafts mildly toward lead puller harness if rig is active
+      // Aim shafts toward articulated hitch heading and lead puller harness
+      const relHitchYaw = THREE.MathUtils.clamp(normalizeAngle(cart.hitchYaw - cart.yaw), -0.58, 0.58);
+      cart.shaftGroup.rotation.y = relHitchYaw * 0.55;
       if (pullers.length > 0 && pullers[0].rig) {
-        pullers[0].rig.root.position.copy(pullers[0].position);
-        pullers[0].rig.root.rotation.y = pullers[0].yaw;
         pullers[0].rig.getWorldHarnessAttachPoint(_hitchWorld);
         const hDy = _hitchWorld.y - (cart.position.y + spec.wheelRadius + 0.16);
         cart.shaftGroup.rotation.x = THREE.MathUtils.clamp(-hDy * 0.25, -0.35, 0.35);
       } else {
         cart.shaftGroup.rotation.x = 0;
       }
+
+      // Update pooled 3D leather harness trace straps between crossbar and pullers
+      this.updateCartTraceStraps(cart, pullers);
 
       // Compute local player's seat pose (whether Seat 0 Driver or Seats 1–3 Passenger)
       if (localSeatIdx !== -1 && (localSeatIdx > 0 || pullers.length > 0)) {
@@ -1320,11 +1530,95 @@ export class AnimalCartSystem {
           spineLean: poseWorld.layout.spineLean,
           cameraEyeLift: poseWorld.layout.cameraEyeLift,
           cameraDistanceFactor: poseWorld.layout.cameraDistanceFactor,
+          cartPitch: cart.pitch,
+          cartRoll: cart.roll,
         };
       }
     }
 
     return activeSeatPose;
+  }
+
+  private enforcePullerTeamSpacing(pullers: Animal[]): void {
+    for (let i = 0; i < pullers.length; i++) {
+      for (let j = i + 1; j < pullers.length; j++) {
+        const a = pullers[i];
+        const b = pullers[j];
+        const minSep = Math.max(1.1, (a.traits.bodyRadius * a.scale + b.traits.bodyRadius * b.scale) * 1.12);
+        const dx = b.position.x - a.position.x;
+        const dz = b.position.z - a.position.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq > 1e-6 && dSq < minSep * minSep) {
+          const d = Math.sqrt(dSq);
+          const corr = (minSep - d) * 0.5;
+          const nx = dx / d;
+          const nz = dz / d;
+          a.position.x -= nx * corr;
+          a.position.z -= nz * corr;
+          b.position.x += nx * corr;
+          b.position.z += nz * corr;
+        }
+      }
+    }
+  }
+
+  private updateCartTraceStraps(cart: WorldCartEntity, pullers: Animal[]): void {
+    const straps = cart.traceStraps;
+    if (!straps || straps.length === 0) return;
+
+    cart.meshGroup.updateMatrixWorld(true);
+    let strapIdx = 0;
+
+    for (let p = 0; p < pullers.length && strapIdx + 1 < straps.length; p++) {
+      const puller = pullers[p];
+      if (puller.rig) {
+        puller.rig.getWorldHarnessAttachPoint(_strapBWorld);
+      } else {
+        const def = getAnimalDefinition(puller.species);
+        const sY = Math.sin(puller.yaw);
+        const cY = Math.cos(puller.yaw);
+        const hPt = def.harnessAttachPoint;
+        _strapBWorld.set(
+          puller.position.x + (hPt.x * cY + hPt.z * sY) * puller.scale,
+          puller.position.y + hPt.y * puller.scale,
+          puller.position.z + (-hPt.x * sY + hPt.z * cY) * puller.scale,
+        );
+      }
+
+      const pRightX = Math.cos(puller.yaw);
+      const pRightZ = -Math.sin(puller.yaw);
+      const bodyHalf = Math.max(0.18, puller.traits.bodyRadius * puller.scale * 0.42);
+
+      for (const side of [-1, 1]) {
+        const strap = straps[strapIdx++];
+        if (!strap) break;
+
+        _strapALocal.set(side * cart.crossbarHalfW, cart.crossbarLocalY, cart.crossbarLocalZ);
+        _strapBLocal.set(
+          _strapBWorld.x + pRightX * side * bodyHalf,
+          _strapBWorld.y,
+          _strapBWorld.z + pRightZ * side * bodyHalf,
+        );
+        cart.meshGroup.worldToLocal(_strapBLocal);
+
+        _strapDir.subVectors(_strapBLocal, _strapALocal);
+        const len = _strapDir.length();
+        if (len < 0.08 || len > 9.0) {
+          strap.visible = false;
+          continue;
+        }
+        strap.visible = true;
+        _strapMid.addVectors(_strapALocal, _strapBLocal).multiplyScalar(0.5);
+        strap.position.copy(_strapMid);
+        strap.scale.set(1, 1, len);
+        _strapDir.divideScalar(len);
+        strap.quaternion.setFromUnitVectors(_strapUnitZ, _strapDir);
+      }
+    }
+
+    for (let i = strapIdx; i < straps.length; i++) {
+      straps[i].visible = false;
+    }
   }
 
   private resolveCartColliders(cart: WorldCartEntity): void {

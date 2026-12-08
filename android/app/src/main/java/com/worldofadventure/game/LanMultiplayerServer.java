@@ -1227,7 +1227,7 @@ public class LanMultiplayerServer {
                 case "PLAYER_BUILD_PLACE": {
                     String sid = data.optString("structureId", "");
                     String bid = data.optString("blueprintId", "");
-                    if (!sid.isEmpty() && !bid.isEmpty()) {
+                    if (!sid.isEmpty() && !bid.isEmpty() && !room.playerBuildings.containsKey(sid)) {
                         JSONObject st = new JSONObject();
                         st.put("id", sid);
                         st.put("blueprintId", bid);
@@ -1235,6 +1235,30 @@ public class LanMultiplayerServer {
                         st.put("y", data.optDouble("y", 0.0));
                         st.put("z", data.optDouble("z", 0.0));
                         st.put("yaw", data.optDouble("yaw", 0.0));
+                        if (data.has("scale") && data.optJSONObject("scale") != null) {
+                            st.put("scale", data.optJSONObject("scale"));
+                        } else if (data.has("scaleX") && data.has("scaleY") && data.has("scaleZ")) {
+                            JSONObject sc = new JSONObject();
+                            sc.put("x", data.optDouble("scaleX", 1.0));
+                            sc.put("y", data.optDouble("scaleY", 1.0));
+                            sc.put("z", data.optDouble("scaleZ", 1.0));
+                            st.put("scale", sc);
+                        }
+                        if (data.has("gridWidth")) {
+                            st.put("gridWidth", data.optInt("gridWidth", 1));
+                        }
+                        if (data.has("gridDepth")) {
+                            st.put("gridDepth", data.optInt("gridDepth", 1));
+                        }
+                        if (data.has("structuralConnections") && data.optJSONArray("structuralConnections") != null) {
+                            st.put("structuralConnections", data.optJSONArray("structuralConnections"));
+                        } else if (data.has("connectionsCsv") && !data.optString("connectionsCsv", "").isEmpty()) {
+                            JSONArray arr = new JSONArray();
+                            for (String part : data.optString("connectionsCsv", "").split(",")) {
+                                if (!part.isEmpty()) arr.put(part);
+                            }
+                            if (arr.length() > 0) st.put("structuralConnections", arr);
+                        }
                         st.put("structureHp", data.optDouble("structureHp", 100.0));
                         st.put("maxStructureHp", data.optDouble("maxStructureHp", 100.0));
                         st.put("ownerId", data.optString("ownerId", playerId));

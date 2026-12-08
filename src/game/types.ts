@@ -62,7 +62,8 @@ export interface InteractableInfo {
     | 'farm_animal'
     | 'village_board'
     | 'transport_animal'
-    | 'transport_cart';
+    | 'transport_cart'
+    | 'tether_post';
 }
 
 export type TransportActionKind =
@@ -71,6 +72,10 @@ export type TransportActionKind =
   | 'feed'
   | 'lead'
   | 'release_lead'
+  | 'tie_leash'
+  | 'unleash_one'
+  | 'release_all'
+  | 'deploy_tether_post'
   | 'equip_saddle'
   | 'equip_saddlebags'
   | 'open_cargo'
@@ -116,6 +121,32 @@ export interface TransportHudSnapshot {
     maxStamina: number;
     exhausted: boolean;
   } | null;
+  leashedAnimals?: Array<{
+    leashId: string;
+    animalId: string;
+    species: AnimalSpecies;
+    label: string;
+    labelAr: string;
+    stamina: number;
+    maxStamina: number;
+    exhausted: boolean;
+    statusKind: 'player' | 'tree' | 'post' | 'anchor';
+    statusLabel: string;
+    statusLabelAr: string;
+    sourceEntityId: string;
+    tension: number;
+    heldByLocalPlayer: boolean;
+  }>;
+  maxPlayerLeashes?: number;
+  heldLeashCount?: number;
+  nearbyLeashAnchor?: {
+    anchorId: string;
+    sourceType: 'TREE' | 'POST' | 'FENCE' | 'OTHER_VALID_WORLD_ANCHOR';
+    label: string;
+    labelAr: string;
+    attachedCount: number;
+    maxCapacity: number;
+  } | null;
   drivenCart: {
     id: string;
     sizeClass: CartSizeClass;
@@ -136,6 +167,8 @@ export interface TransportHudSnapshot {
   nearbyTargetLabel: string | null;
   nearbyTargetLabelAr: string | null;
   nearbyTargetMeta: string | null;
+  nearbyTargetAnimalId?: string | null;
+  nearbyTargetLeashStatus?: 'untethered' | 'held_by_you' | 'held_by_other' | 'tethered_world' | null;
   nearbySeatOccupied?: number;
   nearbySeatCapacity?: number;
   nearbyTargetFull?: boolean;
@@ -663,6 +696,8 @@ export interface CylinderCollider {
   radius: number;
   minY: number;
   maxY: number;
+  tag?: 'tree' | 'rock' | 'signpost' | 'post';
+  anchorId?: string;
 }
 
 export interface SphereCollider {
@@ -686,7 +721,9 @@ export interface BoxCollider {
   /** Optional continuous linear deck height along local Z (-halfD -> +halfD) for smooth arched bridges */
   slopeStartY?: number;
   slopeEndY?: number;
-  tag?: 'wall' | 'roof' | 'floor' | 'door' | 'prop';
+  tag?: 'wall' | 'roof' | 'floor' | 'door' | 'pillar' | 'prop';
+  /** Optional owning PlayerBuiltStructure ID for structural compatibility checks */
+  structureId?: string;
 }
 
 export type WorldCollider = CylinderCollider | SphereCollider | BoxCollider;

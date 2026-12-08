@@ -334,6 +334,36 @@ export class BuildingMeshFactory {
     return geo;
   }
 
+  private halfGableGeo(
+    width: number,
+    height: number,
+    depth: number,
+    peakSide: 'posX' | 'negX',
+  ): THREE.BufferGeometry {
+    const key = `halfGable:${width.toFixed(3)}:${height.toFixed(3)}:${depth.toFixed(3)}:${peakSide}`;
+    let geo = this.geoCache.get(key);
+    if (!geo) {
+      const hw = width * 0.5;
+      const shape = new THREE.Shape();
+      if (peakSide === 'posX') {
+        shape.moveTo(-hw, 0);
+        shape.lineTo(hw, 0);
+        shape.lineTo(hw, height);
+      } else {
+        shape.moveTo(-hw, 0);
+        shape.lineTo(hw, 0);
+        shape.lineTo(-hw, height);
+      }
+      shape.closePath();
+      geo = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false });
+      geo.translate(0, 0, -depth * 0.5);
+      geo.computeVertexNormals();
+      this.geoCache.set(key, geo);
+      this.disposables.push(geo);
+    }
+    return geo;
+  }
+
   private cornerRoofGeo(
     width: number,
     height: number,
@@ -613,6 +643,190 @@ export class BuildingMeshFactory {
 
         const ridge = this.makeBox(0.24, 0.22, spanD, ridgeMat, 0, bp.height + 0.05, 0);
         group.add(ridge);
+        break;
+      }
+
+      case 'large-gable-roof-2x2': {
+        const eavesW = bp.visualOverhang ?? 0.42;
+        const eavesD = 0.22;
+        const spanW = bp.width + eavesW * 2;
+        const spanD = bp.depth + eavesD * 2;
+        const angle = Math.atan2(bp.height, spanW * 0.5);
+        const slopeLen = Math.hypot(spanW * 0.5, bp.height) + 0.1;
+        const liftX = Math.sin(angle) * 0.06;
+        const liftY = Math.cos(angle) * 0.06;
+
+        const leftSlope = this.makeBox(
+          slopeLen,
+          0.18,
+          spanD,
+          this.palette.roofCedar,
+          -spanW * 0.25 - liftX,
+          bp.height * 0.5 + liftY,
+          0,
+        );
+        leftSlope.rotation.z = angle;
+        const rightSlope = this.makeBox(
+          slopeLen,
+          0.18,
+          spanD,
+          this.palette.roofCedar,
+          spanW * 0.25 + liftX,
+          bp.height * 0.5 + liftY,
+          0,
+        );
+        rightSlope.rotation.z = -angle;
+        group.add(leftSlope, rightSlope);
+
+        // Front and rear solid triangular gable ends with dark timber bargeboards
+        const gableThick = 0.22;
+        const gableW = bp.width - 0.12;
+        const gableH = bp.height - 0.05;
+        const zOff = bp.depth * 0.5 - gableThick * 0.5 - 0.02;
+        for (const gz of [-zOff, zOff]) {
+          const gMesh = new THREE.Mesh(
+            this.gableGeo(gableW, gableH, gableThick),
+            this.palette.plankOak,
+          );
+          gMesh.position.z = gz;
+          gMesh.castShadow = true;
+          gMesh.receiveShadow = true;
+          group.add(gMesh);
+
+          const leftRake = this.makeBox(slopeLen * 0.96, 0.2, 0.22, this.palette.woodDark, -spanW * 0.25, bp.height * 0.5 + 0.02, gz + Math.sign(gz) * 0.06);
+          leftRake.rotation.z = angle;
+          const rightRake = this.makeBox(slopeLen * 0.96, 0.2, 0.22, this.palette.woodDark, spanW * 0.25, bp.height * 0.5 + 0.02, gz + Math.sign(gz) * 0.06);
+          rightRake.rotation.z = -angle;
+          group.add(leftRake, rightRake);
+        }
+
+        // Eaves wall plates and 2x2 internal king-post timber trusses
+        group.add(
+          this.makeBox(0.22, 0.16, bp.depth, this.palette.woodDark, -bp.width * 0.5 + 0.11, 0.08, 0),
+          this.makeBox(0.22, 0.16, bp.depth, this.palette.woodDark, bp.width * 0.5 - 0.11, 0.08, 0),
+          this.makeBox(0.28, 0.26, spanD + 0.08, this.palette.woodDark, 0, bp.height + 0.04, 0),
+          this.makeBox(0.32, 0.1, spanD + 0.1, this.palette.iron, 0, bp.height + 0.18, 0),
+        );
+        for (const tz of [-1.8, 0, 1.8]) {
+          group.add(
+            this.makeBox(bp.width - 0.2, 0.2, 0.22, this.palette.woodDark, 0, 0.14, tz),
+            this.makeBox(0.22, bp.height - 0.24, 0.22, this.palette.woodDark, 0, bp.height * 0.5, tz),
+          );
+        }
+        break;
+      }
+
+      case 'large-gable-roof-half-a':
+      case 'large-gable-roof-half-b': {
+        const isHalfA = bp.id === 'large-gable-roof-half-a';
+        const eavesW = bp.visualOverhang ?? 0.36;
+        const eavesD = 0.2;
+        const spanW = bp.width + eavesW;
+        const spanD = bp.depth + eavesD * 2;
+        const angle = Math.atan2(bp.height, bp.width);
+        const slopeLen = Math.hypot(spanW, bp.height) + 0.08;
+        // Half A peaks at +X (eaves at -X); Half B mirrors: peaks at -X (eaves at +X)
+        const dirSign = isHalfA ? -1 : 1;
+        const liftX = Math.sin(angle) * 0.06 * dirSign;
+        const liftY = Math.cos(angle) * 0.06;
+
+        const slope = this.makeBox(
+          slopeLen,
+          0.18,
+          spanD,
+          this.palette.roofCedar,
+          dirSign * eavesW * 0.5 + liftX,
+          bp.height * 0.5 + liftY,
+          0,
+        );
+        slope.rotation.z = isHalfA ? angle : -angle;
+        group.add(slope);
+
+        // Front & rear right-triangle half-gable infills
+        const gableThick = 0.2;
+        const zOff = bp.depth * 0.5 - gableThick * 0.5 - 0.02;
+        for (const gz of [-zOff, zOff]) {
+          const halfGable = new THREE.Mesh(
+            this.halfGableGeo(
+              bp.width - 0.04,
+              bp.height - 0.04,
+              gableThick,
+              isHalfA ? 'posX' : 'negX',
+            ),
+            this.palette.plankOak,
+          );
+          halfGable.position.z = gz;
+          halfGable.castShadow = true;
+          halfGable.receiveShadow = true;
+          group.add(halfGable);
+
+          const rake = this.makeBox(
+            slopeLen * 0.96,
+            0.18,
+            0.22,
+            this.palette.woodDark,
+            dirSign * eavesW * 0.5,
+            bp.height * 0.5 + 0.02,
+            gz + Math.sign(gz) * 0.06,
+          );
+          rake.rotation.z = isHalfA ? angle : -angle;
+          group.add(rake);
+        }
+
+        // Eaves plate, peak ridge beam at meeting seam, and internal rafters
+        const eavesX = dirSign * (bp.width * 0.5 - 0.1);
+        const peakX = -dirSign * (bp.width * 0.5 - 0.1);
+        group.add(
+          this.makeBox(0.2, 0.16, bp.depth, this.palette.woodDark, eavesX, 0.08, 0),
+          this.makeBox(0.2, 0.22, bp.depth, this.palette.woodDark, peakX, bp.height - 0.08, 0),
+          this.makeBox(bp.width - 0.12, 0.18, 0.2, this.palette.woodDark, 0, 0.12, -1.8),
+          this.makeBox(bp.width - 0.12, 0.18, 0.2, this.palette.woodDark, 0, 0.12, 1.8),
+          this.makeBox(0.18, bp.height - 0.2, 0.2, this.palette.woodDark, peakX, bp.height * 0.5, -1.8),
+          this.makeBox(0.18, bp.height - 0.2, 0.2, this.palette.woodDark, peakX, bp.height * 0.5, 1.8),
+        );
+        break;
+      }
+
+      case 'large-roof-ridge-2x2': {
+        const len = bp.depth + 0.28;
+        const slopePitch = Math.atan2(2.8, 3.6);
+        group.add(
+          this.makeBox(0.28, 0.28, len, this.palette.woodDark, 0, 0.14, 0),
+          this.makeBox(0.32, 0.14, len + 0.06, this.palette.iron, 0, 0.32, 0),
+        );
+        const leftWing = this.makeBox(0.46, 0.1, len, this.palette.roofCedar, -0.22, 0.12, 0);
+        leftWing.rotation.z = slopePitch;
+        const rightWing = this.makeBox(0.46, 0.1, len, this.palette.roofCedar, 0.22, 0.12, 0);
+        rightWing.rotation.z = -slopePitch;
+        group.add(leftWing, rightWing);
+        for (const bz of [-2.4, 0, 2.4]) {
+          group.add(this.makeBox(0.56, 0.16, 0.2, this.palette.iron, 0, 0.24, bz));
+        }
+        break;
+      }
+
+      case 'large-roof-end-2x2': {
+        const gableW = bp.width - 0.08;
+        const gableH = bp.height - 0.04;
+        const angle = Math.atan2(bp.height, bp.width * 0.5);
+        const slopeLen = Math.hypot(bp.width * 0.5, bp.height) + 0.24;
+        const gable = new THREE.Mesh(
+          this.gableGeo(gableW, gableH, Math.max(0.22, bp.depth - 0.14)),
+          this.palette.plankOak,
+        );
+        gable.castShadow = true;
+        gable.receiveShadow = true;
+        group.add(
+          gable,
+          this.makeBox(bp.width, 0.2, bp.depth, this.palette.woodDark, 0, 0.1, 0),
+          this.makeBox(0.24, bp.height - 0.16, bp.depth + 0.02, this.palette.woodDark, 0, bp.height * 0.5, 0),
+          this.makeBox(bp.width * 0.52, 0.18, bp.depth, this.palette.woodWarm, 0, bp.height * 0.5, 0),
+        );
+        const leftTrim = this.makeBox(slopeLen, 0.22, bp.depth + 0.06, this.palette.woodDark, -bp.width * 0.25, bp.height * 0.5 + 0.04, 0);
+        leftTrim.rotation.z = angle;
+        const rightTrim = this.makeBox(slopeLen, 0.22, bp.depth + 0.06, this.palette.woodDark, bp.width * 0.25, bp.height * 0.5 + 0.04, 0);
+        rightTrim.rotation.z = -angle;
+        group.add(leftTrim, rightTrim);
         break;
       }
 
@@ -1564,10 +1778,36 @@ export class BuildingMeshFactory {
 
   public createPreviewGroup(bp: BuildingBlueprint): THREE.Group {
     const refs = this.buildStructure(bp, false, true);
+    const structW = bp.structuralWidth ?? bp.width;
+    const structD = bp.structuralDepth ?? bp.depth;
     const borderLine = new THREE.Line(this.outlineGeo, this.outlineValidMat);
-    borderLine.scale.set(bp.width, 1, bp.depth);
+    borderLine.scale.set(structW, 1, structD);
     borderLine.name = 'PreviewFootprintOutline';
     refs.group.add(borderLine);
+
+    const cols = bp.gridWidth ?? 1;
+    const rows = bp.gridDepth ?? 1;
+    if (cols > 1 || rows > 1) {
+      const gridPts: THREE.Vector3[] = [];
+      const halfW = structW * 0.5;
+      const halfD = structD * 0.5;
+      for (let c = 1; c < cols; c++) {
+        const x = -halfW + (structW * c) / cols;
+        gridPts.push(new THREE.Vector3(x, 0.09, -halfD), new THREE.Vector3(x, 0.09, halfD));
+      }
+      for (let r = 1; r < rows; r++) {
+        const z = -halfD + (structD * r) / rows;
+        gridPts.push(new THREE.Vector3(-halfW, 0.09, z), new THREE.Vector3(halfW, 0.09, z));
+      }
+      if (gridPts.length > 0) {
+        const gridGeo = new THREE.BufferGeometry().setFromPoints(gridPts);
+        this.disposables.push(gridGeo);
+        const gridLines = new THREE.LineSegments(gridGeo, this.outlineValidMat);
+        gridLines.name = 'PreviewCellGridLines';
+        refs.group.add(gridLines);
+      }
+    }
+
     return refs.group;
   }
 

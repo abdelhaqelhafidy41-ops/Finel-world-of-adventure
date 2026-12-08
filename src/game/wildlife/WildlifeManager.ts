@@ -69,7 +69,11 @@ import {
   type Animal,
   type AnimalPackSlot,
 } from './Animal';
-import { getAnimalDefinition } from './AnimalDefinitions';
+import {
+  canAnimalBeFed,
+  canAnimalInteract,
+  getAnimalDefinition,
+} from './AnimalDefinitions';
 import { createInitialAnimalStamina, type AnimalStaminaState } from './AnimalStaminaSystem';
 import {
   AnimalRigPool,
@@ -88,6 +92,7 @@ import {
 } from './WildlifeHabitats';
 import {
   ANIMAL_DROP_TABLES,
+  ANIMAL_SPECIES_INFO,
   type AnimalAgeStage,
   type AnimalBehaviorState,
   type AnimalConfig,
@@ -491,6 +496,7 @@ export interface WildlifeCallbacks {
     drops: AnimalLootDrop[],
     killMeta?: AnimalKillMetadata,
   ) => void;
+  onAnimalRemovedOrDied?: (animalId: string) => void;
   onPredatorHitPlayer?: (
     animalId: string,
     species: AnimalSpecies,
@@ -554,7 +560,17 @@ export class WildlifeManager {
   private remoteTargets: RemoteWildlifePlayerTarget[] = [];
   private readonly lastSyncSnapshot = new Map<
     string,
-    { x: number; y: number; z: number; yaw: number; state: string; hp: number; isDead: boolean }
+    {
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+      state: string;
+      hp: number;
+      isDead: boolean;
+      grounded: boolean;
+      animState: string;
+    }
   >();
 
   constructor(
@@ -644,6 +660,7 @@ export class WildlifeManager {
     for (let i = this.animals.length - 1; i >= 0; i--) {
       const a = this.animals[i];
       if (this.killedAnimalIds.has(a.id)) {
+        this.callbacks.onAnimalRemovedOrDied?.(a.id);
         if (a.rig) {
           this.rigPool.release(a.rig);
           a.rig = null;
@@ -1126,15 +1143,17 @@ export class WildlifeManager {
       for (let i = this.animals.length - 1; i >= 0; i--) {
         const a = this.animals[i];
         if (!removeSet.has(a)) continue;
-        // Never unload tamed, owned, mounted, led, or hitched animals across chunk boundaries
+        // Never unload tamed, owned, mounted, led, tethered, or hitched animals across chunk boundaries
         if (
           a.isTamedOrOwned() ||
           a.riderPlayerId !== null ||
           a.leaderPlayerId !== null ||
+          a.tetherAnchorId !== null ||
           a.cartId !== null
         ) {
           continue;
         }
+        this.callbacks.onAnimalRemovedOrDied?.(a.id);
         if (a.rig) {
           this.rigPool.release(a.rig);
           a.rig = null;
@@ -1363,6 +1382,7 @@ export class WildlifeManager {
 
       if (res.killed) {
         this.killedAnimalIds.add(a.id);
+        this.callbacks.onAnimalRemovedOrDied?.(a.id);
         const drops = (ANIMAL_DROP_TABLES[a.species] ?? []).map((d) => ({ ...d }));
         const causedByPlayer = Boolean(
           attackerId && (attackerId === 'player' || attackerId.startsWith('player:')),
@@ -1421,6 +1441,7 @@ export class WildlifeManager {
     );
     if (killed || justKilled) {
       this.killedAnimalIds.add(a.id);
+      this.callbacks.onAnimalRemovedOrDied?.(a.id);
     }
 
     if (justKilled) {
@@ -1466,6 +1487,8 @@ export class WildlifeManager {
       if (!near) continue;
 
       const yWorld = a.position.y + a.altitude;
+      const grounded = !a.blackboard.airborne;
+      const animState = a.motion.animationState;
       const prev = this.lastSyncSnapshot.get(a.id);
       if (a.isDead && prev?.isDead) {
         continue;
@@ -1479,7 +1502,9 @@ export class WildlifeManager {
         Math.abs(a.yaw - prev.yaw) > 0.08 ||
         prev.state !== a.behaviorState ||
         prev.hp !== a.hp ||
-        prev.isDead !== a.isDead;
+        prev.isDead !== a.isDead ||
+        prev.grounded !== grounded ||
+        prev.animState !== animState;
 
       if (!moved) continue;
 
@@ -1487,6 +1512,8 @@ export class WildlifeManager {
       const y = Math.round(yWorld * 100) / 100;
       const z = Math.round(a.position.z * 100) / 100;
       const yaw = Math.round(a.yaw * 1000) / 1000;
+      const vx = Math.round(a.velocity.x * 100) / 100;
+      const vz = Math.round(a.velocity.z * 100) / 100;
 
       this.lastSyncSnapshot.set(a.id, {
         x,
@@ -1496,6 +1523,8 @@ export class WildlifeManager {
         state: a.behaviorState,
         hp: a.hp,
         isDead: a.isDead,
+        grounded,
+        animState,
       });
 
       deltas.push({
@@ -1508,6 +1537,10 @@ export class WildlifeManager {
         y,
         z,
         yaw,
+        vx,
+        vz,
+        animState,
+        grounded,
         state: a.behaviorState,
         hp: a.hp,
         maxHp: a.maxHp,
@@ -1686,29 +1719,42 @@ export class WildlifeManager {
     maxDist = 3.8,
   ): Animal | null {
     let best: Animal | null = null;
-    let bestDistSq = maxDist * maxDist;
+    let bestScore = Infinity;
     for (let i = 0; i < this.animals.length; i++) {
       const a = this.animals[i];
       if (a.isDead) continue;
-      const def = getAnimalDefinition(a.species);
-      if (
-        !def.tameable &&
-        !def.capabilities.rideable &&
-        !def.capabilities.leashable &&
-        !def.capabilities.cartPulling &&
-        !def.capabilities.packAnimal &&
-        !a.isTamedOrOwned()
-      ) {
+      if (!canAnimalInteract(a.species) && !a.isTamedOrOwned()) {
         continue;
       }
+      const def = getAnimalDefinition(a.species);
+      const isTransportOrFeedable =
+        def.tameable ||
+        def.capabilities.canRide ||
+        def.capabilities.canBeLed ||
+        def.capabilities.canPullCart ||
+        def.capabilities.packAnimal ||
+        canAnimalBeFed(a.species) ||
+        a.isTamedOrOwned();
+      if (!isTransportOrFeedable) continue;
+
       const dx = a.position.x - pos.x;
       const dz = a.position.z - pos.z;
       const dy = Math.abs(a.position.y - pos.y);
       if (dy > 3.2) continue;
       const effectiveDistSq = dx * dx + dz * dz;
       const reachPad = a.traits.bodyRadius * 0.7;
-      if (effectiveDistSq <= (maxDist + reachPad) * (maxDist + reachPad) && effectiveDistSq < bestDistSq) {
-        bestDistSq = effectiveDistSq;
+      const maxReach = maxDist + reachPad;
+      if (effectiveDistSq > maxReach * maxReach) continue;
+
+      // Slight tie-break preference for owned or ride/transport animals when side-by-side with small critters
+      const dist = Math.sqrt(effectiveDistSq);
+      const priorityBias =
+        a.isTamedOrOwned() || def.capabilities.canRide || def.capabilities.canPullCart
+          ? -0.35
+          : 0;
+      const score = dist + priorityBias;
+      if (score < bestScore) {
+        bestScore = score;
         best = a;
       }
     }
@@ -1716,14 +1762,36 @@ export class WildlifeManager {
   }
 
   public spawnOrRestoreTamedAnimal(snap: RestorableTamedAnimalSnapshot): Animal {
+    let safeX = Number.isFinite(snap.x) ? snap.x : 0;
+    let safeZ = Number.isFinite(snap.z) ? snap.z : 4;
+    const radial = Math.hypot(safeX, safeZ);
+    if (radial > PLAYABLE_RADIUS - 3) {
+      const clampScale = (PLAYABLE_RADIUS - 3) / radial;
+      safeX *= clampScale;
+      safeZ *= clampScale;
+    }
+    const groundY = groundHeightAt(safeX, safeZ);
+    const defInit = getAnimalDefinition(snap.species);
+    const isAquaticOrSwim =
+      defInit.capabilities.swimmable ||
+      ANIMAL_SPECIES_INFO[snap.species]?.habitat === 'aquatic';
+    const minSafeY = isAquaticOrSwim
+      ? groundY - 0.15
+      : Math.max(groundY - 0.15, WATER_LEVEL - 0.65);
+    const safeY =
+      Number.isFinite(snap.y) && snap.y >= minSafeY && snap.y <= groundY + 120
+        ? snap.y
+        : Math.max(groundY, minSafeY);
+    const safeYaw = Number.isFinite(snap.yaw) ? snap.yaw : 0;
+
     let animal = this.getAnimalById(snap.id);
     if (!animal) {
-      const baseSeed = Math.abs(Math.round(snap.x * 17 + snap.z * 31)) + 9001;
+      const baseSeed = Math.abs(Math.round(safeX * 17 + safeZ * 31)) + 9001;
       animal = createAnimalBySpecies(snap.species, {
         id: snap.id,
-        home: { x: snap.x, z: snap.z },
-        y: snap.y,
-        rotationY: snap.yaw,
+        home: { x: safeX, z: safeZ },
+        y: safeY,
+        rotationY: safeYaw,
         scale: snap.scale ?? 1.0,
         seed: baseSeed,
         variant: snap.variant ?? 0,
@@ -1734,9 +1802,16 @@ export class WildlifeManager {
       this.animals.push(animal);
     }
 
-    animal.position.set(snap.x, snap.y, snap.z);
-    animal.yaw = snap.yaw;
-    animal.hp = Math.max(1, Math.min(animal.maxHp, snap.hp));
+    animal.position.set(safeX, safeY, safeZ);
+    animal.yaw = safeYaw;
+    animal.velocity.set(0, 0, 0);
+    animal.turnRate = 0;
+    animal.altitude = 0;
+    animal.blackboard.airborne = false;
+    animal.locomotionCtrl.jumpPhase = 'none';
+    animal.locomotionCtrl.landingCompression = 0;
+    animal.locomotionCtrl.smoothedSpeed = 0;
+    animal.hp = Math.max(1, Math.min(animal.maxHp, Number.isFinite(snap.hp) ? snap.hp : animal.maxHp));
     animal.isDead = false;
     animal.ownershipState = snap.ownershipState;
     animal.ownerPlayerId = snap.ownerPlayerId;
@@ -1810,6 +1885,7 @@ export class WildlifeManager {
     for (let i = this.animals.length - 1; i >= 0; i--) {
       const a = this.animals[i];
       if (a.isDead && a.deathAge >= CORPSE_DESPAWN_SECONDS) {
+        this.callbacks.onAnimalRemovedOrDied?.(a.id);
         if (a.rig) {
           this.rigPool.release(a.rig);
           a.rig = null;
@@ -1842,7 +1918,10 @@ export class WildlifeManager {
       const dz = a.position.z - playerPos.z;
       a.distSqToPlayer = dx * dx + dz * dz;
       const isActiveTransport =
-        a.riderPlayerId !== null || a.leaderPlayerId !== null || a.cartId !== null;
+        a.riderPlayerId !== null ||
+        a.leaderPlayerId !== null ||
+        a.tetherAnchorId !== null ||
+        a.cartId !== null;
       if (isActiveTransport || a.distSqToPlayer <= this.nearRigDistSq) {
         this.nearCandidates.push(a);
       } else if (a.rig) {
@@ -1856,11 +1935,13 @@ export class WildlifeManager {
         const activeA =
           a.riderPlayerId !== null ||
           a.leaderPlayerId !== null ||
+          a.tetherAnchorId !== null ||
           a.cartId !== null ||
           a.isTamedOrOwned();
         const activeB =
           b.riderPlayerId !== null ||
           b.leaderPlayerId !== null ||
+          b.tetherAnchorId !== null ||
           b.cartId !== null ||
           b.isTamedOrOwned();
         if (activeA !== activeB) return activeA ? -1 : 1;
@@ -1951,7 +2032,12 @@ export class WildlifeManager {
             a.position.y + a.altitude,
             a.position.z,
           );
-          _dummy.rotation.set(0, a.yaw, 0);
+          _dummy.rotation.order = 'YXZ';
+          _dummy.rotation.set(
+            a.motion.terrainPitch * 0.75,
+            a.yaw,
+            a.motion.terrainRoll * 0.75,
+          );
           _dummy.scale.setScalar(a.scale);
           _dummy.updateMatrix();
           mesh.setMatrixAt(idx, _dummy.matrix);

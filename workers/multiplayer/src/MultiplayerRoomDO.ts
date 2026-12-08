@@ -38,6 +38,7 @@ import {
   SERVER_VILLAGE_REPAIRS,
   SERVER_WEAPON_SPECS,
   SIDE_QUEST_SERVER_REWARDS,
+  doServerBuildingsConflict,
   findForbiddenAuthorityKey,
   generateNetworkEntityId,
   getAuthoritativeAnimalCapacity,
@@ -7625,6 +7626,78 @@ export class MultiplayerRoomDO {
           const shared = this.ensureSharedObjectsLayer();
           const map = shared.playerBuildings ?? (shared.playerBuildings = {});
           if (map[structureId]) return;
+          const roundedX = Math.round(bx * 1000) / 1000;
+          const roundedY = Math.round(by * 1000) / 1000;
+          const roundedZ = Math.round(bz * 1000) / 1000;
+          const roundedYaw = Math.round(yaw * 1000) / 1000;
+          const existingList = Object.values(map);
+          for (let i = 0; i < existingList.length; i++) {
+            const other = existingList[i];
+            if (Math.hypot(other.x - roundedX, other.z - roundedZ) > 22) continue;
+            const otherSpec = SERVER_BUILDING_SPECS[other.blueprintId];
+            if (!otherSpec) continue;
+            if (
+              doServerBuildingsConflict(
+                spec,
+                roundedX,
+                roundedY,
+                roundedZ,
+                roundedYaw,
+                otherSpec,
+                other,
+              )
+            ) {
+              this.sendToSocket(session.ws, 'ERROR', session.playerId, {
+                code: 'COLLIDING_STRUCTURE',
+                message: 'Blocked by existing structure.',
+              });
+              return;
+            }
+          }
+          const scaleObj =
+            eventData.scale && typeof eventData.scale === 'object'
+              ? (eventData.scale as { x?: unknown; y?: unknown; z?: unknown })
+              : typeof eventData.scaleX === 'number' &&
+                  typeof eventData.scaleY === 'number' &&
+                  typeof eventData.scaleZ === 'number'
+                ? { x: eventData.scaleX, y: eventData.scaleY, z: eventData.scaleZ }
+                : null;
+          const validScale =
+            scaleObj &&
+            typeof scaleObj.x === 'number' &&
+            typeof scaleObj.y === 'number' &&
+            typeof scaleObj.z === 'number' &&
+            Number.isFinite(scaleObj.x) &&
+            Number.isFinite(scaleObj.y) &&
+            Number.isFinite(scaleObj.z) &&
+            scaleObj.x > 0 &&
+            scaleObj.y > 0 &&
+            scaleObj.z > 0
+              ? { x: scaleObj.x, y: scaleObj.y, z: scaleObj.z }
+              : undefined;
+          const gridWidth =
+            typeof eventData.gridWidth === 'number' &&
+            Number.isFinite(eventData.gridWidth) &&
+            eventData.gridWidth >= 1
+              ? Math.round(eventData.gridWidth)
+              : spec.gridWidth;
+          const gridDepth =
+            typeof eventData.gridDepth === 'number' &&
+            Number.isFinite(eventData.gridDepth) &&
+            eventData.gridDepth >= 1
+              ? Math.round(eventData.gridDepth)
+              : spec.gridDepth;
+          const structuralConnections = Array.isArray(eventData.structuralConnections)
+            ? eventData.structuralConnections
+                .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+                .slice(0, 16)
+            : typeof eventData.connectionsCsv === 'string' && eventData.connectionsCsv.length > 0
+              ? eventData.connectionsCsv
+                  .split(',')
+                  .map((id) => id.trim())
+                  .filter((id) => id.length > 0)
+                  .slice(0, 16)
+              : undefined;
           const permRaw = eventData.permissionScope;
           const permissionScope: PlayerBuiltStructureSnapshot['permissionScope'] =
             permRaw === 'friends' || permRaw === 'party' || permRaw === 'everyone'
@@ -7638,10 +7711,16 @@ export class MultiplayerRoomDO {
           map[structureId] = {
             id: structureId,
             blueprintId: spec.id,
-            x: Math.round(bx * 1000) / 1000,
-            y: Math.round(by * 1000) / 1000,
-            z: Math.round(bz * 1000) / 1000,
-            yaw: Math.round(yaw * 1000) / 1000,
+            x: roundedX,
+            y: roundedY,
+            z: roundedZ,
+            yaw: roundedYaw,
+            ...(validScale ? { scale: validScale } : {}),
+            ...(gridWidth !== undefined ? { gridWidth } : {}),
+            ...(gridDepth !== undefined ? { gridDepth } : {}),
+            ...(structuralConnections && structuralConnections.length > 0
+              ? { structuralConnections }
+              : {}),
             structureHp: spec.maxHp,
             maxStructureHp: spec.maxHp,
             ownerId: session.playerId,
@@ -7671,6 +7750,18 @@ export class MultiplayerRoomDO {
               y: map[structureId].y,
               z: map[structureId].z,
               yaw: map[structureId].yaw,
+              ...(validScale
+                ? {
+                    scaleX: validScale.x,
+                    scaleY: validScale.y,
+                    scaleZ: validScale.z,
+                  }
+                : {}),
+              ...(gridWidth !== undefined ? { gridWidth } : {}),
+              ...(gridDepth !== undefined ? { gridDepth } : {}),
+              ...(structuralConnections && structuralConnections.length > 0
+                ? { connectionsCsv: structuralConnections.join(',').slice(0, 150) }
+                : {}),
               structureHp: spec.maxHp,
               maxStructureHp: spec.maxHp,
               ownerId: session.playerId,

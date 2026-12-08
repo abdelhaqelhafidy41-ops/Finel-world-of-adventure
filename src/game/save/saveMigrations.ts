@@ -398,6 +398,31 @@ export function migrateSaveData(
                   : {}),
               }
             : undefined;
+          const scaleRaw = isRecord(b.scale) ? b.scale : null;
+          const scale =
+            scaleRaw &&
+            typeof scaleRaw.x === 'number' &&
+            typeof scaleRaw.y === 'number' &&
+            typeof scaleRaw.z === 'number' &&
+            Number.isFinite(scaleRaw.x) &&
+            Number.isFinite(scaleRaw.y) &&
+            Number.isFinite(scaleRaw.z) &&
+            scaleRaw.x > 0 &&
+            scaleRaw.y > 0 &&
+            scaleRaw.z > 0
+              ? { x: scaleRaw.x, y: scaleRaw.y, z: scaleRaw.z }
+              : undefined;
+          const gridWidth =
+            typeof b.gridWidth === 'number' && Number.isFinite(b.gridWidth) && b.gridWidth >= 1
+              ? Math.round(b.gridWidth)
+              : undefined;
+          const gridDepth =
+            typeof b.gridDepth === 'number' && Number.isFinite(b.gridDepth) && b.gridDepth >= 1
+              ? Math.round(b.gridDepth)
+              : undefined;
+          const structuralConnections = Array.isArray(b.structuralConnections)
+            ? b.structuralConnections.filter((cid): cid is string => typeof cid === 'string' && cid.length > 0)
+            : undefined;
           return {
             id,
             blueprintId,
@@ -411,6 +436,12 @@ export function migrateSaveData(
             ownerName: asString(b.ownerName, 'Explorer'),
             permission,
             createdAtMs: Math.max(0, Math.floor(asFiniteNumber(b.createdAtMs, Date.now()))),
+            ...(scale ? { scale } : {}),
+            ...(gridWidth !== undefined ? { gridWidth } : {}),
+            ...(gridDepth !== undefined ? { gridDepth } : {}),
+            ...(structuralConnections && structuralConnections.length > 0
+              ? { structuralConnections }
+              : {}),
             ...(typeof b.doorOpen === 'boolean' ? { doorOpen: b.doorOpen } : {}),
             ...(storageItems ? { storageItems } : {}),
             ...(farmState ? { farmState } : {}),

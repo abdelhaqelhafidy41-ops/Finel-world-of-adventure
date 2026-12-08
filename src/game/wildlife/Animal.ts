@@ -12,10 +12,32 @@ import {
 import { sampleWalkableBridgeHeight } from '../world/BridgeSystem';
 import type { WorldEntitySnapshot } from '../../../shared/multiplayerProtocol';
 import {
+  canAnimalBeFed,
   getAnimalDefinition,
+  getAnimalLocomotionProfile,
   getAnimalRiderCapacity,
   getAnimalSeatLayout,
+  isFoodCompatibleForAnimal,
 } from './AnimalDefinitions';
+import {
+  type AnimalLocomotionController,
+  type GroundSurfaceSample,
+  type ShorelineDrinkSpotResult,
+  type SteeredDirectionResult,
+  type TerrainAlignmentSample,
+  computeSteeredDirection,
+  createAnimalLocomotionController,
+  findShorelineDrinkSpot,
+  isAnimalDiagnosticsEnabled,
+  recordAnimalDiagnosticEvent,
+  resolveAnimalAnimationState,
+  sampleAnimalGroundSurface,
+  sampleTerrainAlignment,
+  stepJumpStateMachine,
+  stepLocomotionSpeedAndTurns,
+  syncMotionTelemetry,
+  triggerAnimalJump,
+} from './AnimalLocomotion';
 import {
   applyFeedingStaminaBoost,
   createInitialAnimalStamina,
@@ -25,15 +47,19 @@ import {
 import type { AnimalRig } from './AnimalRig';
 import type {
   AnimalAgeStage,
+  AnimalAnimationLodTier,
   AnimalBehaviorState,
   AnimalBlackboard,
   AnimalCapability,
   AnimalConfig,
   AnimalDiet,
   AnimalGender,
+  AnimalIdleSubBehavior,
+  AnimalMotionTelemetry,
   AnimalOwnershipState,
   AnimalSpecies,
   AnimalTraits,
+  LeashSourceType,
   NearbyAnimalEntry,
   WildlifeTickContext,
 } from './wildlifeTypes';
@@ -44,6 +70,39 @@ export interface AnimalPackSlot {
 }
 
 const _nearbyScratch: NearbyAnimalEntry[] = [];
+const _terrainSampleScratch: TerrainAlignmentSample = {
+  groundY: 0,
+  pitch: 0,
+  roll: 0,
+  aheadSlope: 0,
+};
+const _steerScratch: SteeredDirectionResult = {
+  dirX: 0,
+  dirZ: 1,
+  blocked: false,
+};
+const _shoreScratch: ShorelineDrinkSpotResult = {
+  found: false,
+  landX: 0,
+  landZ: 0,
+  faceYaw: 0,
+};
+const _groundSurfaceScratch: GroundSurfaceSample = {
+  groundY: 0,
+  onBridge: false,
+  slope: 0,
+};
+const IDLE_VARIATION_POOL: readonly AnimalIdleSubBehavior[] = [
+  'stand',
+  'breathe',
+  'look_around',
+  'head_tilt',
+  'ear_twitch',
+  'tail_swish',
+  'weight_shift',
+  'grazing_step',
+  'rest',
+];
 
 function normalizeAngle(rad: number): number {
   let a = rad;
@@ -98,6 +157,11 @@ export abstract class Animal {
   public ownerPlayerId: string | null = null;
   public seatAssignments: Array<string | null> = [];
   public leaderPlayerId: string | null = null;
+  public tetherAnchorId: string | null = null;
+  public tetherSourceType: LeashSourceType | null = null;
+  public readonly tetherAnchorPoint = new THREE.Vector3();
+  public tetherAnchorRadius = 0;
+  public tetherMaxLength = 6.5;
   public cartId: string | null = null;
   public ageStage: AnimalAgeStage = 'adult';
   public gender: AnimalGender = 'male';
@@ -131,22 +195,77 @@ export abstract class Animal {
   private remoteTargetZ = 0;
   private remoteTargetAltitude = 0;
   private remoteTargetYaw = 0;
+  private remoteVelX = 0;
+  private remoteVelZ = 0;
+  private remoteGrounded = true;
+  private remoteLastSyncAt = 0;
   private hasRemoteTarget = false;
   private lastKnownWorldHours: number | null = null;
+  private drinkFaceYaw: number | null = null;
+  private alertLookYaw: number | null = null;
+  private pendingFleeFromX = 0;
+  private pendingFleeFromZ = 0;
+  private herdHeadingSin = 0;
+  private herdHeadingCos = 0;
+  private hasHerdHeading = false;
+  private lastTransportSyncElapsed = -1;
+  private lastRigStepElapsed = -1;
+  private feedCooldownTimer = 0;
+  private rerouteCooldown = 0;
+  private stuckWindowTimer = 0;
+  private stuckAnchorX = 0;
+  private stuckAnchorZ = 0;
+  private verticalDropVel = 0;
+  private verticalGrounded = true;
+  private prevKinematicsY = 0;
+  private prevVerticalDeltaSign = 0;
+  private verticalSignFlips = 0;
+  private verticalOscWindowTimer = 0;
+
+  public readonly locomotionCtrl: AnimalLocomotionController;
+  public readonly motion: AnimalMotionTelemetry;
 
   protected constructor(config: AnimalConfig, traits: AnimalTraits) {
     this.id = config.id;
     this.species = config.species;
+    const def = getAnimalDefinition(config.species);
     this.diet = traits.diet;
-    this.traits = traits;
+    this.traits = {
+      ...traits,
+      walkSpeed: def.walkSpeed,
+      runSpeed: def.runSpeed,
+      sprintSpeed: def.sprintSpeed,
+      maxSlope: def.maxSlope ?? traits.maxSlope,
+      domestic: def.defaultDomestic ?? traits.domestic,
+      canFly: def.capabilities.flying,
+      canSwim: def.capabilities.swimmable,
+    };
     this.maxHp = this.traits.maxHp;
     this.hp = config.dead ? 0 : this.traits.maxHp;
     this.isDead = Boolean(config.dead);
     this.rngState = ((config.seed * 2654435761) >>> 0) || 1337;
     this.seedPhase = this.nextRand() * Math.PI * 2;
     this.vocalCooldown = 4 + this.nextRand() * 14;
+    this.locomotionCtrl = createAnimalLocomotionController(this.seedPhase);
+    this.motion = {
+      animationState: 'IDLE',
+      idleSubBehavior: this.locomotionCtrl.idleSubBehavior,
+      jumpPhase: 'none',
+      jumpPhaseProgress: 0,
+      landingCompression: 0,
+      terrainPitch: 0,
+      terrainRoll: 0,
+      turnRate: 0,
+      normalizedSpeed: 0,
+      isStopping: false,
+      isStarting: false,
+      eatPhase: 0,
+      hurtTimer: 0,
+      attackTimer: 0,
+      cartPullLoad: 0,
+      lodTier: 'near',
+    };
 
-    const def = getAnimalDefinition(config.species);
     this.seatAssignments = new Array<string | null>(
       Math.max(0, getAnimalRiderCapacity(config.species)),
     ).fill(null);
@@ -170,22 +289,22 @@ export abstract class Animal {
         : groundHeightAt(config.home.x, config.home.z);
 
     const swimDepth = 0.45 + this.nextRand() * 0.75;
-    if (traits.aquaticOnly) {
+    if (this.traits.aquaticOnly) {
       this.homeX = config.home.x;
       this.homeZ = config.home.z;
       const bedY = Math.min(rawH, WATER_LEVEL - 0.6);
       const subY = Math.max(bedY + 0.25, WATER_LEVEL - swimDepth);
       this.position.set(this.homeX, Math.min(WATER_LEVEL - 0.35, subY), this.homeZ);
-    } else if (traits.canSwim && traits.habitat === 'amphibious') {
+    } else if (this.traits.canSwim && this.traits.habitat === 'amphibious') {
       this.homeX = config.home.x;
       this.homeZ = config.home.z;
       const startY = rawH < WATER_LEVEL - 0.06 ? WATER_LEVEL - 0.05 : rawH;
       this.position.set(this.homeX, startY, this.homeZ);
     } else if (
-      !traits.canFly &&
+      !this.traits.canFly &&
       (rawH < WATER_LEVEL + 0.45 || isWater(config.home.x, config.home.z, rawH))
     ) {
-      const safe = findNearestValidLand(config.home.x, config.home.z, 3.2, traits.maxSlope ?? 0.36, 60);
+      const safe = findNearestValidLand(config.home.x, config.home.z, 3.2, this.traits.maxSlope ?? 0.36, 60);
       this.homeX = safe.x;
       this.homeZ = safe.z;
       this.position.set(safe.x, safe.y, safe.z);
@@ -194,6 +313,9 @@ export abstract class Animal {
       this.homeZ = config.home.z;
       this.position.set(this.homeX, rawH, this.homeZ);
     }
+    this.stuckAnchorX = this.position.x;
+    this.stuckAnchorZ = this.position.z;
+    this.prevKinematicsY = this.position.y;
 
     this.baseScale = (config.scale ?? 1) * def.defaultSize;
     this.scale = this.ageStage === 'young' ? this.baseScale * def.youngScale : this.baseScale;
@@ -205,10 +327,10 @@ export abstract class Animal {
 
     const startFlying =
       !this.isDead &&
-      traits.canFly &&
-      (traits.species === 'eagle' ? this.nextRand() < 0.85 : !traits.canSwim && this.nextRand() < 0.55);
+      this.traits.canFly &&
+      (this.traits.species === 'eagle' ? this.nextRand() < 0.85 : !this.traits.canSwim && this.nextRand() < 0.55);
     this.altitude = startFlying
-      ? traits.species === 'eagle'
+      ? this.traits.species === 'eagle'
         ? 11 + this.nextRand() * 11
         : 4 + this.nextRand() * 8
       : 0;
@@ -507,26 +629,83 @@ export abstract class Animal {
     return this.ownershipState !== 'wild';
   }
 
+  public isTetheredToWorld(): boolean {
+    return this.tetherAnchorId !== null;
+  }
+
+  public setWorldTether(
+    anchorId: string | null,
+    sourceType: LeashSourceType | null = null,
+    x = 0,
+    y = 0,
+    z = 0,
+    anchorRadius = 0,
+    maxLength = 6.5,
+  ): void {
+    this.tetherAnchorId = anchorId;
+    this.tetherSourceType = anchorId ? sourceType : null;
+    if (anchorId) {
+      this.tetherAnchorPoint.set(x, y, z);
+      this.tetherAnchorRadius = Math.max(0, anchorRadius);
+      this.tetherMaxLength = Math.max(2.2, maxLength);
+      this.hasHalter = true;
+      if (this.behaviorState === 'led') {
+        this.behaviorState = 'idle';
+      }
+      if (this.blackboard.hasTarget) {
+        const dx = this.blackboard.targetX - x;
+        const dz = this.blackboard.targetZ - z;
+        const limit = this.tetherMaxLength * 0.88;
+        if (dx * dx + dz * dz > limit * limit) {
+          this.blackboard.hasTarget = false;
+        }
+      }
+    } else {
+      this.tetherAnchorRadius = 0;
+    }
+    this.syncEquipmentToRig();
+  }
+
   public syncEquipmentToRig(): void {
     if (!this.rig) return;
     this.rig.setEquipmentState({
       saddled: this.hasSaddle,
       hasSaddlebags: this.hasSaddlebags,
-      leashed: this.hasHalter || this.leaderPlayerId !== null || this.ownershipState === 'being_led',
+      leashed:
+        this.hasHalter ||
+        this.leaderPlayerId !== null ||
+        this.tetherAnchorId !== null ||
+        this.ownershipState === 'being_led',
       hitched: this.hasHarness || this.cartId !== null || this.ownershipState === 'pulling_cart',
     });
+  }
+
+  public getFeedCooldownRemaining(): number {
+    return this.feedCooldownTimer;
   }
 
   public feedAndTame(
     playerId: string,
     itemId: string,
-  ): { accepted: boolean; tamedNow: boolean; healed: number } {
-    if (this.isDead) return { accepted: false, tamedNow: false, healed: 0 };
-    const def = getAnimalDefinition(this.species);
-    const preferred = def.preferredFood.includes(itemId);
-    if (!preferred && itemId !== 'animal-feed') {
-      return { accepted: false, tamedNow: false, healed: 0 };
+  ): {
+    accepted: boolean;
+    tamedNow: boolean;
+    healed: number;
+    reason?: 'dead' | 'not_feedable' | 'cooldown' | 'incompatible_food';
+  } {
+    if (this.isDead) return { accepted: false, tamedNow: false, healed: 0, reason: 'dead' };
+    if (!canAnimalBeFed(this.species)) {
+      return { accepted: false, tamedNow: false, healed: 0, reason: 'not_feedable' };
     }
+    if (this.feedCooldownTimer > 0.01) {
+      return { accepted: false, tamedNow: false, healed: 0, reason: 'cooldown' };
+    }
+    if (!isFoodCompatibleForAnimal(this.species, itemId)) {
+      return { accepted: false, tamedNow: false, healed: 0, reason: 'incompatible_food' };
+    }
+
+    const def = getAnimalDefinition(this.species);
+    this.feedCooldownTimer = 1.4;
 
     const boost = itemId === 'animal-feed' ? 0.65 : 0.45;
     applyFeedingStaminaBoost(this.staminaState, this.species, boost);
@@ -547,11 +726,26 @@ export abstract class Animal {
         this.tameProgress = def.tameFeedsRequired;
         tamedNow = true;
         this.aggroPlayerTimer = 0;
-        if (this.behaviorState === 'flee' || this.behaviorState === 'chase') {
-          this.enterState('idle', 3.0);
-        }
       }
     }
+
+    const transportBusy =
+      this.behaviorState === 'mounted' ||
+      this.behaviorState === 'pulling_cart' ||
+      this.behaviorState === 'led' ||
+      this.getOccupiedSeatCount() > 0 ||
+      this.cartId !== null ||
+      this.leaderPlayerId !== null;
+    if (!transportBusy && !this.blackboard.airborne && !this.blackboard.inWater) {
+      const locProfile = getAnimalLocomotionProfile(this.species);
+      this.velocity.set(0, 0, 0);
+      this.enterState('eat', Math.min(2.6, Math.max(1.6, locProfile.eatDuration * 0.45)));
+      this.locomotionCtrl.eatSubPhase = 1;
+      this.locomotionCtrl.eatSubTimer = 1.6;
+    } else if (tamedNow && !transportBusy && (this.behaviorState === 'flee' || this.behaviorState === 'chase')) {
+      this.enterState('idle', 2.4);
+    }
+
     return { accepted: true, tamedNow, healed };
   }
 
@@ -602,11 +796,17 @@ export abstract class Animal {
 
     this.hp = Math.max(0, this.hp - amount);
     this.hitFlashTimer = 0.25;
+    this.locomotionCtrl.hurtTimer = 0.34;
+    this.locomotionCtrl.alertFleePending = false;
+    this.locomotionCtrl.alertReactionTimer = 0;
 
     if (this.hp <= 0) {
       this.isDead = true;
       this.deathAge = 0;
       this.behaviorState = 'dead';
+      this.leaderPlayerId = null;
+      this.tetherAnchorId = null;
+      this.tetherSourceType = null;
       this.velocity.set(0, 0, 0);
       this.blackboard.hasTarget = false;
       this.blackboard.chaseTargetId = null;
@@ -625,7 +825,7 @@ export abstract class Animal {
       this.blackboard.hasTarget = true;
       this.enterState('chase', 10.0);
     } else {
-      this.alertFrom(attackerX, attackerZ, 6.0);
+      this.alertFrom(attackerX, attackerZ, 6.0, true);
     }
 
     return { damaged: true, killed: false, remainingHp: this.hp };
@@ -644,10 +844,17 @@ export abstract class Animal {
     hp?: number;
     maxHp?: number;
     isDead?: boolean;
+    vx?: number;
+    vz?: number;
+    animState?: string;
+    grounded?: boolean;
   }): void {
     if (delta.isDead && !this.isDead) {
       this.applyAuthoritativeHealth(0, delta.maxHp ?? this.maxHp, true);
     } else if (typeof delta.hp === 'number' && !this.isDead) {
+      if (delta.hp < this.hp - 0.1) {
+        this.locomotionCtrl.hurtTimer = 0.34;
+      }
       this.hp = Math.max(0, Math.min(this.maxHp, delta.hp));
     }
 
@@ -655,20 +862,38 @@ export abstract class Animal {
     this.remoteTargetX = delta.x;
     this.remoteTargetZ = delta.z;
     this.remoteTargetYaw = delta.yaw;
+    this.remoteVelX = typeof delta.vx === 'number' && Number.isFinite(delta.vx) ? delta.vx : 0;
+    this.remoteVelZ = typeof delta.vz === 'number' && Number.isFinite(delta.vz) ? delta.vz : 0;
+    this.remoteLastSyncAt = typeof performance !== 'undefined' ? performance.now() : 0;
+
     if (this.traits.canFly) {
       const floorY = Math.max(WATER_LEVEL + 0.05, groundY);
       this.remoteTargetY = floorY;
       this.remoteTargetAltitude = Math.max(0, delta.y - floorY);
       this.blackboard.airborne = this.remoteTargetAltitude > 0.3;
+      this.remoteGrounded = !this.blackboard.airborne;
     } else if (this.traits.aquaticOnly || this.traits.canSwim) {
       this.remoteTargetY = Number.isFinite(delta.y) ? delta.y : groundY;
       this.remoteTargetAltitude = 0;
       this.blackboard.airborne = false;
+      this.remoteGrounded = true;
       this.blackboard.inWater = this.remoteTargetY <= WATER_LEVEL + 0.02;
     } else {
-      this.remoteTargetY = Number.isFinite(delta.y) ? delta.y : Math.max(WATER_LEVEL + 0.05, groundY);
-      this.remoteTargetAltitude = 0;
-      this.blackboard.airborne = false;
+      const floorY = Math.max(WATER_LEVEL + 0.05, groundY);
+      const incomingY = Number.isFinite(delta.y) ? delta.y : floorY;
+      const elevation = incomingY - floorY;
+      const isJump = delta.grounded === false || elevation > 0.28;
+      if (isJump) {
+        this.remoteTargetY = floorY;
+        this.remoteTargetAltitude = Math.max(0.08, elevation);
+        this.blackboard.airborne = true;
+        this.remoteGrounded = false;
+      } else {
+        this.remoteTargetY = incomingY;
+        this.remoteTargetAltitude = 0;
+        this.blackboard.airborne = false;
+        this.remoteGrounded = true;
+      }
     }
 
     if (!this.hasRemoteTarget) {
@@ -697,6 +922,11 @@ export abstract class Animal {
       if (validStates.includes(delta.state as AnimalBehaviorState)) {
         this.behaviorState = delta.state as AnimalBehaviorState;
       }
+      if (delta.animState === 'ATTACK' && this.locomotionCtrl.attackTimer <= 0) {
+        this.locomotionCtrl.attackTimer = 0.36;
+      } else if (delta.animState === 'HURT' && this.locomotionCtrl.hurtTimer <= 0) {
+        this.locomotionCtrl.hurtTimer = 0.28;
+      }
     }
   }
 
@@ -713,9 +943,11 @@ export abstract class Animal {
     }
     this.hp = Math.max(1, Math.min(snap.maxHp || this.maxHp, snap.hp));
 
-    const groundY = groundHeightAt(snap.x, snap.z);
-    this.remoteTargetX = snap.x;
-    this.remoteTargetZ = snap.z;
+    const safeX = Number.isFinite(snap.x) ? Math.max(-PLAYABLE_RADIUS + 3, Math.min(PLAYABLE_RADIUS - 3, snap.x)) : this.position.x;
+    const safeZ = Number.isFinite(snap.z) ? Math.max(-PLAYABLE_RADIUS + 3, Math.min(PLAYABLE_RADIUS - 3, snap.z)) : this.position.z;
+    const groundY = groundHeightAt(safeX, safeZ);
+    this.remoteTargetX = safeX;
+    this.remoteTargetZ = safeZ;
     this.remoteTargetYaw = Number.isFinite(snap.yaw) ? snap.yaw : this.yaw;
 
     if (this.traits.canFly) {
@@ -773,6 +1005,7 @@ export abstract class Animal {
     const clampedHp = Math.max(0, Math.min(maxHp || this.maxHp, hp));
     this.hp = clampedHp;
     this.hitFlashTimer = 0.25;
+    this.locomotionCtrl.hurtTimer = 0.34;
 
     if (dead || this.hp <= 0) {
       const justKilled = !this.isDead;
@@ -782,6 +1015,9 @@ export abstract class Animal {
         this.deathAge = 0;
       }
       this.behaviorState = 'dead';
+      this.leaderPlayerId = null;
+      this.tetherAnchorId = null;
+      this.tetherSourceType = null;
       this.velocity.set(0, 0, 0);
       this.blackboard.hasTarget = false;
       this.blackboard.chaseTargetId = null;
@@ -805,7 +1041,7 @@ export abstract class Animal {
         this.blackboard.hasTarget = true;
         this.enterState('chase', 10.0);
       } else {
-        this.alertFrom(attackerX, attackerZ, 6.0);
+        this.alertFrom(attackerX, attackerZ, 6.0, true);
       }
     }
 
@@ -826,12 +1062,41 @@ export abstract class Animal {
   /**
    * Explicitly startles the animal away from (sourceX, sourceZ).
    */
-  public alertFrom(sourceX: number, sourceZ: number, duration = 4.5): void {
+  public alertFrom(
+    sourceX: number,
+    sourceZ: number,
+    duration = 4.5,
+    immediate = false,
+  ): void {
     if (this.isDead) return;
     this.activeAlertTimer = Math.max(this.activeAlertTimer, duration);
     this.blackboard.threatX = sourceX;
     this.blackboard.threatZ = sourceZ;
     this.blackboard.chaseTargetId = null;
+
+    const profile = getAnimalLocomotionProfile(this.species);
+    const distSq = (sourceX - this.position.x) ** 2 + (sourceZ - this.position.z) ** 2;
+    const shouldPauseBeforeFlee =
+      !immediate &&
+      this.behaviorState !== 'flee' &&
+      this.behaviorState !== 'chase' &&
+      !this.traits.aquaticOnly &&
+      distSq > 4.2 * 4.2 &&
+      profile.fearResponse !== 'bold';
+
+    if (shouldPauseBeforeFlee) {
+      this.pendingFleeFromX = sourceX;
+      this.pendingFleeFromZ = sourceZ;
+      this.alertLookYaw = Math.atan2(sourceX - this.position.x, sourceZ - this.position.z);
+      this.locomotionCtrl.alertReactionTimer =
+        profile.fearResponse === 'flighty' ? 0.14 : 0.28;
+      this.locomotionCtrl.alertFleePending = true;
+      this.enterState('alert', 1.6);
+      return;
+    }
+
+    this.locomotionCtrl.alertFleePending = false;
+    this.locomotionCtrl.alertReactionTimer = 0;
 
     if (this.traits.temperament === 'neutral' || this.traits.temperament === 'predator') {
       this.enterState('flee', 2.8 + this.nextRand() * 1.5);
@@ -843,9 +1108,51 @@ export abstract class Animal {
 
   protected enterState(next: AnimalBehaviorState, duration: number): void {
     if (this.isDead && next !== 'dead') return;
+    const isAutonomous =
+      next === 'idle' ||
+      next === 'wander' ||
+      next === 'flee' ||
+      next === 'chase' ||
+      next === 'eat' ||
+      next === 'sleep' ||
+      next === 'swim' ||
+      next === 'drink' ||
+      next === 'alert';
+    const transportActive =
+      this.getOccupiedSeatCount() > 0 || this.cartId !== null || this.leaderPlayerId !== null;
+    if (transportActive && isAutonomous) {
+      recordAnimalDiagnosticEvent(
+        'INVALID_STATE',
+        this.id,
+        this.species,
+        `Blocked autonomous state "${next}" while transport is active`,
+        0,
+      );
+      return;
+    }
+
     this.behaviorState = next;
     this.blackboard.stateTimer = duration;
     this.blackboard.stuckTimer = 0;
+
+    if (next !== 'drink') {
+      this.drinkFaceYaw = null;
+    }
+    if (next !== 'alert') {
+      this.alertLookYaw = null;
+    }
+
+    if (next === 'eat') {
+      this.locomotionCtrl.eatSubPhase = 0;
+      this.locomotionCtrl.eatSubTimer = 0.45;
+      // Enforce EAT <-> JUMP mutual exclusion
+      if (!this.traits.canFly && (this.locomotionCtrl.jumpPhase !== 'none' || this.blackboard.airborne)) {
+        this.locomotionCtrl.jumpPhase = 'none';
+        this.locomotionCtrl.jumpVerticalVel = 0;
+        this.altitude = 0;
+        this.blackboard.airborne = false;
+      }
+    }
 
     if (
       next === 'idle' ||
@@ -857,6 +1164,13 @@ export abstract class Animal {
     ) {
       this.blackboard.hasTarget = false;
       this.blackboard.chaseTargetId = null;
+      if (next === 'dead') {
+        this.velocity.set(0, 0, 0);
+        this.locomotionCtrl.jumpPhase = 'none';
+        this.locomotionCtrl.jumpVerticalVel = 0;
+        this.altitude = 0;
+        this.blackboard.airborne = false;
+      }
       if (this.traits.canFly) {
         this.blackboard.targetAltitude = 0;
       }
@@ -887,6 +1201,18 @@ export abstract class Animal {
     if (x * x + z * z > (PLAYABLE_RADIUS - 16) * (PLAYABLE_RADIUS - 16)) {
       return false;
     }
+    if (this.tetherAnchorId !== null) {
+      const tdx = x - this.tetherAnchorPoint.x;
+      const tdz = z - this.tetherAnchorPoint.z;
+      const maxReach = Math.max(1.8, this.tetherMaxLength * 0.88);
+      if (tdx * tdx + tdz * tdz > maxReach * maxReach) {
+        return false;
+      }
+      const minClear = this.tetherAnchorRadius + this.traits.bodyRadius + 0.35;
+      if (this.tetherAnchorRadius > 0.05 && tdx * tdx + tdz * tdz < minClear * minClear) {
+        return false;
+      }
+    }
     const h = groundHeightAt(x, z);
     if (this.traits.aquaticOnly) {
       return h <= WATER_LEVEL - 0.55;
@@ -912,12 +1238,45 @@ export abstract class Animal {
   protected pickWanderTarget(
     isVillageClearance: (px: number, pz: number) => boolean,
   ): void {
+    if (this.tetherAnchorId !== null) {
+      const innerR = Math.max(1.15, this.tetherAnchorRadius + this.traits.bodyRadius + 0.5);
+      const outerR = Math.max(innerR + 0.8, this.tetherMaxLength * 0.86);
+      for (let attempt = 0; attempt < 12; attempt++) {
+        const angle = this.nextRand() * Math.PI * 2;
+        const r = innerR + (outerR - innerR) * (0.2 + this.nextRand() * 0.8);
+        const tx = this.tetherAnchorPoint.x + Math.sin(angle) * r;
+        const tz = this.tetherAnchorPoint.z + Math.cos(angle) * r;
+        if (this.isValidHabitatPoint(tx, tz, isVillageClearance)) {
+          this.blackboard.targetX = tx;
+          this.blackboard.targetZ = tz;
+          this.blackboard.hasTarget = true;
+          this.blackboard.lastDistToTarget = Math.hypot(tx - this.position.x, tz - this.position.z);
+          return;
+        }
+      }
+      this.blackboard.hasTarget = false;
+      this.velocity.set(0, 0, 0);
+      this.enterState('idle', 1.8 + this.nextRand() * 1.4);
+      return;
+    }
+
     const rMax = this.traits.wanderRadius;
-    for (let attempt = 0; attempt < 8; attempt++) {
-      const angle = this.nextRand() * Math.PI * 2;
-      const dist = rMax * (0.28 + this.nextRand() * 0.72);
-      const tx = this.homeX + Math.cos(angle) * dist;
-      const tz = this.homeZ + Math.sin(angle) * dist;
+    const baseHerdYaw = this.hasHerdHeading
+      ? Math.atan2(this.herdHeadingSin, this.herdHeadingCos)
+      : null;
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const angle =
+        baseHerdYaw !== null && attempt < 2
+          ? baseHerdYaw + (this.nextRand() - 0.5) * 1.35
+          : this.nextRand() * Math.PI * 2;
+      const dist =
+        attempt < 5
+          ? Math.min(rMax, 14) * (0.25 + this.nextRand() * 0.75)
+          : rMax * (0.28 + this.nextRand() * 0.72);
+      const originX = attempt < 5 ? this.position.x : this.homeX;
+      const originZ = attempt < 5 ? this.position.z : this.homeZ;
+      const tx = originX + Math.sin(angle) * dist * 0.65 + (this.homeX - originX) * 0.16;
+      const tz = originZ + Math.cos(angle) * dist * 0.65 + (this.homeZ - originZ) * 0.16;
       if (this.traits.canFly && (!this.traits.canSwim || this.blackboard.airborne)) {
         if (tx * tx + tz * tz < (PLAYABLE_RADIUS - 20) * (PLAYABLE_RADIUS - 20)) {
           this.blackboard.targetX = tx;
@@ -935,10 +1294,26 @@ export abstract class Animal {
       }
     }
 
-    this.blackboard.targetX = this.homeX;
-    this.blackboard.targetZ = this.homeZ;
-    this.blackboard.hasTarget = true;
-    this.blackboard.lastDistToTarget = Math.hypot(this.homeX - this.position.x, this.homeZ - this.position.z);
+    // Fallback: sample short local steps around current position instead of unreachable homeX/homeZ
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const angle = this.yaw + Math.PI * 0.5 + attempt * (Math.PI / 3);
+      const dist = 3.0 + attempt * 0.7;
+      const tx = this.position.x + Math.sin(angle) * dist;
+      const tz = this.position.z + Math.cos(angle) * dist;
+      if (this.isValidHabitatPoint(tx, tz, isVillageClearance)) {
+        this.blackboard.targetX = tx;
+        this.blackboard.targetZ = tz;
+        this.blackboard.hasTarget = true;
+        this.blackboard.lastDistToTarget = dist;
+        return;
+      }
+    }
+
+    this.blackboard.hasTarget = false;
+    this.velocity.set(0, 0, 0);
+    if (!this.traits.aquaticOnly) {
+      this.enterState('idle', 1.8 + this.nextRand() * 1.5);
+    }
   }
 
   protected pickFleeTarget(
@@ -952,6 +1327,38 @@ export abstract class Animal {
       awayX * awayX + awayZ * awayZ > 0.01
         ? Math.atan2(awayZ, awayX)
         : this.nextRand() * Math.PI * 2;
+
+    if (this.tetherAnchorId !== null) {
+      // Tethered animals dodge to the far side inside their tether circle instead of bolting off the rope
+      const innerR = Math.max(1.2, this.tetherAnchorRadius + this.traits.bodyRadius + 0.5);
+      const safeR = Math.max(innerR + 0.6, this.tetherMaxLength * 0.84);
+      const anchorAwayAngle = Math.atan2(
+        this.tetherAnchorPoint.z - threatZ,
+        this.tetherAnchorPoint.x - threatX,
+      );
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const jitter = attempt === 0 ? 0 : (this.nextRand() - 0.5) * 1.4;
+        const a = anchorAwayAngle + jitter;
+        const r = innerR + (safeR - innerR) * (0.55 + this.nextRand() * 0.45);
+        const tx = this.tetherAnchorPoint.x + Math.cos(a) * r;
+        const tz = this.tetherAnchorPoint.z + Math.sin(a) * r;
+        if (this.isValidHabitatPoint(tx, tz, isVillageClearance)) {
+          this.blackboard.targetX = tx;
+          this.blackboard.targetZ = tz;
+          this.blackboard.hasTarget = true;
+          this.blackboard.lastDistToTarget = Math.hypot(tx - this.position.x, tz - this.position.z);
+          return;
+        }
+      }
+      this.blackboard.targetX = this.tetherAnchorPoint.x;
+      this.blackboard.targetZ = this.tetherAnchorPoint.z;
+      this.blackboard.hasTarget = true;
+      this.blackboard.lastDistToTarget = Math.hypot(
+        this.tetherAnchorPoint.x - this.position.x,
+        this.tetherAnchorPoint.z - this.position.z,
+      );
+      return;
+    }
 
     const fleeDist = this.traits.canFly ? 28 : this.traits.aquaticOnly ? 14 : 20;
     for (let attempt = 0; attempt < 6; attempt++) {
@@ -1187,9 +1594,24 @@ export abstract class Animal {
       const chosenDistSq = hasSticky ? stickyDistSq : bestDistSq;
       const chosenIsLocal = hasSticky ? stickyIsLocal : bestIsLocal;
 
+      const chosenX = hasSticky ? stickyX : bestX;
+      const chosenZ = hasSticky ? stickyZ : bestZ;
+      if (this.tetherAnchorId !== null) {
+        const distTargetFromAnchor = Math.hypot(
+          chosenX - this.tetherAnchorPoint.x,
+          chosenZ - this.tetherAnchorPoint.z,
+        );
+        if (distTargetFromAnchor > this.tetherMaxLength + 0.6) {
+          this.aggroPlayerTimer = 0;
+          this.alertLookYaw = Math.atan2(chosenX - this.position.x, chosenZ - this.position.z);
+          this.enterState('alert', 2.2);
+          return;
+        }
+      }
+
       bb.chaseTargetId = chosenId;
-      bb.targetX = hasSticky ? stickyX : bestX;
-      bb.targetZ = hasSticky ? stickyZ : bestZ;
+      bb.targetX = chosenX;
+      bb.targetZ = chosenZ;
       bb.hasTarget = true;
       this.behaviorState = 'chase';
       bb.stateTimer = Math.max(bb.stateTimer, 1.5);
@@ -1197,6 +1619,7 @@ export abstract class Animal {
       const strikeRange = this.traits.bodyRadius + 1.65;
       if (chosenDistSq <= strikeRange * strikeRange && this.playerAttackCooldown <= 0) {
         this.playerAttackCooldown = 1.45;
+        this.locomotionCtrl.attackTimer = 0.44;
         if (chosenIsLocal) {
           ctx.onPredatorHitPlayer?.(this.id, this.species, this.traits.attackDamage);
         } else {
@@ -1233,16 +1656,18 @@ export abstract class Animal {
             return;
           }
           if (this.behaviorState !== 'alert') {
-            this.yaw = Math.atan2(pdx, pdz);
+            this.alertLookYaw = Math.atan2(pdx, pdz);
             this.enterState('alert', 2.4);
             return;
+          } else {
+            this.alertLookYaw = Math.atan2(pdx, pdz);
           }
         }
       }
     }
 
-    // 3. Nearby animal spatial query (separation, fleeing predators, hunting natural prey)
-    const queryRadius = Math.max(this.traits.alertRadius, this.traits.predatorDetectRadius);
+    // 3. Nearby animal spatial query (separation, herd awareness, fleeing predators, hunting natural prey)
+    const queryRadius = Math.max(this.traits.alertRadius, this.traits.predatorDetectRadius, 9);
     const nearby =
       queryRadius > 0
         ? ctx.queryNearbyAnimals(this.position.x, this.position.z, queryRadius, _nearbyScratch)
@@ -1256,6 +1681,9 @@ export abstract class Animal {
     let sepX = 0;
     let sepZ = 0;
     let sepCount = 0;
+    let herdSumX = 0;
+    let herdSumZ = 0;
+    let herdCount = 0;
     let bestPrey: NearbyAnimalEntry | null = null;
     let bestPreyDistSq = this.traits.predatorDetectRadius * this.traits.predatorDetectRadius;
 
@@ -1272,6 +1700,19 @@ export abstract class Animal {
         sepX -= dx * inv;
         sepZ -= dz * inv;
         sepCount++;
+      }
+
+      if (
+        this.traits.temperament === 'passive' &&
+        other.species === this.species &&
+        dSq > minSpace * minSpace &&
+        dSq < 9 * 9 &&
+        (other.behaviorState === 'wander' || other.behaviorState === 'flee')
+      ) {
+        const inv = 1 / Math.sqrt(dSq);
+        herdSumX += dx * inv;
+        herdSumZ += dz * inv;
+        herdCount++;
       }
 
       if (
@@ -1304,14 +1745,17 @@ export abstract class Animal {
       this.steerBiasZ = 0;
     }
 
+    if (herdCount > 0) {
+      const len = Math.hypot(herdSumX, herdSumZ) || 1;
+      this.herdHeadingSin = herdSumX / len;
+      this.herdHeadingCos = herdSumZ / len;
+      this.hasHerdHeading = true;
+    } else {
+      this.hasHerdHeading = false;
+    }
+
     if (threatFound) {
-      bb.threatX = threatX;
-      bb.threatZ = threatZ;
-      this.activeAlertTimer = 3.2;
-      if (this.behaviorState !== 'flee' || bb.stateTimer < 1.2) {
-        this.enterState('flee', 3.4 + this.nextRand() * 1.8);
-      }
-      this.pickFleeTarget(threatX, threatZ, ctx.isVillageClearance);
+      this.alertFrom(threatX, threatZ, 3.6 + this.nextRand() * 1.6, closestThreatDistSq < 5.5 * 5.5);
       return;
     }
 
@@ -1321,8 +1765,8 @@ export abstract class Animal {
       return;
     }
 
-    // 4. Natural predator/forager chase logic against prey
-    if (this.traits.predatorDetectRadius > 0 && this.chaseCooldown <= 0) {
+    // 4. Natural predator/forager chase logic against prey (disabled past world tether reach)
+    if (this.traits.predatorDetectRadius > 0 && this.chaseCooldown <= 0 && this.tetherAnchorId === null) {
       if (this.behaviorState === 'chase' && bestPrey) {
         bb.chaseTargetId = bestPrey.id;
         bb.targetX = bestPrey.x;
@@ -1331,6 +1775,7 @@ export abstract class Animal {
 
         if (bestPreyDistSq <= 2.3 * 2.3) {
           bb.hunger = 0;
+          this.locomotionCtrl.attackTimer = 0.42;
           this.chaseCooldown = 18 + this.nextRand() * 12;
           this.enterState('eat', 4.2 + this.nextRand() * 2.0);
           return;
@@ -1386,6 +1831,8 @@ export abstract class Animal {
 
     if (bb.stateTimer > 0) return;
 
+    const locProfile = getAnimalLocomotionProfile(this.species);
+
     if (this.behaviorState === 'eat' || this.behaviorState === 'drink' || this.behaviorState === 'alert') {
       bb.hunger = 0;
       if (this.nextRand() < 0.65) {
@@ -1400,24 +1847,138 @@ export abstract class Animal {
     if (this.behaviorState === 'wander' || this.behaviorState === 'swim') {
       const canEatHere = !this.traits.canFly || this.isValidHabitatPoint(this.position.x, this.position.z, ctx.isVillageClearance);
       const localH = groundHeightAt(this.position.x, this.position.z);
-      if (localH >= WATER_LEVEL - 0.1 && localH <= WATER_LEVEL + 1.35 && this.nextRand() < 0.45) {
-        this.enterState('drink', 3.5 + this.nextRand() * 3.0);
+      if (localH >= WATER_LEVEL - 0.1 && localH <= WATER_LEVEL + 1.45 && this.nextRand() < 0.45) {
+        this.enterDrinkState(locProfile.drinkDuration + this.nextRand() * 2.5);
       } else if (bb.hunger > 0.52 && canEatHere && this.nextRand() < 0.65) {
-        this.enterState('eat', 4.0 + this.nextRand() * 4.0);
+        this.enterState('eat', locProfile.eatDuration * (0.75 + this.nextRand() * 0.5));
       } else {
         this.enterState('idle', 2.2 + this.nextRand() * 3.5);
       }
       return;
     }
 
-    // Currently idle
+    // Currently idle: occasionally seek water shoreline, graze, or wander
     const roll = this.nextRand();
     const canEatNow = !this.traits.canFly || this.isValidHabitatPoint(this.position.x, this.position.z, ctx.isVillageClearance);
-    if (bb.hunger > 0.58 && canEatNow && roll < 0.4) {
-      this.enterState('eat', 4.0 + this.nextRand() * 4.5);
+    if (!this.traits.canFly && !this.traits.aquaticOnly && roll < 0.16) {
+      findShorelineDrinkSpot(this.position.x, this.position.z, this.seedPhase + roll * 4, _shoreScratch);
+      if (_shoreScratch.found) {
+        this.enterDrinkState(locProfile.drinkDuration + 3.0);
+        return;
+      }
+    }
+    if (bb.hunger > 0.54 && canEatNow && roll < 0.48) {
+      this.enterState('eat', locProfile.eatDuration * (0.75 + this.nextRand() * 0.5));
     } else {
       this.enterState(bb.inWater && this.traits.canSwim ? 'swim' : 'wander', 4.5 + this.nextRand() * 6.5);
       this.pickWanderTarget(ctx.isVillageClearance);
+    }
+  }
+
+  private enterDrinkState(duration: number): void {
+    this.enterState('drink', duration);
+    if (this.traits.canFly || this.traits.aquaticOnly) return;
+    findShorelineDrinkSpot(
+      this.position.x,
+      this.position.z,
+      this.seedPhase + this.nextRand() * 2.0,
+      _shoreScratch,
+    );
+    if (_shoreScratch.found) {
+      this.drinkFaceYaw = _shoreScratch.faceYaw;
+      const dist = Math.hypot(
+        _shoreScratch.landX - this.position.x,
+        _shoreScratch.landZ - this.position.z,
+      );
+      if (dist > 1.25) {
+        this.blackboard.targetX = _shoreScratch.landX;
+        this.blackboard.targetZ = _shoreScratch.landZ;
+        this.blackboard.hasTarget = true;
+        this.blackboard.lastDistToTarget = dist;
+        this.blackboard.stateTimer = duration + Math.min(8, dist * 0.5);
+      } else {
+        this.blackboard.hasTarget = false;
+      }
+    }
+  }
+
+  /**
+   * Synchronizes terrain alignment, motion telemetry, rig transform, and skeletal blend weights
+   * after external transport systems (mount / cart / leash) move this animal.
+   */
+  public syncTransportVisuals(
+    dt: number,
+    elapsed: number,
+    colliders?: readonly import('../types').WorldCollider[],
+    cartPullLoad = 0,
+    lodTier: AnimalAnimationLodTier = 'near',
+  ): void {
+    const profile = getAnimalLocomotionProfile(this.species);
+    const ctrl = this.locomotionCtrl;
+    const speed = Math.hypot(this.velocity.x, this.velocity.z);
+    ctrl.smoothedSpeed = THREE.MathUtils.damp(ctrl.smoothedSpeed, speed, 14, Math.max(0.001, dt));
+    ctrl.visualTurnRate = THREE.MathUtils.damp(ctrl.visualTurnRate, this.turnRate, 12, Math.max(0.001, dt));
+    ctrl.cartPullLoad = cartPullLoad;
+    ctrl.lodTier = lodTier;
+
+    if (ctrl.hurtTimer > 0) ctrl.hurtTimer = Math.max(0, ctrl.hurtTimer - dt);
+    if (ctrl.attackTimer > 0) ctrl.attackTimer = Math.max(0, ctrl.attackTimer - dt);
+
+    const def = getAnimalDefinition(this.species);
+    sampleTerrainAlignment(
+      this.position.x,
+      this.position.z,
+      this.yaw,
+      Math.max(0.5, this.traits.bodyRadius * 1.15),
+      Math.max(0.32, this.traits.bodyRadius * 0.65),
+      this.position.y,
+      this.blackboard.airborne,
+      this.blackboard.inWater,
+      Boolean(this.traits.aquaticOnly),
+      colliders,
+      _terrainSampleScratch,
+    );
+    ctrl.terrainPitch = THREE.MathUtils.damp(ctrl.terrainPitch, _terrainSampleScratch.pitch, 9.5, Math.max(0.001, dt));
+    ctrl.terrainRoll = THREE.MathUtils.damp(ctrl.terrainRoll, _terrainSampleScratch.roll, 9.5, Math.max(0.001, dt));
+    ctrl.aheadSlope = _terrainSampleScratch.aheadSlope;
+
+    ctrl.animationState = resolveAnimalAnimationState(
+      this.behaviorState,
+      ctrl,
+      speed,
+      this.traits.walkSpeed,
+      profile.fastWalkSpeed,
+      this.traits.runSpeed,
+      this.blackboard.inWater,
+      this.blackboard.airborne,
+      this.isDead,
+      this.behaviorState === 'led' || this.leaderPlayerId !== null,
+      this.behaviorState === 'mounted' || this.getOccupiedSeatCount() > 0,
+      this.behaviorState === 'pulling_cart' || this.cartId !== null,
+    );
+
+    syncMotionTelemetry(ctrl, this.motion, def.sprintSpeed, profile.eatDuration);
+    this.lastTransportSyncElapsed = elapsed;
+
+    if (this.rig) {
+      const animDt = this.lastRigStepElapsed === elapsed ? 0 : dt;
+      this.lastRigStepElapsed = elapsed;
+      this.rig.root.position.copy(this.position);
+      this.rig.root.rotation.y = this.yaw;
+      this.rig.root.scale.setScalar(this.scale);
+      this.syncEquipmentToRig();
+      this.rig.updateAnimation(
+        animDt,
+        elapsed,
+        this.behaviorState,
+        speed,
+        this.blackboard.airborne,
+        this.altitude,
+        this.seedPhase,
+        this.blackboard.inWater,
+        this.turnRate,
+        this.motion,
+      );
     }
   }
 
@@ -1425,14 +1986,35 @@ export abstract class Animal {
    * Continuous kinematics & animation update. Stops cleanly when dead.
    */
   public stepKinematics(dt: number, elapsed: number, ctx: WildlifeTickContext): void {
+    const profile = getAnimalLocomotionProfile(this.species);
+    const def = getAnimalDefinition(this.species);
+    const ctrl = this.locomotionCtrl;
+
+    if (this.distSqToPlayer < 35 * 35) ctrl.lodTier = 'near';
+    else if (this.distSqToPlayer < 80 * 80) ctrl.lodTier = 'medium';
+    else if (this.distSqToPlayer < 130 * 130) ctrl.lodTier = 'far';
+    else ctrl.lodTier = 'very_far';
+
+    if (ctrl.hurtTimer > 0) ctrl.hurtTimer = Math.max(0, ctrl.hurtTimer - dt);
+    if (ctrl.attackTimer > 0) ctrl.attackTimer = Math.max(0, ctrl.attackTimer - dt);
+    if (this.feedCooldownTimer > 0) this.feedCooldownTimer = Math.max(0, this.feedCooldownTimer - dt);
+    if (this.rerouteCooldown > 0) this.rerouteCooldown = Math.max(0, this.rerouteCooldown - dt);
+
     if (this.isDead) {
+      this.behaviorState = 'dead';
       this.deathAge += dt;
       this.velocity.set(0, 0, 0);
+      this.altitude = 0;
+      this.blackboard.airborne = false;
+      ctrl.jumpPhase = 'none';
+      ctrl.smoothedSpeed = 0;
+      ctrl.animationState = 'DEATH';
+      syncMotionTelemetry(ctrl, this.motion, def.sprintSpeed, profile.eatDuration);
       if (this.rig) {
         this.rig.root.position.copy(this.position);
         this.rig.root.rotation.y = this.yaw;
         this.rig.root.scale.setScalar(this.scale);
-        this.rig.updateAnimation(dt, elapsed, 'dead', 0, false, 0, this.seedPhase, false);
+        this.rig.updateAnimation(dt, elapsed, 'dead', 0, false, 0, this.seedPhase, false, 0, this.motion);
       }
       return;
     }
@@ -1442,40 +2024,86 @@ export abstract class Animal {
         const dx = this.remoteTargetX - this.position.x;
         const dz = this.remoteTargetZ - this.position.z;
         const distSq = dx * dx + dz * dz;
+        const prevYaw = this.yaw;
         if (distSq > 100) {
           this.position.set(this.remoteTargetX, this.remoteTargetY, this.remoteTargetZ);
           this.altitude = this.remoteTargetAltitude;
           this.yaw = this.remoteTargetYaw;
           this.velocity.set(0, 0, 0);
+          ctrl.smoothedSpeed = 0;
         } else {
           const prevX = this.position.x;
           const prevZ = this.position.z;
-          this.position.x = THREE.MathUtils.damp(this.position.x, this.remoteTargetX, 14, dt);
+          const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
+          const ageSec = this.remoteLastSyncAt > 0 ? Math.max(0, Math.min(0.14, (nowMs - this.remoteLastSyncAt) / 1000)) : 0;
+          const predX = this.remoteTargetX + this.remoteVelX * ageSec;
+          const predZ = this.remoteTargetZ + this.remoteVelZ * ageSec;
+
+          this.position.x = THREE.MathUtils.damp(this.position.x, predX, 14, dt);
           this.position.y = THREE.MathUtils.damp(this.position.y, this.remoteTargetY, 14, dt);
-          this.position.z = THREE.MathUtils.damp(this.position.z, this.remoteTargetZ, 14, dt);
-          this.altitude = THREE.MathUtils.damp(this.altitude, this.remoteTargetAltitude, 12, dt);
+          this.position.z = THREE.MathUtils.damp(this.position.z, predZ, 14, dt);
+          this.altitude = THREE.MathUtils.damp(this.altitude, this.remoteTargetAltitude, 14, dt);
           this.yaw = dampAngle(this.yaw, this.remoteTargetYaw, 14, dt);
+
           const safeDt = Math.max(0.008, dt);
           const vx = (this.position.x - prevX) / safeDt;
           const vz = (this.position.z - prevZ) / safeDt;
           const spd = Math.hypot(vx, vz);
-          const maxSpd = Math.max(this.traits.runSpeed, getAnimalDefinition(this.species).sprintSpeed);
+          const maxSpd = Math.max(this.traits.runSpeed, def.sprintSpeed);
           if (spd > maxSpd) {
             const sc = maxSpd / spd;
             this.velocity.set(vx * sc, 0, vz * sc);
           } else {
             this.velocity.set(vx, 0, vz);
           }
+          ctrl.smoothedSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+          this.turnRate = normalizeAngle(this.yaw - prevYaw) / safeDt;
+          ctrl.visualTurnRate = THREE.MathUtils.damp(ctrl.visualTurnRate, this.turnRate, 10, dt);
         }
       } else {
         this.velocity.set(0, 0, 0);
+        ctrl.smoothedSpeed = 0;
       }
+
+      ctrl.jumpPhase = this.blackboard.airborne ? 'airborne' : 'none';
+      const remoteColliders = ctx.isNearPlayer ? ctx.queryCollidersNear(this.position.x, this.position.z) : undefined;
+      sampleTerrainAlignment(
+        this.position.x,
+        this.position.z,
+        this.yaw,
+        Math.max(0.5, this.traits.bodyRadius * 1.15),
+        Math.max(0.32, this.traits.bodyRadius * 0.65),
+        this.position.y,
+        this.blackboard.airborne,
+        this.blackboard.inWater,
+        Boolean(this.traits.aquaticOnly),
+        remoteColliders,
+        _terrainSampleScratch,
+      );
+      ctrl.terrainPitch = THREE.MathUtils.damp(ctrl.terrainPitch, _terrainSampleScratch.pitch, 9, dt);
+      ctrl.terrainRoll = THREE.MathUtils.damp(ctrl.terrainRoll, _terrainSampleScratch.roll, 9, dt);
+      const actualSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+      ctrl.animationState = resolveAnimalAnimationState(
+        this.behaviorState,
+        ctrl,
+        actualSpeed,
+        this.traits.walkSpeed,
+        profile.fastWalkSpeed,
+        this.traits.runSpeed,
+        this.blackboard.inWater,
+        this.blackboard.airborne,
+        this.isDead,
+        this.behaviorState === 'led',
+        this.behaviorState === 'mounted' || this.getOccupiedSeatCount() > 0,
+        this.behaviorState === 'pulling_cart',
+      );
+      syncMotionTelemetry(ctrl, this.motion, def.sprintSpeed, profile.eatDuration);
+
       if (this.rig) {
         this.rig.root.position.copy(this.position);
         this.rig.root.rotation.y = this.yaw;
         this.rig.root.scale.setScalar(this.scale);
         this.syncEquipmentToRig();
-        const actualSpeed = Math.hypot(this.velocity.x, this.velocity.z);
         this.rig.updateAnimation(
           dt,
           elapsed,
@@ -1486,53 +2114,153 @@ export abstract class Animal {
           this.seedPhase,
           this.blackboard.inWater,
           this.turnRate,
+          this.motion,
         );
       }
       return;
     }
 
-    // Active transport states ('mounted', 'led', 'pulling_cart') are driven externally by their systems;
-    // still keep the rig position, scale, equipment gear, and gait animation updated every frame.
+    // Active transport states ('mounted', 'led', 'pulling_cart') are driven externally by their systems.
+    // Wait for their same-frame syncTransportVisuals call so rig animations never lag 1 frame behind!
     if (
       this.behaviorState === 'mounted' ||
       this.behaviorState === 'led' ||
       this.behaviorState === 'pulling_cart' ||
       this.getOccupiedSeatCount() > 0
     ) {
-      if (this.rig) {
+      const syncedRecently =
+        this.lastTransportSyncElapsed >= 0 &&
+        Math.abs(elapsed - this.lastTransportSyncElapsed) < 0.25;
+      if (!syncedRecently && this.rig) {
+        const speed = Math.hypot(this.velocity.x, this.velocity.z);
+        ctrl.animationState = resolveAnimalAnimationState(
+          this.behaviorState,
+          ctrl,
+          speed,
+          this.traits.walkSpeed,
+          profile.fastWalkSpeed,
+          this.traits.runSpeed,
+          this.blackboard.inWater,
+          this.blackboard.airborne,
+          this.isDead,
+          this.behaviorState === 'led',
+          this.behaviorState === 'mounted' || this.getOccupiedSeatCount() > 0,
+          this.behaviorState === 'pulling_cart',
+        );
+        syncMotionTelemetry(ctrl, this.motion, def.sprintSpeed, profile.eatDuration);
+        this.lastRigStepElapsed = elapsed;
         this.rig.root.position.copy(this.position);
         this.rig.root.rotation.y = this.yaw;
         this.rig.root.scale.setScalar(this.scale);
         this.syncEquipmentToRig();
-        const actualSpeed = Math.hypot(this.velocity.x, this.velocity.z);
         this.rig.updateAnimation(
           dt,
           elapsed,
           this.behaviorState,
-          actualSpeed,
+          speed,
           this.blackboard.airborne,
           this.altitude,
           this.seedPhase,
           this.blackboard.inWater,
           this.turnRate,
+          this.motion,
         );
       }
       return;
     }
 
     const bb = this.blackboard;
-    let speed = 0;
 
-    if (this.behaviorState === 'wander' || this.behaviorState === 'swim') {
-      speed = this.traits.walkSpeed;
-    } else if (this.behaviorState === 'flee' || this.behaviorState === 'chase') {
-      speed = this.traits.runSpeed;
+    // Alert hesitation reaction before bolting
+    if (ctrl.alertFleePending && this.behaviorState === 'alert') {
+      ctrl.alertReactionTimer -= dt;
+      if (this.alertLookYaw !== null) {
+        const prevYaw = this.yaw;
+        this.yaw = dampAngle(this.yaw, this.alertLookYaw, 8.0, dt);
+        this.turnRate = normalizeAngle(this.yaw - prevYaw) / Math.max(0.008, dt);
+      }
+      if (ctrl.alertReactionTimer <= 0) {
+        ctrl.alertFleePending = false;
+        const fleeDur =
+          this.traits.temperament === 'neutral' || this.traits.temperament === 'predator'
+            ? 2.8 + this.nextRand() * 1.5
+            : 4.5;
+        this.enterState('flee', fleeDur);
+        this.pickFleeTarget(this.pendingFleeFromX, this.pendingFleeFromZ, ctx.isVillageClearance);
+      }
+    } else if (this.behaviorState === 'alert' && this.alertLookYaw !== null) {
+      const prevYaw = this.yaw;
+      this.yaw = dampAngle(this.yaw, this.alertLookYaw, 6.0, dt);
+      this.turnRate = normalizeAngle(this.yaw - prevYaw) / Math.max(0.008, dt);
     }
+
+    // Idle sub-behavior progression (unsynchronized per-animal)
+    if (this.behaviorState === 'idle') {
+      ctrl.idleSubTimer -= dt;
+      if (ctrl.idleSubTimer <= 0) {
+        const idx = Math.floor(this.nextRand() * IDLE_VARIATION_POOL.length);
+        const nextSub = IDLE_VARIATION_POOL[idx];
+        ctrl.idleSubBehavior = nextSub;
+        ctrl.idleSubTimer = 1.6 + this.nextRand() * 3.4;
+        if (nextSub === 'grazing_step' && !this.traits.aquaticOnly && !bb.hasTarget) {
+          const stepAngle = this.yaw + (this.nextRand() - 0.5) * 1.4;
+          const tx = this.position.x + Math.sin(stepAngle) * (1.2 + this.nextRand() * 1.1);
+          const tz = this.position.z + Math.cos(stepAngle) * (1.2 + this.nextRand() * 1.1);
+          if (this.isValidHabitatPoint(tx, tz, ctx.isVillageClearance)) {
+            bb.targetX = tx;
+            bb.targetZ = tz;
+            bb.hasTarget = true;
+            bb.lastDistToTarget = Math.hypot(tx - this.position.x, tz - this.position.z);
+          }
+        }
+      }
+    }
+
+    // Eat / graze multi-phase cadence: 0=lower head, 1=nibble, 2=lift head look around
+    if (this.behaviorState === 'eat') {
+      ctrl.eatSubTimer -= dt;
+      if (ctrl.eatSubTimer <= 0) {
+        if (ctrl.eatSubPhase === 0) {
+          ctrl.eatSubPhase = 1;
+          ctrl.eatSubTimer = 2.0 + this.nextRand() * 1.8;
+        } else if (ctrl.eatSubPhase === 1) {
+          ctrl.eatSubPhase = 2;
+          ctrl.eatSubTimer = 0.85 + this.nextRand() * 0.75;
+          ctrl.eatLookYawOffset = (this.nextRand() - 0.5) * 0.8;
+        } else {
+          ctrl.eatSubPhase = 0;
+          ctrl.eatSubTimer = 0.4;
+        }
+      }
+    }
+
+    let desiredSpeed = 0;
+    if (this.behaviorState === 'wander' || this.behaviorState === 'swim' || (this.behaviorState === 'drink' && bb.hasTarget)) {
+      desiredSpeed = this.traits.walkSpeed;
+    } else if (this.behaviorState === 'idle' && ctrl.idleSubBehavior === 'grazing_step' && bb.hasTarget) {
+      desiredSpeed = this.traits.walkSpeed * 0.72;
+    } else if (this.behaviorState === 'flee' || this.behaviorState === 'chase') {
+      desiredSpeed = this.traits.runSpeed;
+    }
+
+    const colliders =
+      !this.traits.canFly && !this.traits.aquaticOnly && ctx.isNearPlayer
+        ? ctx.queryCollidersNear(this.position.x, this.position.z)
+        : undefined;
+
+    const speed = stepLocomotionSpeedAndTurns(
+      ctrl,
+      desiredSpeed,
+      ctrl.aheadSlope,
+      profile,
+      dt,
+    );
 
     let moved = false;
     let knownNextH: number | null = null;
+    const prevYawForTurn = this.yaw;
 
-    if (speed > 0 && bb.hasTarget) {
+    if (speed > 0.04 && bb.hasTarget) {
       const dx = bb.targetX - this.position.x;
       const dz = bb.targetZ - this.position.z;
       const dist = Math.hypot(dx, dz);
@@ -1540,9 +2268,15 @@ export abstract class Animal {
       const chasingPlayer =
         bb.chaseTargetId !== null &&
         (bb.chaseTargetId === 'player' || this.aggroPlayerTimer > 0);
-      if (dist < (chasingPlayer ? this.traits.bodyRadius + 1.15 : 1.1)) {
+      const stopRadius = chasingPlayer
+        ? this.traits.bodyRadius + 1.15
+        : this.behaviorState === 'drink'
+          ? 1.25
+          : 0.95;
+
+      if (dist < stopRadius) {
+        bb.hasTarget = false;
         if (!chasingPlayer) {
-          bb.hasTarget = false;
           if (this.traits.aquaticOnly) {
             this.pickWanderTarget(ctx.isVillageClearance);
           } else if (this.behaviorState === 'wander' || this.behaviorState === 'swim') {
@@ -1551,63 +2285,117 @@ export abstract class Animal {
         }
         this.velocity.set(0, 0, 0);
       } else {
-        const dirX = dx / dist + this.steerBiasX * 0.35;
-        const dirZ = dz / dist + this.steerBiasZ * 0.35;
-        const dirLen = Math.hypot(dirX, dirZ) || 1;
-        const nx = dirX / dirLen;
-        const nz = dirZ / dirLen;
+        const rawDirX = dx / dist + this.steerBiasX * 0.35;
+        const rawDirZ = dz / dist + this.steerBiasZ * 0.35;
+        const rawLen = Math.hypot(rawDirX, rawDirZ) || 1;
+        computeSteeredDirection(
+          this.position.x,
+          this.position.z,
+          this.position.y,
+          this.yaw,
+          rawDirX / rawLen,
+          rawDirZ / rawLen,
+          speed,
+          this.traits.bodyRadius,
+          Boolean(this.traits.canSwim),
+          this.traits.canFly,
+          Boolean(this.traits.aquaticOnly),
+          Boolean(this.traits.domestic || this.isTamedOrOwned()),
+          this.traits.maxSlope ?? 0.46,
+          ctx.isVillageClearance,
+          colliders,
+          _steerScratch,
+        );
 
-        const nextX = this.position.x + nx * speed * dt;
-        const nextZ = this.position.z + nz * speed * dt;
+        const nx = _steerScratch.dirX;
+        const nz = _steerScratch.dirZ;
+        const stepDist = Math.min(speed * dt, Math.max(0, dist - stopRadius * 0.25));
+        const nextX = this.position.x + nx * stepDist;
+        const nextZ = this.position.z + nz * stepDist;
 
-        let blocked = false;
-        if (this.traits.aquaticOnly) {
-          const nextH = groundHeightAt(nextX, nextZ);
-          knownNextH = nextH;
-          if (
-            nextH > WATER_LEVEL - 0.5 ||
-            nextX * nextX + nextZ * nextZ > (PLAYABLE_RADIUS - 14) * (PLAYABLE_RADIUS - 14)
-          ) {
-            blocked = true;
-          }
-        } else if (!this.traits.canFly || (this.traits.canSwim && !bb.airborne)) {
-          const bridgeY =
-            ctx.isNearPlayer && !this.traits.canSwim
-              ? sampleWalkableBridgeHeight(nextX, nextZ, this.position.y, ctx.queryCollidersNear(nextX, nextZ))
-              : null;
-          if (bridgeY !== null) {
-            knownNextH = bridgeY;
-          } else {
+        let blocked = _steerScratch.blocked;
+        if (!blocked) {
+          if (this.traits.aquaticOnly) {
             const nextH = groundHeightAt(nextX, nextZ);
             knownNextH = nextH;
-            const nextSlope = groundSlopeAt(nextX, nextZ, nextH);
-            const rSq = nextX * nextX + nextZ * nextZ;
-            const invalidWater = this.traits.canSwim
-              ? nextH < WATER_LEVEL - 1.65 || nextH > WATER_LEVEL + 3.4
-              : nextH < WATER_LEVEL + 0.45 || isWater(nextX, nextZ, nextH);
-            const maxClimbSlope = this.traits.maxSlope ?? 0.46;
             if (
-              invalidWater ||
-              (nextSlope > maxClimbSlope && nextH > this.position.y + 0.08) ||
-              rSq > (PLAYABLE_RADIUS - 14) * (PLAYABLE_RADIUS - 14) ||
-              (!this.traits.domestic && ctx.isVillageClearance(nextX, nextZ))
+              nextH > WATER_LEVEL - 0.5 ||
+              nextX * nextX + nextZ * nextZ > (PLAYABLE_RADIUS - 14) * (PLAYABLE_RADIUS - 14)
             ) {
               blocked = true;
+            }
+          } else if (!this.traits.canFly || (this.traits.canSwim && !bb.airborne)) {
+            const bridgeY =
+              ctx.isNearPlayer && colliders
+                ? sampleWalkableBridgeHeight(nextX, nextZ, this.position.y, colliders)
+                : null;
+            if (bridgeY !== null) {
+              knownNextH = bridgeY;
+            } else {
+              const nextH = groundHeightAt(nextX, nextZ);
+              knownNextH = nextH;
+              const nextSlope = groundSlopeAt(nextX, nextZ, nextH);
+              const rSq = nextX * nextX + nextZ * nextZ;
+              const invalidWater = this.traits.canSwim
+                ? nextH < WATER_LEVEL - 1.65 || nextH > WATER_LEVEL + 3.4
+                : nextH < WATER_LEVEL + 0.32 || isWater(nextX, nextZ, nextH);
+              const maxClimbSlope = this.traits.maxSlope ?? 0.46;
+              if (
+                invalidWater ||
+                (nextSlope > maxClimbSlope && nextH > this.position.y + 0.1) ||
+                rSq > (PLAYABLE_RADIUS - 14) * (PLAYABLE_RADIUS - 14) ||
+                (!this.traits.domestic && !this.isTamedOrOwned() && ctx.isVillageClearance(nextX, nextZ))
+              ) {
+                blocked = true;
+              }
             }
           }
         }
 
         if (blocked) {
-          this.pickWanderTarget(ctx.isVillageClearance);
+          this.velocity.set(0, 0, 0);
           bb.stuckTimer += dt;
+          if (this.behaviorState === 'drink') {
+            bb.hasTarget = false;
+          } else if (bb.stuckTimer > 1.6) {
+            recordAnimalDiagnosticEvent(
+              'STUCK_RECOVERY',
+              this.id,
+              this.species,
+              `Blocked state=${this.behaviorState} switching to idle`,
+              elapsed,
+            );
+            this.enterState('idle', 1.4 + this.nextRand() * 1.4);
+          } else if (this.rerouteCooldown <= 0) {
+            this.rerouteCooldown = 0.45;
+            this.pickWanderTarget(ctx.isVillageClearance);
+          }
         } else {
           this.position.x = nextX;
           this.position.z = nextZ;
           moved = true;
-          this.velocity.set(nx * speed, 0, nz * speed);
+          const invDt = dt > 0.0005 ? 1 / dt : 0;
+          this.velocity.set((nextX - (nextX - nx * stepDist)) * invDt, 0, (nextZ - (nextZ - nz * stepDist)) * invDt);
 
           const desiredYaw = Math.atan2(nx, nz);
-          this.yaw = dampAngle(this.yaw, desiredYaw, 8.5, dt);
+          const turnLambda = Math.max(3.5, Math.min(11, def.turnSpeed * 2.1));
+          this.yaw = dampAngle(this.yaw, desiredYaw, turnLambda, dt);
+
+          // Occasional natural bounding hop for small/agile jumpers (never while eating or climbing sheer drops)
+          if (
+            def.canJump &&
+            !this.traits.canFly &&
+            !bb.inWater &&
+            this.behaviorState !== 'eat' &&
+            stepDist > 0.01 &&
+            ctrl.aheadSlope < 0.42 &&
+            (def.animationGait === 'hopper' ||
+              (this.behaviorState === 'flee' && this.nextRand() < 0.025)) &&
+            ctrl.jumpCooldownTimer <= 0 &&
+            ctrl.jumpPhase === 'none'
+          ) {
+            triggerAnimalJump(ctrl, profile, Math.max(4.0, def.jumpStrength * 0.72), true);
+          }
 
           if (Math.abs(dist - bb.lastDistToTarget) < 0.04 * dt) {
             bb.stuckTimer += dt;
@@ -1619,16 +2407,52 @@ export abstract class Animal {
             bb.stuckTimer = 0;
           }
           bb.lastDistToTarget = dist;
+
+          // Windowed 2.0s net-displacement watchdog prevents pacing back-and-forth traps
+          if (!chasingPlayer) {
+            this.stuckWindowTimer += dt;
+            if (this.stuckWindowTimer >= 2.0) {
+              const netDisp = Math.hypot(
+                this.position.x - this.stuckAnchorX,
+                this.position.z - this.stuckAnchorZ,
+              );
+              if (netDisp < 0.45) {
+                recordAnimalDiagnosticEvent(
+                  'STUCK_RECOVERY',
+                  this.id,
+                  this.species,
+                  `Low net displacement (${netDisp.toFixed(2)}m in 2s), rotating away`,
+                  elapsed,
+                );
+                this.yaw = normalizeAngle(this.yaw + (this.nextRand() < 0.5 ? 1.85 : -1.85));
+                if (this.rerouteCooldown <= 0) {
+                  this.rerouteCooldown = 0.5;
+                  this.pickWanderTarget(ctx.isVillageClearance);
+                }
+              }
+              this.stuckWindowTimer = 0;
+              this.stuckAnchorX = this.position.x;
+              this.stuckAnchorZ = this.position.z;
+            }
+          }
         }
       }
     } else {
+      if (this.behaviorState === 'drink' && this.drinkFaceYaw !== null && !bb.hasTarget) {
+        this.yaw = dampAngle(this.yaw, this.drinkFaceYaw, 5.5, dt);
+      }
       this.velocity.set(0, 0, 0);
+      this.stuckWindowTimer = 0;
+      this.stuckAnchorX = this.position.x;
+      this.stuckAnchorZ = this.position.z;
     }
 
+    const rawTurn = normalizeAngle(this.yaw - prevYawForTurn) / Math.max(0.008, dt);
+    this.turnRate = rawTurn;
+    ctrl.visualTurnRate = THREE.MathUtils.damp(ctrl.visualTurnRate, rawTurn, 10, dt);
+
     // Near-player obstacle collision pushout (terrestrial non-flying animals)
-    let pushed = false;
-    if (!this.traits.canFly && !this.traits.aquaticOnly && ctx.isNearPlayer) {
-      const colliders = ctx.queryCollidersNear(this.position.x, this.position.z);
+    if (!this.traits.canFly && !this.traits.aquaticOnly && colliders) {
       const bodyR = this.traits.bodyRadius;
       for (let i = 0; i < colliders.length; i++) {
         const c = colliders[i];
@@ -1651,10 +2475,10 @@ export abstract class Animal {
               let pushLX = 0;
               let pushLZ = 0;
               if (distSq > 1e-8) {
-                const dist = Math.sqrt(distSq);
-                const push = bodyR - dist + 0.004;
-                pushLX = (offX / dist) * push;
-                pushLZ = (offZ / dist) * push;
+                const cdist = Math.sqrt(distSq);
+                const push = bodyR - cdist + 0.004;
+                pushLX = (offX / cdist) * push;
+                pushLZ = (offZ / cdist) * push;
               } else {
                 const penX = c.halfW - Math.abs(lx) + bodyR + 0.004;
                 const penZ = c.halfD - Math.abs(lz) + bodyR + 0.004;
@@ -1663,7 +2487,6 @@ export abstract class Animal {
               }
               this.position.x += pushLX * cos + pushLZ * sin;
               this.position.z += -pushLX * sin + pushLZ * cos;
-              pushed = true;
             }
           }
         } else {
@@ -1676,13 +2499,12 @@ export abstract class Animal {
             const push = minR - cDist;
             this.position.x += (cdx / cDist) * push;
             this.position.z += (cdz / cDist) * push;
-            pushed = true;
           }
         }
       }
     }
 
-    // Vertical terrain, swimming depth & flight altitude placement
+    // Authoritative vertical terrain/bridge placement, water hysteresis, jump arc & flight altitude
     if (this.traits.aquaticOnly) {
       const bedY = knownNextH ?? groundHeightAt(this.position.x, this.position.z);
       const targetSubY = Math.min(
@@ -1692,6 +2514,8 @@ export abstract class Animal {
       this.position.y = THREE.MathUtils.damp(this.position.y, targetSubY, 6, dt);
       bb.inWater = true;
       this.altitude = 0;
+      this.verticalGrounded = true;
+      this.verticalDropVel = 0;
     } else if (this.traits.canFly && (bb.airborne || bb.targetAltitude > 0.5)) {
       const groundY = Math.max(WATER_LEVEL + 0.05, groundHeightAt(this.position.x, this.position.z));
       this.altitude = THREE.MathUtils.damp(this.altitude, bb.targetAltitude, 3.2, dt);
@@ -1703,34 +2527,163 @@ export abstract class Animal {
       }
       this.position.y = groundY;
       bb.inWater = false;
+      this.verticalGrounded = true;
+      this.verticalDropVel = 0;
     } else if (this.traits.canSwim) {
-      const h = knownNextH ?? groundHeightAt(this.position.x, this.position.z);
-      if (h < WATER_LEVEL - 0.06) {
-        bb.inWater = true;
-        this.position.y = WATER_LEVEL - 0.05;
-      } else {
+      sampleAnimalGroundSurface(
+        this.position.x,
+        this.position.z,
+        this.yaw,
+        this.traits.bodyRadius,
+        this.position.y,
+        ctrl.lodTier,
+        colliders,
+        _groundSurfaceScratch,
+      );
+      const surfY = _groundSurfaceScratch.groundY;
+      const waterDepth = WATER_LEVEL - surfY;
+      if (_groundSurfaceScratch.onBridge) {
         bb.inWater = false;
-        this.position.y = h;
+      } else if (!bb.inWater && waterDepth > 0.22) {
+        bb.inWater = true;
+      } else if (bb.inWater && waterDepth < 0.08) {
+        bb.inWater = false;
       }
-    } else if (moved || pushed) {
-      let rawH: number;
-      if (!pushed && knownNextH !== null) {
-        rawH = knownNextH;
-      } else {
-        const postBridgeY = ctx.isNearPlayer
-          ? sampleWalkableBridgeHeight(this.position.x, this.position.z, this.position.y, ctx.queryCollidersNear(this.position.x, this.position.z))
-          : null;
-        rawH = postBridgeY !== null ? postBridgeY : groundHeightAt(this.position.x, this.position.z);
+
+      const targetY = bb.inWater ? WATER_LEVEL - 0.05 : surfY;
+      const dy = targetY - this.position.y;
+      if (Math.abs(dy) > 0.022) {
+        this.position.y = THREE.MathUtils.damp(this.position.y, targetY, 16, dt);
+      } else if (Math.abs(dy) > 0.002 && !moved) {
+        this.position.y = targetY;
       }
-      this.position.y = Math.max(WATER_LEVEL + 0.05, rawH);
+      this.verticalGrounded = true;
+      this.verticalDropVel = 0;
+
+      const jumpRes = stepJumpStateMachine(ctrl, profile, this.altitude, dt, 22);
+      this.altitude = jumpRes.newAltitude;
+      bb.airborne = !jumpRes.groundedNow;
+    } else {
+      sampleAnimalGroundSurface(
+        this.position.x,
+        this.position.z,
+        this.yaw,
+        this.traits.bodyRadius,
+        this.position.y,
+        ctrl.lodTier,
+        colliders,
+        _groundSurfaceScratch,
+      );
+      const floorY = _groundSurfaceScratch.onBridge
+        ? _groundSurfaceScratch.groundY
+        : Math.max(WATER_LEVEL + 0.05, _groundSurfaceScratch.groundY);
+      bb.inWater = false;
+
+      if (this.verticalGrounded) {
+        const diff = floorY - this.position.y;
+        if (diff < -0.28) {
+          this.verticalGrounded = false;
+          this.verticalDropVel = 0;
+        } else if (Math.abs(diff) > 0.022) {
+          this.position.y = THREE.MathUtils.damp(this.position.y, floorY, 18, dt);
+        }
+      }
+
+      if (!this.verticalGrounded) {
+        this.verticalDropVel -= 22 * dt;
+        this.position.y += this.verticalDropVel * dt;
+        if (this.position.y <= floorY + 0.015) {
+          this.position.y = floorY;
+          this.verticalDropVel = 0;
+          this.verticalGrounded = true;
+        }
+      }
+
+      const jumpRes = stepJumpStateMachine(ctrl, profile, this.altitude, dt, 22);
+      this.altitude = jumpRes.newAltitude;
+      bb.airborne = !jumpRes.groundedNow;
     }
+
+    // Release-gated vertical oscillation detector (zero overhead in release builds)
+    if (
+      isAnimalDiagnosticsEnabled() &&
+      !this.traits.aquaticOnly &&
+      !this.traits.canFly &&
+      !bb.airborne &&
+      !bb.inWater
+    ) {
+      const vertDelta = this.position.y - this.prevKinematicsY;
+      const sign = Math.abs(vertDelta) > 0.03 ? (vertDelta > 0 ? 1 : -1) : 0;
+      this.verticalOscWindowTimer += dt;
+      if (sign !== 0 && this.prevVerticalDeltaSign !== 0 && sign !== this.prevVerticalDeltaSign) {
+        this.verticalSignFlips++;
+      }
+      if (sign !== 0) {
+        this.prevVerticalDeltaSign = sign;
+      }
+      if (this.verticalOscWindowTimer >= 1.2) {
+        if (this.verticalSignFlips >= 4) {
+          recordAnimalDiagnosticEvent(
+            'VERTICAL_OSCILLATION',
+            this.id,
+            this.species,
+            `Detected ${this.verticalSignFlips} vertical reversals within 1.2s at y=${this.position.y.toFixed(3)}`,
+            elapsed,
+          );
+        }
+        this.verticalSignFlips = 0;
+        this.verticalOscWindowTimer = 0;
+      }
+    }
+    this.prevKinematicsY = this.position.y;
+
+    // Terrain pitch/roll alignment (damped cleanly for natural hillside footing)
+    if (ctrl.lodTier === 'near' || ctrl.lodTier === 'medium') {
+      sampleTerrainAlignment(
+        this.position.x,
+        this.position.z,
+        this.yaw,
+        Math.max(0.45, this.traits.bodyRadius * 1.15),
+        Math.max(0.3, this.traits.bodyRadius * 0.65),
+        this.position.y,
+        bb.airborne,
+        bb.inWater,
+        Boolean(this.traits.aquaticOnly),
+        colliders,
+        _terrainSampleScratch,
+      );
+      ctrl.terrainPitch = THREE.MathUtils.damp(ctrl.terrainPitch, _terrainSampleScratch.pitch, 9.0, dt);
+      ctrl.terrainRoll = THREE.MathUtils.damp(ctrl.terrainRoll, _terrainSampleScratch.roll, 9.0, dt);
+      ctrl.aheadSlope = _terrainSampleScratch.aheadSlope;
+    }
+
+    // Smooth world-anchor tether boundary containment (autonomous AI preserved without snapping/teleporting/escape)
+    if (this.tetherAnchorId !== null) {
+      this.enforceWorldTetherConstraint(dt, ctx);
+    }
+
+    const actualSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+    ctrl.animationState = resolveAnimalAnimationState(
+      this.behaviorState,
+      ctrl,
+      actualSpeed,
+      this.traits.walkSpeed,
+      profile.fastWalkSpeed,
+      this.traits.runSpeed,
+      bb.inWater,
+      bb.airborne,
+      this.isDead,
+      false,
+      false,
+      false,
+    );
+    syncMotionTelemetry(ctrl, this.motion, def.sprintSpeed, profile.eatDuration);
 
     if (this.rig) {
       this.rig.root.position.copy(this.position);
       this.rig.root.rotation.y = this.yaw;
       this.rig.root.scale.setScalar(this.scale);
       this.syncEquipmentToRig();
-      const actualSpeed = Math.hypot(this.velocity.x, this.velocity.z);
       this.rig.updateAnimation(
         dt,
         elapsed,
@@ -1741,7 +2694,89 @@ export abstract class Animal {
         this.seedPhase,
         bb.inWater,
         this.turnRate,
+        this.motion,
       );
+    }
+  }
+
+  private enforceWorldTetherConstraint(dt: number, ctx: WildlifeTickContext): void {
+    const ax = this.tetherAnchorPoint.x;
+    const ay = this.tetherAnchorPoint.y;
+    const az = this.tetherAnchorPoint.z;
+    const maxLen = Math.max(2.2, this.tetherMaxLength);
+    const softRadius = maxLen * 0.86;
+
+    const dx = this.position.x - ax;
+    const dz = this.position.z - az;
+    const dy = (this.position.y + this.altitude) - ay;
+    const horizDist = Math.hypot(dx, dz);
+    const dist3d = Math.hypot(dx, dy, dz);
+
+    // Keep wander/flee targets gently inside the tether zone so the animal naturally loops back
+    if (this.blackboard.hasTarget) {
+      const tdx = this.blackboard.targetX - ax;
+      const tdz = this.blackboard.targetZ - az;
+      const tDist = Math.hypot(tdx, tdz);
+      if (tDist > softRadius) {
+        const sc = softRadius / Math.max(0.01, tDist);
+        this.blackboard.targetX = ax + tdx * sc;
+        this.blackboard.targetZ = az + tdz * sc;
+      }
+    }
+
+    // Soft perimeter steering near rope limit
+    if (horizDist > softRadius && horizDist > 0.001) {
+      const nx = dx / horizDist;
+      const nz = dz / horizDist;
+      const outwardVel = this.velocity.x * nx + this.velocity.z * nz;
+      if (outwardVel > 0) {
+        const edgeRatio = Math.min(1, (horizDist - softRadius) / Math.max(0.15, maxLen - softRadius));
+        this.velocity.x -= nx * outwardVel * (0.45 + 0.55 * edgeRatio);
+        this.velocity.z -= nz * outwardVel * (0.45 + 0.55 * edgeRatio);
+      }
+      // Gently turn inward when pressing near the outer margin
+      const inwardYaw = Math.atan2(-nx, -nz);
+      this.yaw = dampAngle(this.yaw, inwardYaw, 2.2, dt);
+    }
+
+    // Effective horizontal allowance shrinks slightly during high jumps (3D rope geometry)
+    const verticalSlackSq = Math.max(0.35, maxLen * maxLen - dy * dy * 0.65);
+    const allowedHoriz = Math.min(maxLen, Math.sqrt(verticalSlackSq));
+
+    if (horizDist > allowedHoriz && horizDist > 0.001) {
+      const nx = dx / horizDist;
+      const nz = dz / horizDist;
+      const excess = horizDist - allowedHoriz;
+      // Exponential smooth return with strict maximum overhang cap (zero snapping, zero escape)
+      const pullFactor = excess > 0.25 ? excess : excess * Math.min(1, dt * 16);
+      const nextDist = Math.max(0.1, horizDist - pullFactor);
+      this.position.x = ax + nx * nextDist;
+      this.position.z = az + nz * nextDist;
+
+      const vr = this.velocity.x * nx + this.velocity.z * nz;
+      if (vr > 0) {
+        this.velocity.x -= nx * vr;
+        this.velocity.z -= nz * vr;
+      }
+
+      if (this.behaviorState === 'flee' || this.behaviorState === 'chase') {
+        this.pickWanderTarget(ctx.isVillageClearance);
+        this.enterState('idle', 1.4 + this.nextRand() * 1.6);
+      } else if (this.behaviorState === 'wander' && this.rerouteCooldown <= 0) {
+        this.rerouteCooldown = 0.65;
+        this.pickWanderTarget(ctx.isVillageClearance);
+      }
+    }
+
+    // Guard against jumping straight upward beyond 3D rope length
+    if (this.blackboard.airborne && dist3d > maxLen && this.altitude > 0.1) {
+      const maxAlt = Math.max(0.05, Math.sqrt(Math.max(0, maxLen * maxLen - dx * dx - dz * dz)) - Math.max(0, this.position.y - ay));
+      if (this.altitude > maxAlt) {
+        this.altitude = THREE.MathUtils.damp(this.altitude, maxAlt, 18, dt);
+        if (this.locomotionCtrl.jumpVerticalVel > 0) {
+          this.locomotionCtrl.jumpVerticalVel *= 0.25;
+        }
+      }
     }
   }
 }

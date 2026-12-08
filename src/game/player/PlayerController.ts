@@ -583,6 +583,11 @@ export class PlayerController {
       spineLean?: number;
       cameraEyeLift?: number;
       cameraDistanceFactor?: number;
+      mountPitch?: number;
+      mountRoll?: number;
+      mountTurnRate?: number;
+      landingCompression?: number;
+      mountBlend?: number;
     },
   ): void {
     this.cameraRig.addLookInput(input.lookX, input.lookY);
@@ -638,7 +643,16 @@ export class PlayerController {
       this.yaw = opts.seatYaw;
     }
 
-    this.position.set(opts.seatX, opts.seatY, opts.seatZ);
+    const mountBlend = opts.mountBlend;
+    if (mountBlend !== undefined && mountBlend < 0.995 && !opts.inCart) {
+      const blendRate = Math.min(1, dt * 18 + mountBlend * 0.25);
+      const vaultLift = Math.sin(mountBlend * Math.PI) * 0.24;
+      this.position.x = THREE.MathUtils.lerp(this.position.x, opts.seatX, blendRate);
+      this.position.y = THREE.MathUtils.lerp(this.position.y, opts.seatY + vaultLift, blendRate);
+      this.position.z = THREE.MathUtils.lerp(this.position.z, opts.seatZ, blendRate);
+    } else {
+      this.position.set(opts.seatX, opts.seatY, opts.seatZ);
+    }
     this.velocity.set(0, opts.verticalVel ?? 0, 0);
     this.grounded = opts.grounded;
     this.inWater = opts.inWater;
@@ -657,6 +671,11 @@ export class PlayerController {
       spineLean: opts.spineLean ?? 0.08,
       speedRatio: THREE.MathUtils.clamp(opts.speed / 10, 0, 1.5),
       hasLeadRope: Boolean(opts.hasLeadRope),
+      mountPitch: opts.mountPitch ?? 0,
+      mountRoll: opts.mountRoll ?? 0,
+      mountTurnRate: opts.mountTurnRate ?? 0,
+      landingCompression: opts.landingCompression ?? 0,
+      mountBlend: mountBlend ?? 1,
     });
 
     const groundY = groundHeightAt(this.position.x, this.position.z);

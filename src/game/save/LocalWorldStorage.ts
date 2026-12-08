@@ -666,6 +666,12 @@ export function buildLanRoomSeedFromSaveData(
         ownerName: pb.ownerName,
         permissionScope: pb.permission,
         createdAtMs: pb.createdAtMs,
+        ...(pb.scale ? { scale: { ...pb.scale } } : {}),
+        ...(pb.gridWidth !== undefined ? { gridWidth: pb.gridWidth } : {}),
+        ...(pb.gridDepth !== undefined ? { gridDepth: pb.gridDepth } : {}),
+        ...(pb.structuralConnections
+          ? { structuralConnections: [...pb.structuralConnections] }
+          : {}),
         ...(pb.doorOpen !== undefined ? { doorOpen: pb.doorOpen } : {}),
         ...(pb.storageItems
           ? {

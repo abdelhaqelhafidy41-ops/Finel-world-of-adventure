@@ -92,6 +92,19 @@ export class InventoryManager {
     return Math.min(this.maxCapacityLimit, this.baseCapacity + this.getCapacityBonus());
   }
 
+  public getSlotItem(
+    slotIndex: number,
+  ): { itemId: string; count: number; definition: ItemDefinition | undefined } | null {
+    if (slotIndex < 0 || slotIndex >= this.slots.length) return null;
+    const slot = this.slots[slotIndex];
+    if (!slot || slot.count <= 0) return null;
+    return {
+      itemId: slot.itemId,
+      count: slot.count,
+      definition: this.itemManager.getItem(slot.itemId),
+    };
+  }
+
   private getActiveScanLimit(): number {
     let highestOccupied = this.getEffectiveCapacity() - 1;
     for (let i = this.slots.length - 1; i > highestOccupied; i--) {

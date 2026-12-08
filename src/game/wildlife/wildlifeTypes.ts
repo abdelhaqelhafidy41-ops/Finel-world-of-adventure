@@ -61,7 +61,21 @@ export type AnimalCapability =
   | 'swimmable'
   | 'flying'
   | 'canCarryPlayer'
-  | 'canCarryCargo';
+  | 'canCarryCargo'
+  | 'canEat'
+  | 'canDrink'
+  | 'canGraze'
+  | 'canBeFed'
+  | 'canRide'
+  | 'canCarryPassenger'
+  | 'canPullCart'
+  | 'canBeLed'
+  | 'canFollow'
+  | 'canFlee'
+  | 'canJump'
+  | 'canAttack'
+  | 'canSleep'
+  | 'canInteract';
 
 export type AnimalAgeStage = 'adult' | 'young';
 
@@ -76,6 +90,60 @@ export type AnimalOwnershipState =
   | 'pulling_cart';
 
 export type CartSizeClass = 'small' | 'medium' | 'large';
+
+export type LeashSourceType =
+  | 'PLAYER'
+  | 'ANIMAL'
+  | 'ANCHOR'
+  | 'POST'
+  | 'TREE'
+  | 'FENCE'
+  | 'OTHER_VALID_WORLD_ANCHOR';
+
+export type LeashPhysicsState = 'slack' | 'taut' | 'pulling';
+
+export interface LeashAttachmentPoint {
+  x: number;
+  y: number;
+  z: number;
+  normalX?: number;
+  normalZ?: number;
+}
+
+export interface LeashConnection {
+  leashId: string;
+  animalId: string;
+  sourceType: LeashSourceType;
+  sourceEntityId: string;
+  targetEntityId: string;
+  attachmentPoint: LeashAttachmentPoint;
+  ropeLength: number;
+  currentLength: number;
+  maximumLength: number;
+  tension: number;
+  state: LeashPhysicsState;
+  ownerPlayerId: string;
+  createdAt: number;
+  handSide?: 'left' | 'right';
+  handSlotIndex?: number;
+  anchorRadius?: number;
+  anchorLabel?: string;
+  anchorLabelAr?: string;
+}
+
+export interface TetherAnchorDescriptor {
+  anchorId: string;
+  sourceType: Exclude<LeashSourceType, 'PLAYER' | 'ANIMAL'>;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  tieHeight: number;
+  maxAnimals: number;
+  label: string;
+  labelAr: string;
+  ownerPlayerId?: string;
+}
 
 export type AnimalDiet = 'herbivore' | 'neutral' | 'predator' | 'avian' | 'aquatic';
 
@@ -98,6 +166,124 @@ export type AnimalBehaviorState =
   | 'pulling_cart'
   | 'exhausted'
   | 'dead';
+
+export type AnimalAnimationState =
+  | 'IDLE'
+  | 'LOOK_AROUND'
+  | 'REST'
+  | 'SLEEP'
+  | 'EAT'
+  | 'GRAZE'
+  | 'DRINK'
+  | 'START_MOVING'
+  | 'WALK'
+  | 'FAST_WALK'
+  | 'RUN'
+  | 'SPRINT'
+  | 'STOPPING'
+  | 'TURNING'
+  | 'JUMP_START'
+  | 'JUMP_AIR'
+  | 'JUMP_LAND'
+  | 'FLEE'
+  | 'ATTACK'
+  | 'HURT'
+  | 'DEATH'
+  | 'SWIM'
+  | 'MOUNTED'
+  | 'PULLING_CART'
+  | 'PULLING_CART_WALK'
+  | 'PULLING_CART_RUN'
+  | 'PULLING_CART_TURN'
+  | 'PULLING_CART_STOP'
+  | 'ANIMAL_FOLLOW'
+  | 'ANIMAL_WANDER';
+
+export type AnimalIdleSubBehavior =
+  | 'stand'
+  | 'breathe'
+  | 'look_around'
+  | 'head_tilt'
+  | 'ear_twitch'
+  | 'tail_swish'
+  | 'weight_shift'
+  | 'grazing_step'
+  | 'rest';
+
+export type AnimalJumpPhase =
+  | 'none'
+  | 'preparation'
+  | 'takeoff'
+  | 'airborne'
+  | 'descent'
+  | 'landing'
+  | 'recovery';
+
+export type AnimalFearResponse = 'flighty' | 'cautious' | 'bold' | 'territorial';
+
+export type AnimalMountingSide = 'left' | 'right' | 'either';
+
+export type AnimalAnimationLodTier = 'near' | 'medium' | 'far' | 'very_far';
+
+export interface AnimalGaitProfile {
+  /** Fraction of cycle each foot contacts ground during walk (0.5..0.8) */
+  walkDutyFactor: number;
+  /** Fraction of cycle each foot contacts ground during run (0.25..0.55) */
+  runDutyFactor: number;
+  /** Vertical body oscillation amplitude in meters */
+  bobAmplitude: number;
+  /** Lateral hip/shoulder sway amplitude in radians */
+  swayAmplitude: number;
+  /** Head/neck counter-nodding factor matched to gait cycle */
+  headCounterNod: number;
+  /** Spine pitch flexibility during gallop/leap */
+  spineFlexAmplitude: number;
+  /** Banking angle factor when turning at speed */
+  turnBankFactor: number;
+  /** Speed multiplier when climbing steep slopes */
+  uphillFactor: number;
+  /** Speed multiplier when descending slopes */
+  downhillFactor: number;
+  /** Asymmetry between stance push and swing lift */
+  stanceLift: number;
+}
+
+export interface AnimalLocomotionProfile {
+  fastWalkSpeed: number;
+  deceleration: number;
+  turnRadius: number;
+  strideLength: number;
+  bodyHeight: number;
+  jumpDuration: number;
+  jumpCooldown: number;
+  jumpPreparationTime: number;
+  jumpRecoveryTime: number;
+  eatDuration: number;
+  drinkDuration: number;
+  idleVariation: number;
+  fearResponse: AnimalFearResponse;
+  mountingSide: AnimalMountingSide;
+  gaitProfile: AnimalGaitProfile;
+}
+
+export interface AnimalMotionTelemetry {
+  animationState: AnimalAnimationState;
+  idleSubBehavior: AnimalIdleSubBehavior;
+  jumpPhase: AnimalJumpPhase;
+  jumpPhaseProgress: number;
+  landingCompression: number;
+  terrainPitch: number;
+  terrainRoll: number;
+  turnRate: number;
+  normalizedSpeed: number;
+  isStopping: boolean;
+  isStarting: boolean;
+  eatPhase: number;
+  hurtTimer: number;
+  attackTimer: number;
+  cartPullLoad: number;
+  lodTier: AnimalAnimationLodTier;
+}
 
 export interface AnimalPoint2D {
   x: number;

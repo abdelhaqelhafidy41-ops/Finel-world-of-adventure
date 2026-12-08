@@ -4,6 +4,7 @@ import type { ProceduralTextureSet } from '../world/textures';
 import type { WorldInteractable } from '../world/WorldManager';
 import { toChunkKey, worldToChunkCoords } from '../world/ChunkManager';
 import { getBlueprintById } from './buildingCatalog';
+import { getBlueprintStructuralDimensions } from './buildingFootprint';
 import { BuildingMeshFactory, type BuiltStructureMeshRefs } from './BuildingMeshFactory';
 import { getCropById, getCropDisplayName } from '../farming/cropCatalog';
 import type { CropId } from '../farming/farmingTypes';
@@ -17,6 +18,7 @@ import type {
 
 interface MountedDoorRuntime {
   doorId: string;
+  structureId: string;
   pivot: THREE.Group;
   targetOpen: boolean;
   progress: number;
@@ -227,6 +229,18 @@ export class BuildingManager {
       y: safeY,
       z: safeZ,
       yaw: safeYaw,
+      ...(structure.scale
+        ? {
+            scale: {
+              x: Number.isFinite(structure.scale.x) && structure.scale.x > 0 ? structure.scale.x : 1,
+              y: Number.isFinite(structure.scale.y) && structure.scale.y > 0 ? structure.scale.y : 1,
+              z: Number.isFinite(structure.scale.z) && structure.scale.z > 0 ? structure.scale.z : 1,
+            },
+          }
+        : {}),
+      ...(structure.structuralConnections
+        ? { structuralConnections: [...structure.structuralConnections] }
+        : {}),
       storageItems: structure.storageItems
         ? structure.storageItems.map((it) => ({ ...it }))
         : undefined,
@@ -808,6 +822,12 @@ export class BuildingManager {
         ownerName: st.ownerName,
         permission: st.permission,
         createdAtMs: st.createdAtMs,
+        ...(st.scale ? { scale: { ...st.scale } } : {}),
+        ...(st.gridWidth !== undefined ? { gridWidth: st.gridWidth } : {}),
+        ...(st.gridDepth !== undefined ? { gridDepth: st.gridDepth } : {}),
+        ...(st.structuralConnections
+          ? { structuralConnections: [...st.structuralConnections] }
+          : {}),
         ...(st.doorOpen !== undefined ? { doorOpen: st.doorOpen } : {}),
         ...(st.storageItems ? { storageItems: st.storageItems.map((i) => ({ ...i })) } : {}),
         ...(st.farmState ? { farmState: { ...st.farmState } } : {}),
@@ -847,6 +867,20 @@ export class BuildingManager {
         ownerName: s.ownerName || 'Explorer',
         permission: s.permission || 'owner',
         createdAtMs: s.createdAtMs || Date.now(),
+        ...(s.scale ? { scale: { ...s.scale } } : {}),
+        ...(s.gridWidth !== undefined
+          ? { gridWidth: s.gridWidth }
+          : bp.gridWidth !== undefined
+            ? { gridWidth: bp.gridWidth }
+            : {}),
+        ...(s.gridDepth !== undefined
+          ? { gridDepth: s.gridDepth }
+          : bp.gridDepth !== undefined
+            ? { gridDepth: bp.gridDepth }
+            : {}),
+        ...(s.structuralConnections
+          ? { structuralConnections: [...s.structuralConnections] }
+          : {}),
         ...(bp.hasDoor ? { doorOpen: Boolean(s.doorOpen) } : {}),
         ...(bp.storageCapacity
           ? { storageItems: (s.storageItems ?? []).map((it) => ({ ...it })) }
@@ -935,9 +969,12 @@ export class BuildingManager {
     const refs = this.factory.buildStructure(bp, this.shadowsEnabled, false);
     refs.group.position.set(st.x, st.y, st.z);
     refs.group.rotation.set(0, st.yaw, 0);
-    const asx = 1;
-    const asy = 1;
-    const asz = 1;
+    const asx = st.scale?.x && Number.isFinite(st.scale.x) && st.scale.x > 0 ? st.scale.x : 1;
+    const asy = st.scale?.y && Number.isFinite(st.scale.y) && st.scale.y > 0 ? st.scale.y : 1;
+    const asz = st.scale?.z && Number.isFinite(st.scale.z) && st.scale.z > 0 ? st.scale.z : 1;
+    if (asx !== 1 || asy !== 1 || asz !== 1) {
+      refs.group.scale.set(asx, asy, asz);
+    }
     this.rootGroup.add(refs.group);
 
     if (st.farmState) {
@@ -950,12 +987,13 @@ export class BuildingManager {
     }
 
     const colliderOwnerKey = `pbuild:${st.id}`;
+    const structDim = getBlueprintStructuralDimensions(bp, st.scale);
     const interactableIds: string[] = [];
 
     // 1. Register Colliders
     if (bp.isHouse) {
-      const w = bp.width * asx;
-      const d = bp.depth * asz;
+      const w = structDim.width;
+      const d = structDim.depth;
       const wh = (bp.wallHeight ?? 2.8) * asy;
       const wallThick = 0.28 * Math.min(asx, asz);
       // Floor
@@ -971,6 +1009,7 @@ export class BuildingManager {
           yaw: st.yaw,
           walkableTop: true,
           tag: 'floor',
+          structureId: st.id,
         },
         colliderOwnerKey,
       );
@@ -980,12 +1019,13 @@ export class BuildingManager {
           kind: 'box',
           x: st.x,
           z: st.z,
-          halfW: w * 0.52,
-          halfD: d * 0.52,
+          halfW: w * 0.5,
+          halfD: d * 0.5,
           minY: st.y + 0.35 * asy + wh,
           maxY: st.y + 0.35 * asy + wh + (bp.roofHeight ?? 2.2) * asy,
           yaw: st.yaw,
           tag: 'roof',
+          structureId: st.id,
         },
         colliderOwnerKey,
       );
@@ -1003,6 +1043,7 @@ export class BuildingManager {
             maxY: st.y + 0.35 * asy + wh,
             yaw: st.yaw,
             tag: 'wall',
+            structureId: st.id,
           },
           colliderOwnerKey,
         );
@@ -1022,13 +1063,14 @@ export class BuildingManager {
           kind: 'box',
           x: st.x,
           z: st.z,
-          halfW: bp.width * 0.5 * asx,
-          halfD: bp.depth * 0.5 * asz,
+          halfW: structDim.width * 0.5,
+          halfD: structDim.depth * 0.5,
           minY: st.y - 0.6 * asy,
-          maxY: st.y + bp.height * asy,
+          maxY: st.y + structDim.height,
           yaw: st.yaw,
           walkableTop: true,
           tag: 'floor',
+          structureId: st.id,
         },
         colliderOwnerKey,
       );
@@ -1039,28 +1081,31 @@ export class BuildingManager {
             kind: 'box',
             x: st.x,
             z: st.z,
-            halfW: bp.width * 0.5 * asx,
-            halfD: bp.depth * 0.5 * asz,
+            halfW: structDim.width * 0.5,
+            halfD: structDim.depth * 0.5,
             minY: st.y,
-            maxY: st.y + bp.height * asy,
+            maxY: st.y + structDim.height,
             yaw: st.yaw,
             walkableTop: true,
             tag: 'roof',
+            structureId: st.id,
           },
           colliderOwnerKey,
         );
-      } else if (!bp.isRoofAccessory || bp.id === 'roof-cap' || bp.id === 'roof-overhang') {
+      } else if (!bp.isRoofAccessory) {
+        // Strict structural footprint (visual overhang never pollutes adjacent cell colliders)
         this.callbacks.registerCollider(
           {
             kind: 'box',
             x: st.x,
             z: st.z,
-            halfW: bp.width * 0.52 * asx,
-            halfD: bp.depth * 0.52 * asz,
+            halfW: structDim.width * 0.5,
+            halfD: structDim.depth * 0.5,
             minY: st.y,
-            maxY: st.y + bp.height * asy,
+            maxY: st.y + structDim.height,
             yaw: st.yaw,
             tag: 'roof',
+            structureId: st.id,
           },
           colliderOwnerKey,
         );
@@ -1083,6 +1128,7 @@ export class BuildingManager {
             slopeStartY: st.y + midY,
             slopeEndY: st.y,
             tag: 'floor',
+            structureId: st.id,
           },
           colliderOwnerKey,
         );
@@ -1099,6 +1145,7 @@ export class BuildingManager {
             yaw: st.yaw,
             walkableTop: true,
             tag: 'floor',
+            structureId: st.id,
           },
           colliderOwnerKey,
         );
@@ -1117,6 +1164,7 @@ export class BuildingManager {
             slopeStartY: st.y + bp.height * asy,
             slopeEndY: st.y + midY,
             tag: 'floor',
+            structureId: st.id,
           },
           colliderOwnerKey,
         );
@@ -1136,6 +1184,7 @@ export class BuildingManager {
             slopeStartY: st.y + bp.height * asy,
             slopeEndY: st.y,
             tag: 'floor',
+            structureId: st.id,
           },
           colliderOwnerKey,
         );
@@ -1153,6 +1202,7 @@ export class BuildingManager {
                 maxY: st.y + bp.height * asy + 0.95,
                 yaw: st.yaw,
                 tag: 'wall',
+                structureId: st.id,
               },
               colliderOwnerKey,
             );
@@ -1161,7 +1211,7 @@ export class BuildingManager {
       }
     } else if (bp.isDoorPiece && bp.doorOffset) {
       const openingHalfW = bp.doorOffset.halfW * asx;
-      const sideHalfW = Math.max(0.25 * asx, (bp.width * 0.5 * asx - openingHalfW) * 0.5);
+      const sideHalfW = Math.max(0.25 * asx, (structDim.width * 0.5 - openingHalfW) * 0.5);
       const sideCenter = openingHalfW + sideHalfW;
       for (const sign of [-1, 1]) {
         const p = this.toWorldPos(st.x, st.y, st.z, st.yaw, sign * sideCenter, 0, 0);
@@ -1171,11 +1221,12 @@ export class BuildingManager {
             x: p.x,
             z: p.z,
             halfW: sideHalfW,
-            halfD: bp.depth * 0.5 * asz,
+            halfD: structDim.depth * 0.5,
             minY: st.y,
-            maxY: st.y + bp.height * asy,
+            maxY: st.y + structDim.height,
             yaw: st.yaw,
             tag: 'wall',
+            structureId: st.id,
           },
           colliderOwnerKey,
         );
@@ -1186,13 +1237,18 @@ export class BuildingManager {
           kind: 'box',
           x: st.x,
           z: st.z,
-          halfW: bp.width * 0.5 * asx,
-          halfD: bp.depth * 0.5 * asz,
+          halfW: structDim.width * 0.5,
+          halfD: structDim.depth * 0.5,
           minY: st.y - 0.3 * asy,
-          maxY: st.y + bp.height * asy,
+          maxY: st.y + structDim.height,
           yaw: st.yaw,
           walkableTop: false,
-          tag: bp.isWallPiece ? 'wall' : 'prop',
+          tag: bp.isPillarPiece
+            ? 'pillar'
+            : bp.isWallPiece || bp.isWindowPiece || bp.isDoorPiece || bp.isFencePiece
+              ? 'wall'
+              : 'prop',
+          structureId: st.id,
         },
         colliderOwnerKey,
       );
@@ -1219,6 +1275,7 @@ export class BuildingManager {
 
       doorRuntime = {
         doorId,
+        structureId: st.id,
         pivot: refs.doorPivot,
         targetOpen: isOpen,
         progress: isOpen ? 1 : 0,
@@ -1441,6 +1498,7 @@ export class BuildingManager {
           maxY: dr.maxY,
           yaw: dr.yaw,
           tag: 'door',
+          structureId: dr.structureId,
         },
         colliderKey,
       );

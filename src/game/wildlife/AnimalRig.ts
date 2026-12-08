@@ -89,8 +89,12 @@ import {
   type TransportGearGeometries,
   type WaterfowlGeometries,
 } from './TransportAnimalSculptor';
-import { getAnimalDefinition } from './AnimalDefinitions';
-import type { AnimalBehaviorState, AnimalSpecies } from './wildlifeTypes';
+import { getAnimalDefinition, getAnimalLocomotionProfile } from './AnimalDefinitions';
+import type {
+  AnimalBehaviorState,
+  AnimalMotionTelemetry,
+  AnimalSpecies,
+} from './wildlifeTypes';
 
 export interface WildlifeSharedAssets {
   shadowGeo: THREE.PlaneGeometry;
@@ -1169,6 +1173,20 @@ export class AnimalRig {
   private leashedVisible = false;
   private hitchedVisible = false;
 
+  // Persistent pose blend & smoothing state (reset in resetPose when pooled)
+  private wSleep = 0;
+  private wEat = 0;
+  private wExhausted = 0;
+  private wCart = 0;
+  private wAlert = 0;
+  private wHurt = 0;
+  private wAttack = 0;
+  private smoothedSpeed = 0;
+  private smoothedTurnRate = 0;
+  private smoothedBodyY = 0;
+  private smoothedBodyPitch = 0;
+  private smoothedBodyRoll = 0;
+
   constructor(
     species: AnimalSpecies,
     assets: WildlifeSharedAssets,
@@ -1389,6 +1407,18 @@ export class AnimalRig {
 
   public resetPose(): void {
     this.phase = 0;
+    this.wSleep = 0;
+    this.wEat = 0;
+    this.wExhausted = 0;
+    this.wCart = 0;
+    this.wAlert = 0;
+    this.wHurt = 0;
+    this.wAttack = 0;
+    this.smoothedSpeed = 0;
+    this.smoothedTurnRate = 0;
+    this.smoothedBodyY = this.baseBodyY;
+    this.smoothedBodyPitch = 0;
+    this.smoothedBodyRoll = 0;
     this.bodyPivot.position.set(0, this.baseBodyY, 0);
     this.bodyPivot.rotation.set(0, 0, 0);
     this.headPivot.rotation.set(this.baseHeadRotX, 0, 0);
@@ -3181,7 +3211,11 @@ export class AnimalRig {
     seedPhase: number,
     inWater = false,
     turnRate = 0,
+    motion?: AnimalMotionTelemetry,
   ): void {
+    const safeDt = Math.max(0, Math.min(0.1, dt));
+    const blendDt = safeDt > 0 ? safeDt : 0.0001;
+
     // Death collapse animation
     if (behaviorState === 'dead') {
       const collapseY =
@@ -3219,14 +3253,25 @@ export class AnimalRig {
                 this.species === 'pig'
               ? 0.24
               : 0.08;
-      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, Math.PI * 0.48, 10, dt);
-      this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, 0.08, 10, dt);
-      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, collapseY, 10, dt);
+      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, Math.PI * 0.48, 10, blendDt);
+      this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, 0.08, 10, blendDt);
+      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, collapseY, 10, blendDt);
       this.shadowMesh.visible = false;
       return;
     }
 
+    const def = getAnimalDefinition(this.species);
+    const profile = getAnimalLocomotionProfile(this.species);
+    const gait = profile.gaitProfile;
     const t = elapsed + seedPhase;
+    const isNearLod = !motion || motion.lodTier === 'near';
+
+    this.smoothedSpeed = THREE.MathUtils.damp(this.smoothedSpeed, speed, 14, blendDt);
+    this.smoothedTurnRate = THREE.MathUtils.damp(this.smoothedTurnRate, turnRate, 11, blendDt);
+    const effSpeed = this.smoothedSpeed;
+    const effTurn = this.smoothedTurnRate;
+
+    const animState = motion?.animationState;
     const isTransportControlled =
       behaviorState === 'mounted' ||
       behaviorState === 'led' ||
@@ -3236,28 +3281,78 @@ export class AnimalRig {
       behaviorState === 'flee' ||
       behaviorState === 'chase' ||
       behaviorState === 'swim' ||
-      (isTransportControlled && speed > 0.16);
+      effSpeed > 0.14 ||
+      (isTransportControlled && effSpeed > 0.12);
+
+    const terrainPitch = motion ? motion.terrainPitch : 0;
+    const terrainRoll = motion ? motion.terrainRoll : 0;
+    const landComp = motion ? motion.landingCompression : 0;
+    const jumpPhase = motion ? motion.jumpPhase : airborne ? 'airborne' : 'none';
+    const jumpProg = motion ? motion.jumpPhaseProgress : 0;
+
+    // Speed-locked stride phase (prevents foot sliding when scale/speed changes)
+    const scaleFactor = Math.max(0.45, this.root.scale.x || 1);
+    const strideLen = Math.max(0.38, profile.strideLength * scaleFactor);
+    const strideHz = effSpeed > 0.08 ? effSpeed / strideLen : 0;
+
+    // Update continuous pose blend weights
+    this.wSleep = THREE.MathUtils.damp(this.wSleep, behaviorState === 'sleep' ? 1 : 0, 5.5, blendDt);
+    this.wExhausted = THREE.MathUtils.damp(this.wExhausted, behaviorState === 'exhausted' ? 1 : 0, 7.0, blendDt);
+    this.wEat = THREE.MathUtils.damp(
+      this.wEat,
+      behaviorState === 'eat' || behaviorState === 'drink'
+        ? (motion ? Math.max(0.18, motion.eatPhase || 1) : 1)
+        : 0,
+      8.0,
+      blendDt,
+    );
+    this.wCart = THREE.MathUtils.damp(
+      this.wCart,
+      behaviorState === 'pulling_cart' ? 0.55 + Math.min(0.45, (motion?.cartPullLoad ?? 0) * 0.45) : 0,
+      7.0,
+      blendDt,
+    );
+    this.wAlert = THREE.MathUtils.damp(
+      this.wAlert,
+      behaviorState === 'alert' || animState === 'LOOK_AROUND' ? 1 : 0,
+      7.5,
+      blendDt,
+    );
+    this.wHurt = THREE.MathUtils.damp(
+      this.wHurt,
+      motion && motion.hurtTimer > 0.02 ? 1 : 0,
+      20,
+      blendDt,
+    );
+    this.wAttack = THREE.MathUtils.damp(
+      this.wAttack,
+      motion && motion.attackTimer > 0.02 ? 1 : 0,
+      18,
+      blendDt,
+    );
 
     // 1. Fish (exclusively submerged underwater)
     if (this.species === 'fish') {
       this.shadowMesh.visible = false;
-      const swimFreq = behaviorState === 'flee' ? 15.0 : speed > 0.4 ? 8.5 : 4.2;
-      this.phase += dt * swimFreq;
+      const swimFreq = behaviorState === 'flee' ? 14.5 : effSpeed > 0.25 ? Math.max(4.5, strideHz * Math.PI * 2) : 3.8;
+      this.phase += safeDt * swimFreq;
       this.bodyPivot.position.y = Math.sin(t * 2.1) * 0.04;
-      this.bodyPivot.rotation.y = Math.sin(this.phase) * 0.09;
-      this.bodyPivot.rotation.z = Math.sin(this.phase * 0.5) * 0.06;
-      this.tailPivot.rotation.y = Math.sin(this.phase - 0.7) * (behaviorState === 'flee' ? 0.55 : 0.36);
+      this.bodyPivot.rotation.y = Math.sin(this.phase) * 0.09 + THREE.MathUtils.clamp(-effTurn * 0.08, -0.25, 0.25);
+      this.bodyPivot.rotation.z = Math.sin(this.phase * 0.5) * 0.06 + THREE.MathUtils.clamp(-effTurn * 0.14, -0.26, 0.26);
+      this.tailPivot.rotation.y = Math.sin(this.phase - 0.7) * (behaviorState === 'flee' ? 0.56 : 0.36);
       return;
     }
 
     this.shadowMesh.visible = !inWater;
 
-    // 2. Flying Avians (Songbird, Gull, Eagle)
+    // 2. Flying Avians (Songbird, Eagle)
     if (this.species === 'bird' || this.species === 'eagle') {
       const isEagle = this.species === 'eagle';
-      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, 0, 10, dt);
-      const targetBodyY = airborne ? altitude : 0;
-      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, targetBodyY, 10, dt);
+      const targetBodyY = airborne ? altitude : -landComp * 0.05;
+      this.smoothedBodyY = THREE.MathUtils.damp(this.smoothedBodyY, targetBodyY, 10, blendDt);
+      this.bodyPivot.position.y = this.smoothedBodyY;
+      const bank = airborne ? THREE.MathUtils.clamp(-effTurn * gait.turnBankFactor, -0.45, 0.45) : terrainRoll * 0.5;
+      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, bank, 10, blendDt);
       const baseShadow = isEagle ? 0.95 : 0.38;
       this.shadowMesh.scale.setScalar(airborne ? Math.max(0.22, baseShadow - altitude * 0.02) : baseShadow);
 
@@ -3269,131 +3364,158 @@ export class AnimalRig {
           : behaviorState === 'flee'
             ? 20
             : 14;
-        // Eagles alternate majestic flapping and soaring thermal glides
         const glideEnvelope = isEagle ? Math.max(0.18, 0.55 + 0.45 * Math.sin(t * 0.65)) : 1.0;
         const flap = Math.sin(t * flapFreq) * (isEagle ? 0.54 * glideEnvelope : 0.72);
-        this.wingL.rotation.y = THREE.MathUtils.damp(this.wingL.rotation.y, 0, 14, dt);
-        this.wingR.rotation.y = THREE.MathUtils.damp(this.wingR.rotation.y, 0, 14, dt);
+        this.wingL.rotation.y = THREE.MathUtils.damp(this.wingL.rotation.y, 0, 14, blendDt);
+        this.wingR.rotation.y = THREE.MathUtils.damp(this.wingR.rotation.y, 0, 14, blendDt);
         this.wingL.rotation.z = flap;
         this.wingR.rotation.z = -flap;
-        this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, -0.07, 8, dt);
-        this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, 0, 8, dt);
+        this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, -0.08, 8, blendDt);
+        this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, 0, 8, blendDt);
         this.tailPivot.rotation.x = Math.sin(t * 3.5) * 0.08;
       } else {
-        this.wingL.rotation.y = THREE.MathUtils.damp(this.wingL.rotation.y, isEagle ? -1.12 : -1.28, 12, dt);
-        this.wingR.rotation.y = THREE.MathUtils.damp(this.wingR.rotation.y, isEagle ? 1.12 : 1.28, 12, dt);
-        this.wingL.rotation.z = THREE.MathUtils.damp(this.wingL.rotation.z, 0.22, 12, dt);
-        this.wingR.rotation.z = THREE.MathUtils.damp(this.wingR.rotation.z, -0.22, 12, dt);
-        if (behaviorState === 'eat' || behaviorState === 'drink') {
-          const peck = Math.max(0, Math.sin(t * 6.0)) * 0.62;
-          this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, peck, 14, dt);
-          this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, 0.22, 10, dt);
-        } else if (behaviorState === 'sleep') {
-          this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -0.05, 8, dt);
-          this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, 0.35, 8, dt);
-          this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, 0.5, 8, dt);
-        } else {
-          this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, 0, 10, dt);
-          this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, 0, 10, dt);
-          this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, Math.sin(t * 2.1) * 0.32, 8, dt);
-        }
+        this.wingL.rotation.y = THREE.MathUtils.damp(this.wingL.rotation.y, isEagle ? -1.12 : -1.28, 12, blendDt);
+        this.wingR.rotation.y = THREE.MathUtils.damp(this.wingR.rotation.y, isEagle ? 1.12 : 1.28, 12, blendDt);
+        this.wingL.rotation.z = THREE.MathUtils.damp(this.wingL.rotation.z, 0.22, 12, blendDt);
+        this.wingR.rotation.z = THREE.MathUtils.damp(this.wingR.rotation.z, -0.22, 12, blendDt);
+        const peck = this.wEat > 0.15 ? Math.max(0, Math.sin(t * 6.0)) * 0.62 * this.wEat : 0;
+        const targetPitch = terrainPitch * (1 - this.wSleep) + this.wEat * 0.22;
+        this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, targetPitch, 10, blendDt);
+        this.headPivot.rotation.x = THREE.MathUtils.damp(
+          this.headPivot.rotation.x,
+          peck + this.wSleep * 0.35 + this.wHurt * -0.25,
+          12,
+          blendDt,
+        );
+        this.headPivot.rotation.y = THREE.MathUtils.damp(
+          this.headPivot.rotation.y,
+          this.wSleep > 0.3 ? 0.5 * this.wSleep : Math.sin(t * 2.1) * 0.32,
+          8,
+          blendDt,
+        );
       }
       return;
     }
 
     // 3. Duck, Goose & Swan (waterfowl swim, waddle, preen, and fly)
     if (this.species === 'duck' || this.species === 'goose' || this.species === 'swan') {
-      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, 0, 10, dt);
       const isLarge = this.species === 'goose' || this.species === 'swan';
       if (airborne) {
-        this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, altitude, 10, dt);
+        this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, altitude, 10, blendDt);
         const flap = Math.sin(t * (isLarge ? 10.5 : 16)) * (isLarge ? 0.56 : 0.68);
-        this.wingL.rotation.y = THREE.MathUtils.damp(this.wingL.rotation.y, 0, 14, dt);
-        this.wingR.rotation.y = THREE.MathUtils.damp(this.wingR.rotation.y, 0, 14, dt);
+        this.wingL.rotation.y = THREE.MathUtils.damp(this.wingL.rotation.y, 0, 14, blendDt);
+        this.wingR.rotation.y = THREE.MathUtils.damp(this.wingR.rotation.y, 0, 14, blendDt);
         this.wingL.rotation.z = flap;
         this.wingR.rotation.z = -flap;
         this.bodyPivot.rotation.x = -0.08;
+        this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, THREE.MathUtils.clamp(-effTurn * 0.18, -0.35, 0.35), 10, blendDt);
         this.legFL.rotation.x = 0.65;
         this.legFR.rotation.x = 0.65;
         return;
       }
 
-      this.wingL.rotation.y = THREE.MathUtils.damp(this.wingL.rotation.y, -1.35, 12, dt);
-      this.wingR.rotation.y = THREE.MathUtils.damp(this.wingR.rotation.y, 1.35, 12, dt);
-      this.wingL.rotation.z = THREE.MathUtils.damp(this.wingL.rotation.z, 0.14, 12, dt);
-      this.wingR.rotation.z = THREE.MathUtils.damp(this.wingR.rotation.z, -0.14, 12, dt);
+      this.wingL.rotation.y = THREE.MathUtils.damp(this.wingL.rotation.y, -1.35, 12, blendDt);
+      this.wingR.rotation.y = THREE.MathUtils.damp(this.wingR.rotation.y, 1.35, 12, blendDt);
+      this.wingL.rotation.z = THREE.MathUtils.damp(this.wingL.rotation.z, 0.14, 12, blendDt);
+      this.wingR.rotation.z = THREE.MathUtils.damp(this.wingR.rotation.z, -0.14, 12, blendDt);
 
       if (inWater || behaviorState === 'swim') {
-        this.phase += dt * (speed > 0.3 ? 6.5 : 2.5);
-        this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -0.08 + Math.sin(t * 2.6) * 0.015, 10, dt);
+        this.phase += safeDt * (effSpeed > 0.25 ? Math.max(3.5, strideHz * Math.PI * 2) : 2.5);
+        this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -0.08 + Math.sin(t * 2.6) * 0.015, 10, blendDt);
         this.bodyPivot.rotation.x = Math.sin(t * 2.1) * 0.04;
+        this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, 0, 10, blendDt);
         this.legFL.rotation.x = Math.sin(this.phase) * 0.5;
         this.legFR.rotation.x = -Math.sin(this.phase) * 0.5;
-        this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, Math.sin(t * 1.4) * 0.25, 6, dt);
-        this.headPivot.rotation.x = behaviorState === 'drink' || behaviorState === 'eat' ? 0.55 + Math.sin(t * 5) * 0.18 : 0;
+        this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, Math.sin(t * 1.4) * 0.25, 6, blendDt);
+        this.headPivot.rotation.x = THREE.MathUtils.damp(
+          this.headPivot.rotation.x,
+          this.wEat * (0.55 + Math.sin(t * 5) * 0.18),
+          10,
+          blendDt,
+        );
         return;
       }
 
-      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, 0, 10, dt);
-      if (isMoving && speed > 0.2) {
-        this.phase += dt * (isLarge ? 7.6 : 9.5);
-        this.legFL.rotation.x = Math.sin(this.phase) * 0.55;
-        this.legFR.rotation.x = -Math.sin(this.phase) * 0.55;
-        this.bodyPivot.rotation.z = Math.sin(this.phase) * 0.09;
+      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -this.wSleep * 0.08, 10, blendDt);
+      if (isMoving && effSpeed > 0.16) {
+        this.phase += safeDt * Math.max(4.5, strideHz * Math.PI * 2);
+        const waddleAmp = Math.min(1, effSpeed / Math.max(0.5, def.walkSpeed));
+        this.legFL.rotation.x = Math.sin(this.phase) * 0.55 * waddleAmp;
+        this.legFR.rotation.x = -Math.sin(this.phase) * 0.55 * waddleAmp;
+        this.bodyPivot.rotation.z = THREE.MathUtils.damp(
+          this.bodyPivot.rotation.z,
+          Math.sin(this.phase) * gait.swayAmplitude + terrainRoll * 0.6,
+          12,
+          blendDt,
+        );
       } else {
-        this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, 0, 10, dt);
-        this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, 0, 10, dt);
-        this.headPivot.rotation.x = behaviorState === 'eat' || behaviorState === 'drink' ? 0.58 + Math.sin(t * 6) * 0.15 : 0;
-        this.headPivot.rotation.y = Math.sin(t * 1.9) * 0.3;
+        this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, 0, 10, blendDt);
+        this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, 0, 10, blendDt);
+        this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, terrainRoll * 0.6, 10, blendDt);
       }
+      this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, terrainPitch * 0.75, 10, blendDt);
+      this.headPivot.rotation.x = THREE.MathUtils.damp(
+        this.headPivot.rotation.x,
+        this.wEat * (0.58 + Math.sin(t * 6) * 0.15) + this.wSleep * 0.28,
+        10,
+        blendDt,
+      );
+      this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, Math.sin(t * 1.9) * 0.3, 8, blendDt);
       return;
     }
 
     // 4. Chicken
     if (this.species === 'chicken') {
-      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, 0, 10, dt);
-      if (behaviorState === 'sleep') {
-        this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -0.08, 8, dt);
-        this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, 0.35, 8, dt);
-        return;
+      const moveWeight = isMoving && effSpeed > 0.16 ? Math.min(1, effSpeed / Math.max(0.5, def.walkSpeed)) : 0;
+      if (moveWeight > 0.05) {
+        this.phase += safeDt * Math.max(4.8, strideHz * Math.PI * 2);
       }
-      if (behaviorState === 'eat' || behaviorState === 'drink') {
-        const peck = Math.max(0, Math.sin(t * 7.5)) * 0.72;
-        this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, 0, 10, dt);
-        this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, 0.32, 10, dt);
-        this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, peck, 14, dt);
-        return;
-      }
-      if (isMoving && speed > 0.2) {
-        this.phase += dt * (behaviorState === 'flee' ? 16 : 9);
-        const swing = Math.sin(this.phase) * 0.6;
-        this.legFL.rotation.x = swing;
-        this.legFR.rotation.x = -swing;
-        this.bodyPivot.position.y = Math.abs(Math.cos(this.phase)) * 0.03;
-        this.headPivot.rotation.z = Math.sin(this.phase) * 0.08;
-        this.wingL.rotation.z = behaviorState === 'flee' ? Math.sin(t * 18) * 0.45 : 0;
-        this.wingR.rotation.z = -this.wingL.rotation.z;
-        return;
-      }
-      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, 0, 10, dt);
-      this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, 0, 10, dt);
-      this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, 0, 10, dt);
-      this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, 0, 10, dt);
-      this.wingL.rotation.z = THREE.MathUtils.damp(this.wingL.rotation.z, 0, 10, dt);
-      this.wingR.rotation.z = THREE.MathUtils.damp(this.wingR.rotation.z, 0, 10, dt);
-      this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, Math.sin(t * 2.1) * 0.35, 8, dt);
+      const swing = Math.sin(this.phase) * 0.6 * moveWeight;
+      this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, swing, 14, blendDt);
+      this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, -swing, 14, blendDt);
+
+      const targetY =
+        Math.abs(Math.cos(this.phase)) * 0.03 * moveWeight -
+        this.wSleep * 0.08 +
+        Math.sin(t * 2.0) * 0.006 * (1 - moveWeight);
+      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, targetY, 12, blendDt);
+      this.bodyPivot.rotation.x = THREE.MathUtils.damp(
+        this.bodyPivot.rotation.x,
+        terrainPitch * 0.7 + this.wEat * 0.32,
+        10,
+        blendDt,
+      );
+      this.bodyPivot.rotation.z = THREE.MathUtils.damp(
+        this.bodyPivot.rotation.z,
+        terrainRoll * 0.6 + Math.sin(this.phase) * 0.05 * moveWeight,
+        10,
+        blendDt,
+      );
+      const peck = this.wEat * Math.max(0, Math.sin(t * 7.5)) * 0.72;
+      this.headPivot.rotation.x = THREE.MathUtils.damp(
+        this.headPivot.rotation.x,
+        peck + this.wSleep * 0.35 + (behaviorState === 'flee' ? -0.15 : 0),
+        14,
+        blendDt,
+      );
+      this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, Math.sin(t * 2.1) * 0.35, 8, blendDt);
+      this.headPivot.rotation.z = THREE.MathUtils.damp(this.headPivot.rotation.z, Math.sin(this.phase) * 0.08 * moveWeight, 10, blendDt);
+      const wingFlap = behaviorState === 'flee' ? Math.sin(t * 18) * 0.45 : 0;
+      this.wingL.rotation.z = THREE.MathUtils.damp(this.wingL.rotation.z, wingFlap, 12, blendDt);
+      this.wingR.rotation.z = -this.wingL.rotation.z;
       return;
     }
 
     // 5. Snake (sinusoidal multi-segment spinal undulation)
     if (this.species === 'snake') {
-      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, 0, 10, dt);
-      const slitherFreq = behaviorState === 'flee' || behaviorState === 'chase' ? 13 : isMoving ? 7.5 : 1.8;
-      const amp = behaviorState === 'sleep' ? 0.06 : isMoving ? 0.42 : 0.14;
-      this.phase += dt * slitherFreq;
+      const slitherFreq = effSpeed > 0.18 ? Math.max(4.0, strideHz * Math.PI * 2) : 1.8;
+      const amp = behaviorState === 'sleep' ? 0.06 : effSpeed > 0.18 ? 0.42 : 0.14;
+      this.phase += safeDt * slitherFreq;
       for (let i = 0; i < this.extraGroups.length; i++) {
         this.extraGroups[i].rotation.y = Math.sin(this.phase - i * 1.15) * amp;
       }
+      this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, terrainPitch * 0.65, 10, blendDt);
+      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, terrainRoll * 0.5, 10, blendDt);
       this.headPivot.rotation.y = behaviorState === 'alert' ? Math.sin(t * 2) * 0.35 : -Math.sin(this.phase) * amp * 0.55;
       this.headPivot.rotation.x = behaviorState === 'alert' || behaviorState === 'chase' ? -0.32 : 0;
       return;
@@ -3401,19 +3523,20 @@ export class AnimalRig {
 
     // 6. Scorpion (8-leg scutter + defensive overhead stinger raise & pincer clack)
     if (this.species === 'scorpion') {
-      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, 0, 10, dt);
+      this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, terrainPitch * 0.6, 10, blendDt);
+      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, terrainRoll * 0.5, 10, blendDt);
       const aggressive = behaviorState === 'chase' || behaviorState === 'alert' || behaviorState === 'flee';
-      if (isMoving && speed > 0.15) {
-        this.phase += dt * (aggressive ? 18 : 11);
+      if (isMoving && effSpeed > 0.12) {
+        this.phase += safeDt * Math.max(6.5, strideHz * Math.PI * 2);
         this.legFL.rotation.x = Math.sin(this.phase) * 0.18;
         this.legFR.rotation.x = -Math.sin(this.phase) * 0.18;
         this.bodyPivot.position.y = Math.abs(Math.sin(this.phase)) * 0.015;
       } else {
-        this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, 0, 10, dt);
-        this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, 0, 10, dt);
+        this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, 0, 10, blendDt);
+        this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, 0, 10, blendDt);
         this.bodyPivot.position.y = 0;
       }
-      this.tailPivot.rotation.x = aggressive ? 0.32 + Math.sin(t * 7) * 0.14 : Math.sin(t * 2.2) * 0.06;
+      this.tailPivot.rotation.x = aggressive ? 0.32 + Math.sin(t * 7) * 0.14 + this.wAttack * 0.38 : Math.sin(t * 2.2) * 0.06;
       if (this.extraGroups[0]) {
         this.extraGroups[0].rotation.x = aggressive ? -0.14 + Math.sin(t * 9) * 0.08 : Math.sin(t * 1.6) * 0.03;
       }
@@ -3422,9 +3545,9 @@ export class AnimalRig {
 
     // 7. Frog (high springy hop on land + floating paddle in water)
     if (this.species === 'frog') {
-      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, 0, 10, dt);
+      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, terrainRoll * 0.5, 10, blendDt);
       if (inWater || behaviorState === 'swim') {
-        this.phase += dt * 7;
+        this.phase += safeDt * 7;
         this.bodyPivot.position.y = -0.04 + Math.sin(t * 2.5) * 0.015;
         this.bodyPivot.rotation.x = -0.14;
         const kick = Math.max(0, Math.sin(this.phase)) * 0.7;
@@ -3432,35 +3555,30 @@ export class AnimalRig {
         this.legBR.rotation.x = kick;
         return;
       }
-      if (isMoving && speed > 0.15) {
-        this.phase += dt * (behaviorState === 'flee' ? 11 : 7.5);
-        const hop = Math.abs(Math.sin(this.phase));
-        this.bodyPivot.position.y = hop * (behaviorState === 'flee' ? 0.36 : 0.22);
-        this.bodyPivot.rotation.x = Math.cos(this.phase) * 0.38;
+      if (airborne || (isMoving && effSpeed > 0.12)) {
+        this.phase += safeDt * Math.max(5.5, strideHz * Math.PI * 2);
+        const hop = airborne ? 0.85 : Math.abs(Math.sin(this.phase));
+        this.bodyPivot.position.y = airborne ? altitude : hop * (behaviorState === 'flee' ? 0.32 : 0.2);
+        this.bodyPivot.rotation.x = airborne ? (jumpPhase === 'descent' ? 0.22 : -0.28) : Math.cos(this.phase) * 0.35 + terrainPitch * 0.5;
         this.legBL.rotation.x = hop * 0.9;
         this.legBR.rotation.x = hop * 0.9;
       } else {
-        this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, 0, 12, dt);
-        this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, 0, 12, dt);
-        this.legBL.rotation.x = THREE.MathUtils.damp(this.legBL.rotation.x, 0, 12, dt);
-        this.legBR.rotation.x = THREE.MathUtils.damp(this.legBR.rotation.x, 0, 12, dt);
+        this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -landComp * 0.04, 12, blendDt);
+        this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, terrainPitch * 0.6, 12, blendDt);
+        this.legBL.rotation.x = THREE.MathUtils.damp(this.legBL.rotation.x, 0, 12, blendDt);
+        this.legBR.rotation.x = THREE.MathUtils.damp(this.legBR.rotation.x, 0, 12, blendDt);
       }
       return;
     }
 
     // 8. Crocodile & Lizard (sprawling reptile gait + tail counter-wave + water glide)
     if (this.species === 'crocodile' || this.species === 'lizard') {
-      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, 0, 10, dt);
       const isCroc = this.species === 'crocodile';
-      if (behaviorState === 'sleep') {
-        this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -0.04, 8, dt);
-        this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, 0.08, 8, dt);
-        return;
-      }
       if (inWater && isCroc) {
-        this.phase += dt * (speed > 0.3 ? 6.2 : 2.2);
-        this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -0.12, 8, dt);
+        this.phase += safeDt * (effSpeed > 0.25 ? Math.max(4.0, strideHz * Math.PI * 2) : 2.2);
+        this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -0.12, 8, blendDt);
         this.bodyPivot.rotation.x = 0.03;
+        this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, 0, 8, blendDt);
         this.tailPivot.rotation.y = Math.sin(this.phase) * 0.34;
         if (this.extraGroups[0]) {
           this.extraGroups[0].rotation.y = Math.sin(this.phase - 0.8) * 0.42;
@@ -3470,10 +3588,12 @@ export class AnimalRig {
         return;
       }
 
-      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, 0, 10, dt);
-      if (isMoving && speed > 0.15) {
-        this.phase += dt * (isCroc ? (behaviorState === 'chase' ? 11 : 6.5) : 14);
-        const swing = Math.sin(this.phase) * 0.55;
+      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -this.wSleep * 0.04, 10, blendDt);
+      this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, terrainPitch * 0.75 + this.wAttack * -0.12, 10, blendDt);
+      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, terrainRoll * 0.65, 10, blendDt);
+      if (isMoving && effSpeed > 0.14) {
+        this.phase += safeDt * Math.max(4.5, strideHz * Math.PI * 2);
+        const swing = Math.sin(this.phase) * 0.55 * Math.min(1, effSpeed / Math.max(0.4, def.walkSpeed));
         this.legFL.rotation.y = swing;
         this.legFR.rotation.y = swing;
         this.legBL.rotation.y = -swing;
@@ -3484,23 +3604,25 @@ export class AnimalRig {
           this.extraGroups[0].rotation.y = -Math.sin(this.phase - 0.7) * 0.32;
         }
       } else {
-        this.legFL.rotation.y = THREE.MathUtils.damp(this.legFL.rotation.y, 0, 10, dt);
-        this.legFR.rotation.y = THREE.MathUtils.damp(this.legFR.rotation.y, 0, 10, dt);
-        this.legBL.rotation.y = THREE.MathUtils.damp(this.legBL.rotation.y, 0, 10, dt);
-        this.legBR.rotation.y = THREE.MathUtils.damp(this.legBR.rotation.y, 0, 10, dt);
-        this.bodyPivot.rotation.y = THREE.MathUtils.damp(this.bodyPivot.rotation.y, 0, 10, dt);
-        this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, Math.sin(t * 1.4) * 0.22, 6, dt);
-        this.tailPivot.rotation.y = Math.sin(t * 1.6) * 0.08;
+        this.legFL.rotation.y = THREE.MathUtils.damp(this.legFL.rotation.y, 0, 10, blendDt);
+        this.legFR.rotation.y = THREE.MathUtils.damp(this.legFR.rotation.y, 0, 10, blendDt);
+        this.legBL.rotation.y = THREE.MathUtils.damp(this.legBL.rotation.y, 0, 10, blendDt);
+        this.legBR.rotation.y = THREE.MathUtils.damp(this.legBR.rotation.y, 0, 10, blendDt);
+        this.bodyPivot.rotation.y = THREE.MathUtils.damp(this.bodyPivot.rotation.y, 0, 10, blendDt);
+        this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, Math.sin(t * 1.4) * 0.22 * (1 - this.wSleep), 6, blendDt);
+        this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, this.wSleep * 0.08 + this.wAttack * -0.18, 8, blendDt);
+        if (isNearLod) this.tailPivot.rotation.y = Math.sin(t * 1.6) * 0.08;
       }
       return;
     }
 
     // 9. Turtle (slow crawl on land, graceful paddle in water)
     if (this.species === 'turtle') {
-      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, 0, 10, dt);
       if (inWater || behaviorState === 'swim') {
-        this.phase += dt * 4.5;
-        this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -0.08 + Math.sin(t * 2) * 0.015, 8, dt);
+        this.phase += safeDt * Math.max(3.5, strideHz * Math.PI * 2);
+        this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -0.08 + Math.sin(t * 2) * 0.015, 8, blendDt);
+        this.bodyPivot.rotation.x = 0;
+        this.bodyPivot.rotation.z = 0;
         const stroke = Math.sin(this.phase) * 0.55;
         this.legFL.rotation.y = stroke;
         this.legFR.rotation.y = -stroke;
@@ -3508,17 +3630,21 @@ export class AnimalRig {
         this.legBR.rotation.y = stroke * 0.7;
         return;
       }
-      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, 0, 8, dt);
-      if (isMoving && speed > 0.1) {
-        this.phase += dt * 5.2;
+      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, 0, 8, blendDt);
+      this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, terrainPitch * 0.7, 8, blendDt);
+      if (isMoving && effSpeed > 0.08) {
+        this.phase += safeDt * Math.max(3.2, strideHz * Math.PI * 2);
         this.legFL.rotation.x = Math.sin(this.phase) * 0.35;
         this.legFR.rotation.x = -Math.sin(this.phase) * 0.35;
         this.legBL.rotation.x = -Math.sin(this.phase) * 0.35;
         this.legBR.rotation.x = Math.sin(this.phase) * 0.35;
-        this.bodyPivot.rotation.z = Math.sin(this.phase) * 0.04;
+        this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, Math.sin(this.phase) * 0.04 + terrainRoll * 0.6, 8, blendDt);
       } else {
-        this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, 0, 8, dt);
-        this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, 0, 8, dt);
+        this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, 0, 8, blendDt);
+        this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, 0, 8, blendDt);
+        this.legBL.rotation.x = THREE.MathUtils.damp(this.legBL.rotation.x, 0, 8, blendDt);
+        this.legBR.rotation.x = THREE.MathUtils.damp(this.legBR.rotation.x, 0, 8, blendDt);
+        this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, terrainRoll * 0.6, 8, blendDt);
         this.headPivot.rotation.y = Math.sin(t * 1.2) * 0.22;
       }
       return;
@@ -3526,250 +3652,361 @@ export class AnimalRig {
 
     // 10. Kangaroo (upright bipedal bounding hop + heavy balancing tail swing)
     if (this.species === 'kangaroo') {
-      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, THREE.MathUtils.clamp(-turnRate * 0.08, -0.18, 0.18), 10, dt);
-      if (behaviorState === 'sleep') {
-        this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -0.22, 6, dt);
-        this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, 0.25, 6, dt);
-        return;
-      }
-      if (airborne || (isMoving && speed > 0.2)) {
-        const fast = behaviorState === 'flee' || speed > 5.5;
-        this.phase += dt * (fast ? 9.5 : 6.5);
+      const bank = THREE.MathUtils.clamp(-effTurn * gait.turnBankFactor * 0.5, -0.18, 0.18) + terrainRoll * 0.4;
+      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, bank * (1 - this.wSleep), 10, blendDt);
+      if (airborne || (isMoving && effSpeed > 0.18)) {
+        const fast = behaviorState === 'flee' || effSpeed > profile.fastWalkSpeed;
+        this.phase += safeDt * Math.max(4.5, strideHz * Math.PI * 2);
         const hop = Math.abs(Math.sin(this.phase));
-        this.bodyPivot.position.y = hop * (fast ? 0.42 : 0.22);
-        this.bodyPivot.rotation.x = 0.14 + Math.cos(this.phase) * 0.16;
+        this.bodyPivot.position.y = airborne ? altitude * 0.25 : hop * (fast ? 0.36 : 0.2);
+        this.bodyPivot.rotation.x = 0.14 + Math.cos(this.phase) * 0.16 + terrainPitch * 0.5;
         this.legBL.rotation.x = -Math.sin(this.phase) * 0.58;
         this.legBR.rotation.x = -Math.sin(this.phase) * 0.58;
         this.legFL.rotation.x = -0.35;
         this.legFR.rotation.x = -0.35;
         this.tailPivot.rotation.x = Math.sin(this.phase) * 0.28;
       } else {
-        this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, Math.sin(t * 2) * 0.015, 10, dt);
-        this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, behaviorState === 'eat' ? 0.38 : 0.02, 8, dt);
-        this.legBL.rotation.x = THREE.MathUtils.damp(this.legBL.rotation.x, 0, 10, dt);
-        this.legBR.rotation.x = THREE.MathUtils.damp(this.legBR.rotation.x, 0, 10, dt);
-        this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, 0, 10, dt);
-        this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, 0, 10, dt);
-        this.headPivot.rotation.y = Math.sin(t * 1.4) * 0.28;
+        const sleepDrop = -0.22 * this.wSleep;
+        this.bodyPivot.position.y = THREE.MathUtils.damp(
+          this.bodyPivot.position.y,
+          sleepDrop - landComp * 0.08 + Math.sin(t * 2) * 0.015 * (1 - this.wSleep),
+          10,
+          blendDt,
+        );
+        this.bodyPivot.rotation.x = THREE.MathUtils.damp(
+          this.bodyPivot.rotation.x,
+          this.wSleep * 0.25 + this.wEat * 0.36 + terrainPitch * 0.5,
+          8,
+          blendDt,
+        );
+        this.legBL.rotation.x = THREE.MathUtils.damp(this.legBL.rotation.x, 0, 10, blendDt);
+        this.legBR.rotation.x = THREE.MathUtils.damp(this.legBR.rotation.x, 0, 10, blendDt);
+        this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, 0, 10, blendDt);
+        this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, 0, 10, blendDt);
+        this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, Math.sin(t * 1.4) * 0.28 * (1 - this.wSleep), 8, blendDt);
       }
       return;
     }
 
-    // 11. All Quadruped Mammals (existing + all rideable/pack/draft/savanna quadrupeds)
-    if (behaviorState === 'sleep') {
-      const dropY =
-        this.species === 'camel' || this.species === 'dromedary' || this.species === 'horse' || this.species === 'giraffe' || this.species === 'elephant'
-          ? -0.58
-          : this.species === 'bear' || this.species === 'polar_bear' || this.species === 'cow' || this.species === 'ox' || this.species === 'bull' || this.species === 'water_buffalo' || this.species === 'rhinoceros' || this.species === 'hippopotamus'
-            ? -0.34
-            : this.species === 'deer' || this.species === 'reindeer' || this.species === 'elk' || this.species === 'moose' || this.species === 'zebra' || this.species === 'mule' || this.species === 'antelope'
-              ? -0.45
-              : this.species === 'wolf' || this.species === 'sheep' || this.species === 'goat' || this.species === 'boar' || this.species === 'pony' || this.species === 'donkey' || this.species === 'ibex' || this.species === 'gazelle' || this.species === 'musk_ox' || this.species === 'pig'
-                ? -0.21
-                : -0.08;
-      const breath = Math.sin(t * 1.4) * 0.015;
-      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, dropY + breath, 6, dt);
-      this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, 0.06, 6, dt);
-      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, 0, 6, dt);
-      this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, 0.48, 6, dt);
-      this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, 0.45, 6, dt);
-      this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, -1.05, 6, dt);
-      this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, -1.05, 6, dt);
-      this.legBL.rotation.x = THREE.MathUtils.damp(this.legBL.rotation.x, 1.0, 6, dt);
-      this.legBR.rotation.x = THREE.MathUtils.damp(this.legBR.rotation.x, 1.0, 6, dt);
-      return;
-    }
+    // 11. All Quadruped Mammals — unified continuous blended controller
+    const sleepDropY =
+      this.species === 'camel' || this.species === 'dromedary' || this.species === 'horse' || this.species === 'giraffe' || this.species === 'elephant'
+        ? -0.58
+        : this.species === 'bear' || this.species === 'polar_bear' || this.species === 'cow' || this.species === 'ox' || this.species === 'bull' || this.species === 'water_buffalo' || this.species === 'rhinoceros' || this.species === 'hippopotamus'
+          ? -0.34
+          : this.species === 'deer' || this.species === 'reindeer' || this.species === 'elk' || this.species === 'moose' || this.species === 'zebra' || this.species === 'mule' || this.species === 'antelope'
+            ? -0.45
+            : this.species === 'wolf' || this.species === 'sheep' || this.species === 'goat' || this.species === 'boar' || this.species === 'pony' || this.species === 'donkey' || this.species === 'ibex' || this.species === 'gazelle' || this.species === 'pig' || this.species === 'musk_ox'
+              ? -0.21
+              : -0.08;
 
-    if (behaviorState === 'exhausted') {
-      const pant = Math.sin(t * 5.2) * 0.02;
-      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -0.05 + pant, 8, dt);
-      this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, 0.08, 8, dt);
-      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, 0, 8, dt);
-      this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, 0.56 + Math.sin(t * 4.5) * 0.05, 8, dt);
-      this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, 0, 8, dt);
-      this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, 0, 8, dt);
-      this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, 0, 8, dt);
-      this.legBL.rotation.x = THREE.MathUtils.damp(this.legBL.rotation.x, 0, 8, dt);
-      this.legBR.rotation.x = THREE.MathUtils.damp(this.legBR.rotation.x, 0, 8, dt);
-      return;
-    }
-
-    if (behaviorState === 'eat' || behaviorState === 'drink') {
-      const dip =
-        this.species === 'camel' || this.species === 'dromedary' || this.species === 'giraffe'
-          ? 0.95
-          : this.species === 'deer' || this.species === 'reindeer' || this.species === 'horse' || this.species === 'zebra' || this.species === 'elk' || this.species === 'moose'
-            ? 1.38
-            : this.species === 'cow' || this.species === 'ox' || this.species === 'bull' || this.species === 'water_buffalo' || this.species === 'donkey' || this.species === 'pony' || this.species === 'mule'
-              ? 1.0
-              : this.species === 'sheep' || this.species === 'goat' || this.species === 'ibex' || this.species === 'antelope' || this.species === 'gazelle'
-                ? 0.88
-                : this.species === 'bear' || this.species === 'polar_bear' || this.species === 'elephant' || this.species === 'rhinoceros' || this.species === 'hippopotamus'
-                  ? 0.65
-                  : this.species === 'wolf' || this.species === 'boar' || this.species === 'fox' || this.species === 'pig'
-                    ? 0.68
-                    : 0.35;
-      const nibble = Math.sin(t * 6.0) * 0.14;
-      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, this.baseBodyY, 10, dt);
-      this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, 0.14, 8, dt);
-      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, 0, 8, dt);
-      this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, dip + nibble, 12, dt);
-      this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, Math.sin(t * 1.7) * 0.2, 6, dt);
-      this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, -0.14, 8, dt);
-      this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, 0.14, 8, dt);
-      this.legBL.rotation.x = THREE.MathUtils.damp(this.legBL.rotation.x, 0, 8, dt);
-      this.legBR.rotation.x = THREE.MathUtils.damp(this.legBR.rotation.x, 0, 8, dt);
-      this.tailPivot.rotation.y = Math.sin(t * 3.5) * 0.18;
-      return;
-    }
-
-    // Quadruped airborne jump pose (when ridden or leaping obstacles)
-    if (airborne) {
-      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, 0.04, 12, dt);
-      this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, -0.14, 10, dt);
-      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, THREE.MathUtils.clamp(-turnRate * 0.08, -0.16, 0.16), 10, dt);
-      this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, -0.65, 14, dt);
-      this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, -0.58, 14, dt);
-      this.legBL.rotation.x = THREE.MathUtils.damp(this.legBL.rotation.x, 0.62, 14, dt);
-      this.legBR.rotation.x = THREE.MathUtils.damp(this.legBR.rotation.x, 0.56, 14, dt);
-      this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, 0.12, 10, dt);
-      return;
-    }
+    const eatDip =
+      this.species === 'camel' || this.species === 'dromedary' || this.species === 'giraffe'
+        ? 0.95
+        : this.species === 'deer' || this.species === 'reindeer' || this.species === 'horse' || this.species === 'zebra' || this.species === 'elk' || this.species === 'moose'
+          ? 1.38
+          : this.species === 'cow' || this.species === 'ox' || this.species === 'bull' || this.species === 'water_buffalo' || this.species === 'donkey' || this.species === 'pony' || this.species === 'mule'
+            ? 1.0
+            : this.species === 'sheep' || this.species === 'goat' || this.species === 'ibex' || this.species === 'antelope' || this.species === 'gazelle'
+              ? 0.88
+              : this.species === 'bear' || this.species === 'polar_bear' || this.species === 'elephant' || this.species === 'rhinoceros' || this.species === 'hippopotamus'
+                ? 0.65
+                : this.species === 'wolf' || this.species === 'boar' || this.species === 'fox' || this.species === 'pig'
+                  ? 0.68
+                  : 0.35;
 
     // Swimmable quadruped paddle pose when in deep water
     if (inWater) {
-      this.phase += dt * (speed > 0.35 ? 6.8 : 2.6);
+      this.phase += safeDt * (effSpeed > 0.28 ? Math.max(3.8, strideHz * Math.PI * 2) : 2.6);
       const stroke = Math.sin(this.phase) * 0.45;
-      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -0.22 + Math.sin(t * 2.4) * 0.025, 8, dt);
-      this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, -0.05, 8, dt);
-      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, Math.sin(this.phase) * 0.03, 8, dt);
-      this.legFL.rotation.x = stroke;
-      this.legFR.rotation.x = -stroke;
-      this.legBL.rotation.x = -stroke * 0.85;
-      this.legBR.rotation.x = stroke * 0.85;
-      this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, -0.18, 8, dt);
+      this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, -0.22 + Math.sin(t * 2.4) * 0.025, 8, blendDt);
+      this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, -0.05, 8, blendDt);
+      this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, Math.sin(this.phase) * 0.03, 8, blendDt);
+      this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, stroke, 12, blendDt);
+      this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, -stroke, 12, blendDt);
+      this.legBL.rotation.x = THREE.MathUtils.damp(this.legBL.rotation.x, -stroke * 0.85, 12, blendDt);
+      this.legBR.rotation.x = THREE.MathUtils.damp(this.legBR.rotation.x, stroke * 0.85, 12, blendDt);
+      this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, -0.18, 8, blendDt);
       return;
     }
 
-    if (isMoving && speed > 0.18) {
-      const def = getAnimalDefinition(this.species);
-      const isGallop =
-        behaviorState === 'flee' ||
-        behaviorState === 'chase' ||
-        (behaviorState === 'mounted' && speed > def.runSpeed * 1.05);
-      const isTrot = !isGallop && speed > def.walkSpeed * 1.15;
-      const isHopper = this.species === 'rabbit' || this.species === 'hare' || this.species === 'squirrel';
-      const isPacer = this.species === 'camel' || this.species === 'dromedary';
-      const isHeavy =
-        this.species === 'elephant' ||
-        this.species === 'rhinoceros' ||
-        this.species === 'hippopotamus' ||
-        this.species === 'ox' ||
-        this.species === 'musk_ox' ||
-        this.species === 'bull' ||
-        this.species === 'water_buffalo' ||
-        this.species === 'cow';
+    // Advance phase proportionally to actual speed divided by species stride length
+    if (effSpeed > 0.1 && !airborne) {
+      this.phase += safeDt * Math.max(1.2, strideHz) * Math.PI * 2;
+    } else if (airborne && (this.species === 'rabbit' || this.species === 'hare' || this.species === 'squirrel')) {
+      this.phase += safeDt * 6.0;
+    }
 
-      const freq = isHopper
-        ? 13
-        : isPacer
-          ? isGallop
-            ? 7.2
-            : 5.0
-          : isHeavy
-            ? isGallop
-              ? 8.2
-              : 4.8
-            : isGallop
-              ? 12.2
-              : isTrot
-                ? 8.6
-                : 6.2;
-      this.phase += dt * freq;
+    const moveBlend = airborne ? 0 : Math.max(0, Math.min(1, (effSpeed - 0.1) / Math.max(0.4, def.walkSpeed * 0.75)));
+    const isHopper = def.animationGait === 'hopper';
+    const isPacer = def.animationGait === 'camel_pace';
+    const isHeavy = def.animationGait === 'heavy_quadruped';
 
-      const leanAngle = THREE.MathUtils.clamp(-turnRate * (isGallop ? 0.09 : 0.05), -0.18, 0.18);
+    const gallopFactor = Math.max(
+      0,
+      Math.min(1, (effSpeed - profile.fastWalkSpeed) / Math.max(0.5, def.runSpeed - profile.fastWalkSpeed)),
+    );
+    const trotFactor = Math.max(
+      0,
+      Math.min(1, (effSpeed - def.walkSpeed * 0.9) / Math.max(0.4, profile.fastWalkSpeed - def.walkSpeed * 0.9)),
+    );
+
+    // Base locomotion leg angles + body bob/pitch/roll
+    let locoFL = 0;
+    let locoFR = 0;
+    let locoBL = 0;
+    let locoBR = 0;
+    let locoY = 0;
+    let locoPitch = 0;
+    let locoRoll = 0;
+
+    if (moveBlend > 0.01) {
+      const bankAngle = THREE.MathUtils.clamp(
+        -effTurn * gait.turnBankFactor * (0.45 + 0.55 * gallopFactor),
+        -0.22,
+        0.22,
+      );
 
       if (isHopper) {
         const hop = Math.abs(Math.sin(this.phase));
-        const hopHeight = this.species === 'hare' ? (isGallop ? 0.4 : 0.2) : this.species === 'rabbit' ? (isGallop ? 0.34 : 0.16) : isGallop ? 0.22 : 0.11;
-        const pitch = Math.cos(this.phase) * (isGallop ? 0.38 : 0.22);
-        this.bodyPivot.position.y = hop * hopHeight;
-        this.bodyPivot.rotation.x = pitch;
-        this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, leanAngle, 10, dt);
-        this.legFL.rotation.x = Math.sin(this.phase) * 0.7;
-        this.legFR.rotation.x = Math.sin(this.phase) * 0.7;
-        this.legBL.rotation.x = -Math.sin(this.phase) * 0.85;
-        this.legBR.rotation.x = -Math.sin(this.phase) * 0.85;
+        const hopHeight =
+          this.species === 'hare'
+            ? 0.2 + gallopFactor * 0.2
+            : this.species === 'rabbit'
+              ? 0.16 + gallopFactor * 0.18
+              : 0.11 + gallopFactor * 0.11;
+        locoY = hop * hopHeight * moveBlend;
+        locoPitch = Math.cos(this.phase) * (0.2 + gallopFactor * 0.18) * moveBlend;
+        locoRoll = bankAngle * moveBlend;
+        locoFL = Math.sin(this.phase) * 0.7 * moveBlend;
+        locoFR = Math.sin(this.phase) * 0.7 * moveBlend;
+        locoBL = -Math.sin(this.phase) * 0.85 * moveBlend;
+        locoBR = -Math.sin(this.phase) * 0.85 * moveBlend;
       } else if (isPacer) {
-        const amp = isGallop ? 0.56 : 0.38;
-        const pace = Math.sin(this.phase) * amp;
-        this.legFL.rotation.x = pace;
-        this.legBL.rotation.x = pace;
-        this.legFR.rotation.x = -pace;
-        this.legBR.rotation.x = -pace;
-        this.bodyPivot.position.y = Math.abs(Math.cos(this.phase)) * 0.04;
-        this.bodyPivot.rotation.z = Math.sin(this.phase) * 0.045 + leanAngle;
-        this.bodyPivot.rotation.x = 0.02;
+        const amp = (0.36 + gallopFactor * 0.2) * moveBlend;
+        const pace = Math.sin(this.phase) * amp + Math.sin(this.phase * 2) * amp * 0.12;
+        locoFL = pace;
+        locoBL = pace;
+        locoFR = -pace;
+        locoBR = -pace;
+        locoY = Math.abs(Math.cos(this.phase)) * gait.bobAmplitude * moveBlend;
+        locoRoll = (Math.sin(this.phase) * gait.swayAmplitude + bankAngle) * moveBlend;
+        locoPitch = 0.02 * moveBlend;
       } else {
-        const amp = isHeavy ? (isGallop ? 0.45 : 0.3) : isGallop ? 0.68 : isTrot ? 0.52 : 0.38;
-        const swingA = Math.sin(this.phase) * amp;
-        const swingB = isGallop ? Math.sin(this.phase + 0.45) * amp : -swingA;
-        this.legFL.rotation.x = swingA;
-        this.legFR.rotation.x = isGallop ? swingA * 0.9 : -swingA;
-        this.legBL.rotation.x = isGallop ? -swingB : -swingA;
-        this.legBR.rotation.x = isGallop ? -swingB * 0.9 : swingA;
+        const amp = (isHeavy ? 0.3 + gallopFactor * 0.15 : 0.38 + trotFactor * 0.14 + gallopFactor * 0.18) * moveBlend;
+        // Blend smoothly between 4-beat walk (0), diagonal trot (1), and asymmetric gallop
+        const walkFL = Math.sin(this.phase) + 0.14 * Math.sin(this.phase * 2);
+        const walkFR = Math.sin(this.phase + Math.PI) + 0.14 * Math.sin((this.phase + Math.PI) * 2);
+        const walkBL = Math.sin(this.phase + Math.PI * 1.45) + 0.14 * Math.sin((this.phase + Math.PI * 1.45) * 2);
+        const walkBR = Math.sin(this.phase + Math.PI * 0.45) + 0.14 * Math.sin((this.phase + Math.PI * 0.45) * 2);
 
-        const bounceAmp = isGallop ? 0.075 : isTrot ? 0.04 : 0.022;
-        this.bodyPivot.position.y = Math.abs(Math.cos(this.phase)) * bounceAmp;
-        this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, isGallop ? 0.05 : 0, 10, dt);
+        const trotFL = Math.sin(this.phase);
+        const trotFR = -trotFL;
+        const trotBL = -trotFL;
+        const trotBR = trotFL;
+
+        const galFL = Math.sin(this.phase);
+        const galFR = Math.sin(this.phase + 0.44) * 0.94;
+        const galBL = -Math.sin(this.phase + 0.18);
+        const galBR = -Math.sin(this.phase + 0.6) * 0.94;
+
+        const fL1 = THREE.MathUtils.lerp(walkFL, trotFL, trotFactor);
+        const fR1 = THREE.MathUtils.lerp(walkFR, trotFR, trotFactor);
+        const bL1 = THREE.MathUtils.lerp(walkBL, trotBL, trotFactor);
+        const bR1 = THREE.MathUtils.lerp(walkBR, trotBR, trotFactor);
+
+        locoFL = THREE.MathUtils.lerp(fL1, galFL, gallopFactor) * amp;
+        locoFR = THREE.MathUtils.lerp(fR1, galFR, gallopFactor) * amp;
+        locoBL = THREE.MathUtils.lerp(bL1, galBL, gallopFactor) * amp;
+        locoBR = THREE.MathUtils.lerp(bR1, galBR, gallopFactor) * amp;
+
+        const bounceAmp = (gait.bobAmplitude * (0.55 + trotFactor * 0.45 + gallopFactor * 0.85)) * moveBlend;
+        locoY = Math.abs(Math.cos(this.phase)) * bounceAmp;
+        locoPitch =
+          (gallopFactor * gait.spineFlexAmplitude * Math.sin(this.phase) +
+            (motion?.isStopping ? -0.06 : motion?.isStarting ? 0.05 : 0)) *
+          moveBlend;
+
         const waddle =
           this.species === 'bear' || this.species === 'polar_bear' || isHeavy || this.species === 'boar' || this.species === 'pig'
-            ? Math.sin(this.phase) * 0.032
-            : 0;
-        this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, waddle + leanAngle, 10, dt);
+            ? Math.sin(this.phase) * gait.swayAmplitude
+            : Math.sin(this.phase) * gait.swayAmplitude * 0.35;
+        locoRoll = (waddle + bankAngle) * moveBlend;
       }
-
-      if (this.species === 'elephant' && this.extraGroups[0]) {
-        this.extraGroups[0].rotation.x = Math.sin(t * 2.2) * 0.14;
-      }
-
-      const headTargetX =
-        behaviorState === 'chase'
-          ? 0.22
-          : behaviorState === 'pulling_cart'
-            ? 0.16
-            : this.baseHeadRotX;
-      this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, headTargetX, 10, dt);
-      this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, 0, 10, dt);
-      this.tailPivot.rotation.y = Math.sin(t * 7) * 0.22;
-      return;
     }
 
-    // Idle / Alert / Waiting mounted breathing & scan
-    const breath = Math.sin(t * 2.1) * 0.014;
-    this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, breath, 10, dt);
-    this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, 0, 10, dt);
-    this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, 0, 10, dt);
+    // 6-Phase Jump Pose Overlay
+    let jumpFL = 0;
+    let jumpFR = 0;
+    let jumpBL = 0;
+    let jumpBR = 0;
+    let jumpY = 0;
+    let jumpPitch = 0;
+    let jumpWeight = 0;
+
+    if (jumpPhase === 'preparation') {
+      jumpWeight = 0.75 * jumpProg;
+      jumpY = -0.1 * jumpProg;
+      jumpPitch = 0.12 * jumpProg;
+      jumpFL = 0.25 * jumpProg;
+      jumpFR = 0.25 * jumpProg;
+      jumpBL = -0.45 * jumpProg;
+      jumpBR = -0.45 * jumpProg;
+    } else if (jumpPhase === 'takeoff' || jumpPhase === 'airborne') {
+      jumpWeight = 1;
+      jumpY = 0.04;
+      jumpPitch = -0.18;
+      jumpFL = -0.68;
+      jumpFR = -0.6;
+      jumpBL = 0.65;
+      jumpBR = 0.58;
+    } else if (jumpPhase === 'descent') {
+      jumpWeight = 1;
+      jumpY = 0.02;
+      jumpPitch = 0.14;
+      jumpFL = -0.48;
+      jumpFR = -0.42;
+      jumpBL = 0.28;
+      jumpBR = 0.22;
+    } else if (jumpPhase === 'landing' || jumpPhase === 'recovery') {
+      jumpWeight = landComp * 0.8;
+      jumpY = -0.14 * landComp;
+      jumpPitch = 0.08 * landComp;
+      jumpFL = 0.22 * landComp;
+      jumpFR = 0.22 * landComp;
+      jumpBL = -0.22 * landComp;
+      jumpBR = -0.22 * landComp;
+    }
+
+    // Idle & subtle weight-shift / breathing / look-around
+    const breathAmp = 0.013 + this.wExhausted * 0.012;
+    const breathSpeed = 2.0 + this.wExhausted * 3.2;
+    const breathY = Math.sin(t * breathSpeed) * breathAmp;
+    const idleWeight = Math.max(0, 1 - moveBlend) * (1 - this.wSleep);
+    const subIdle = motion?.idleSubBehavior ?? 'breathe';
+    const shiftRoll = subIdle === 'weight_shift' ? Math.sin(t * 1.4) * 0.028 * idleWeight : 0;
+
+    // Combine body vertical height, pitch, and roll cleanly
+    const unmountedJumpLift =
+      behaviorState !== 'mounted' && airborne && altitude > 0
+        ? Math.min(2.2, altitude)
+        : 0;
+    const targetBodyY =
+      this.baseBodyY +
+      unmountedJumpLift +
+      THREE.MathUtils.lerp(locoY + breathY + jumpY, sleepDropY + breathY * 0.8, this.wSleep) -
+      this.wExhausted * 0.05 -
+      landComp * 0.08;
+
+    const targetBodyPitch =
+      terrainPitch * (1 - this.wSleep * 0.85) * (1 - jumpWeight * 0.8) +
+      locoPitch * (1 - this.wSleep) +
+      jumpPitch * jumpWeight +
+      this.wSleep * 0.06 +
+      this.wEat * 0.13 +
+      this.wExhausted * 0.08 +
+      this.wCart * 0.09 +
+      this.wAttack * -0.16 +
+      this.wHurt * 0.12;
+
+    const targetBodyRoll =
+      (terrainRoll + locoRoll + shiftRoll) * (1 - this.wSleep * 0.9);
+
+    this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, targetBodyY, 12, blendDt);
+    this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, targetBodyPitch, 11, blendDt);
+    this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, targetBodyRoll, 11, blendDt);
+
+    // Combine legs across walk/run, jump, eat stance, sleep fold
+    const standOrLocoFL = THREE.MathUtils.lerp(locoFL, jumpFL, jumpWeight) + this.wEat * -0.12 * (1 - moveBlend);
+    const standOrLocoFR = THREE.MathUtils.lerp(locoFR, jumpFR, jumpWeight) + this.wEat * 0.12 * (1 - moveBlend);
+    const standOrLocoBL = THREE.MathUtils.lerp(locoBL, jumpBL, jumpWeight);
+    const standOrLocoBR = THREE.MathUtils.lerp(locoBR, jumpBR, jumpWeight);
+
+    this.legFL.rotation.x = THREE.MathUtils.damp(
+      this.legFL.rotation.x,
+      THREE.MathUtils.lerp(standOrLocoFL, -1.05, this.wSleep),
+      12,
+      blendDt,
+    );
+    this.legFR.rotation.x = THREE.MathUtils.damp(
+      this.legFR.rotation.x,
+      THREE.MathUtils.lerp(standOrLocoFR, -1.05, this.wSleep),
+      12,
+      blendDt,
+    );
+    this.legBL.rotation.x = THREE.MathUtils.damp(
+      this.legBL.rotation.x,
+      THREE.MathUtils.lerp(standOrLocoBL, 1.0, this.wSleep),
+      12,
+      blendDt,
+    );
+    this.legBR.rotation.x = THREE.MathUtils.damp(
+      this.legBR.rotation.x,
+      THREE.MathUtils.lerp(standOrLocoBR, 1.0, this.wSleep),
+      12,
+      blendDt,
+    );
+
+    // Procedural head & neck: gait counter-nod, turn lead, eat/drink dip, sleep tuck, alert scan, hurt/attack
+    const nibble = this.wEat > 0.15 ? Math.sin(t * 5.8) * 0.14 * this.wEat : 0;
+    const gaitCounterNod = moveBlend * Math.sin(this.phase) * gait.headCounterNod;
+    const basePostureHeadX =
+      this.species === 'rabbit' || this.species === 'hare' || this.species === 'squirrel'
+        ? -0.14 * idleWeight
+        : this.baseHeadRotX;
+    const targetHeadX =
+      basePostureHeadX +
+      gaitCounterNod +
+      this.wEat * (eatDip + nibble) +
+      this.wSleep * 0.48 +
+      this.wExhausted * (0.52 + Math.sin(t * 4.5) * 0.05) +
+      this.wCart * 0.15 +
+      (behaviorState === 'chase' ? 0.2 : 0) +
+      (jumpPhase === 'airborne' ? 0.12 : 0) +
+      this.wAlert * -0.14 +
+      this.wAttack * 0.26 +
+      this.wHurt * -0.28;
+
+    const turnHeadLead = THREE.MathUtils.clamp(effTurn * 0.14, -0.35, 0.35);
+    let scanYaw = 0;
+    if (behaviorState === 'mounted') {
+      scanYaw = turnHeadLead;
+    } else if (this.wSleep > 0.3) {
+      scanYaw = 0.45 * this.wSleep;
+    } else if (this.wEat > 0.2) {
+      scanYaw = Math.sin(t * 1.6) * 0.2 * this.wEat;
+    } else if (this.wAlert > 0.15) {
+      scanYaw = Math.sin(t * 2.4) * 0.42 * this.wAlert;
+    } else if (subIdle === 'look_around' && idleWeight > 0.2) {
+      scanYaw = Math.sin(t * 1.15) * 0.36 * idleWeight;
+    } else if (isNearLod && idleWeight > 0.2) {
+      scanYaw = Math.sin(t * 0.85) * 0.18 * idleWeight;
+    } else {
+      scanYaw = turnHeadLead;
+    }
+
+    const headTiltZ =
+      (subIdle === 'head_tilt' && idleWeight > 0.2 ? Math.sin(t * 1.4) * 0.14 * idleWeight : 0) +
+      this.wHurt * 0.18;
+
+    this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, targetHeadX, 11, blendDt);
+    this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, scanYaw, 8, blendDt);
+    this.headPivot.rotation.z = THREE.MathUtils.damp(this.headPivot.rotation.z, headTiltZ, 9, blendDt);
+
+    // Elephant trunk & subtle tail swish (skip tiny tail micro-twitches at medium LOD)
     if (this.species === 'elephant' && this.extraGroups[0]) {
-      this.extraGroups[0].rotation.x = Math.sin(t * 1.4) * 0.08;
+      this.extraGroups[0].rotation.x = Math.sin(t * (isMoving ? 2.2 : 1.4)) * (isMoving ? 0.14 : 0.08);
     }
-    this.headPivot.rotation.x = THREE.MathUtils.damp(
-      this.headPivot.rotation.x,
-      this.species === 'rabbit' || this.species === 'hare' || this.species === 'squirrel' || behaviorState === 'alert' ? -0.16 : 0,
-      8,
-      dt,
-    );
-    this.headPivot.rotation.y = THREE.MathUtils.damp(
-      this.headPivot.rotation.y,
-      behaviorState === 'mounted' ? 0 : Math.sin(t * (behaviorState === 'alert' ? 2.4 : 0.95)) * (behaviorState === 'alert' ? 0.42 : 0.25),
-      6,
-      dt,
-    );
-    this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, 0, 10, dt);
-    this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, 0, 10, dt);
-    this.legBL.rotation.x = THREE.MathUtils.damp(this.legBL.rotation.x, 0, 10, dt);
-    this.legBR.rotation.x = THREE.MathUtils.damp(this.legBR.rotation.x, 0, 10, dt);
-    this.tailPivot.rotation.y = Math.sin(t * 2.4) * 0.12;
+    if (isNearLod) {
+      const tailAmp = this.wSleep > 0.5 ? 0.02 : isMoving ? 0.22 : subIdle === 'tail_swish' ? 0.28 : 0.1;
+      const tailFreq = isMoving ? 6.8 : subIdle === 'tail_swish' ? 4.4 : 2.1;
+      this.tailPivot.rotation.y = THREE.MathUtils.damp(
+        this.tailPivot.rotation.y,
+        Math.sin(t * tailFreq) * tailAmp,
+        10,
+        blendDt,
+      );
+    }
   }
 
   public dispose(): void {

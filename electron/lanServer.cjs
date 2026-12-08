@@ -190,11 +190,14 @@ const LAN_ANIMAL_SEAT_CAPACITIES = {
   dromedary: 2,
   elephant: 2,
   ox: 1,
+  musk_ox: 1,
   bull: 1,
   water_buffalo: 1,
   reindeer: 1,
   elk: 1,
   moose: 1,
+  goat: 1,
+  ibex: 1,
   zebra: 1,
   giraffe: 1,
 };
@@ -939,8 +942,8 @@ class OfflineLanServer {
         break;
       }
       case 'PLAYER_BUILD_PLACE': {
-        if (typeof data.structureId === 'string' && typeof data.blueprintId === 'string') {
-          this.room.playerBuildings.set(data.structureId, {
+        if (typeof data.structureId === 'string' && typeof data.blueprintId === 'string' && !this.room.playerBuildings.has(data.structureId)) {
+          const entry = {
             id: data.structureId,
             blueprintId: data.blueprintId,
             x: Number(data.x) || 0,
@@ -953,7 +956,24 @@ class OfflineLanServer {
             ownerName: typeof data.ownerName === 'string' ? data.ownerName : 'Explorer',
             permissionScope: typeof data.permissionScope === 'string' ? data.permissionScope : 'owner',
             createdAtMs: typeof data.createdAtMs === 'number' ? data.createdAtMs : now,
-          });
+          };
+          if (data.scale && typeof data.scale === 'object' && typeof data.scale.x === 'number' && typeof data.scale.y === 'number' && typeof data.scale.z === 'number') {
+            entry.scale = { x: data.scale.x, y: data.scale.y, z: data.scale.z };
+          } else if (typeof data.scaleX === 'number' && typeof data.scaleY === 'number' && typeof data.scaleZ === 'number') {
+            entry.scale = { x: data.scaleX, y: data.scaleY, z: data.scaleZ };
+          }
+          if (typeof data.gridWidth === 'number' && Number.isFinite(data.gridWidth) && data.gridWidth >= 1) {
+            entry.gridWidth = Math.round(data.gridWidth);
+          }
+          if (typeof data.gridDepth === 'number' && Number.isFinite(data.gridDepth) && data.gridDepth >= 1) {
+            entry.gridDepth = Math.round(data.gridDepth);
+          }
+          if (Array.isArray(data.structuralConnections)) {
+            entry.structuralConnections = data.structuralConnections.filter((id) => typeof id === 'string').slice(0, 16);
+          } else if (typeof data.connectionsCsv === 'string' && data.connectionsCsv.length > 0) {
+            entry.structuralConnections = data.connectionsCsv.split(',').filter((id) => id.length > 0).slice(0, 16);
+          }
+          this.room.playerBuildings.set(data.structureId, entry);
         }
         break;
       }

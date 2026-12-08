@@ -10,12 +10,27 @@ import {
   isWater,
 } from '../world/WorldPlacementValidator';
 import { getBlueprintById } from './buildingCatalog';
-import type {
-  BuildingBlueprint,
-  PlacementValidationResult,
-  PlayerBuiltStructure,
-  SnapAnchorType,
+import {
+  BUILDING_GRID_CELL_SIZE,
+  BUILDING_WALL_HEIGHT,
+  type BuildingBlueprint,
+  type PlacementValidationResult,
+  type PlayerBuiltStructure,
+  type SnapAnchorType,
 } from './buildingTypes';
+import {
+  boxesOverlap2D,
+  doesStructurePairConflict,
+  getBlueprintCollisionCategory,
+  getBlueprintGridSize,
+  getBlueprintStructuralDimensions,
+  getOccupiedWorldCells,
+  getRotatedGridSpan,
+  localToWorldXZ,
+  normalizeYaw,
+  round3,
+  worldToLocalXZ,
+} from './buildingFootprint';
 
 export interface PlacementEnvironmentContext {
   villages: ReadonlyArray<{ centerX: number; centerZ: number; clearanceRadius: number }>;
@@ -26,88 +41,6 @@ export interface PlacementEnvironmentContext {
   queryStructuresNear?: (x: number, z: number, radius: number) => readonly PlayerBuiltStructure[];
   existingStructures: ReadonlyArray<PlayerBuiltStructure>;
   playerPos?: { x: number; y: number; z: number };
-}
-
-function round3(v: number): number {
-  return Math.round(v * 1000) / 1000;
-}
-
-function normalizeYaw(yaw: number): number {
-  return Math.atan2(Math.sin(yaw), Math.cos(yaw));
-}
-
-/** Matches Three.js Object3D rotation.set(0, yaw, 0) */
-function localToWorldXZ(lx: number, lz: number, yaw: number): { x: number; z: number } {
-  const cos = Math.cos(yaw);
-  const sin = Math.sin(yaw);
-  return {
-    x: lx * cos + lz * sin,
-    z: -lx * sin + lz * cos,
-  };
-}
-
-/** Inverse of Three.js rotation.set(0, yaw, 0) */
-function worldToLocalXZ(dx: number, dz: number, yaw: number): { x: number; z: number } {
-  const cos = Math.cos(yaw);
-  const sin = Math.sin(yaw);
-  return {
-    x: dx * cos - dz * sin,
-    z: dx * sin + dz * cos,
-  };
-}
-
-function boxesOverlap2D(
-  ax: number,
-  az: number,
-  ahw: number,
-  ahd: number,
-  ayaw: number,
-  bx: number,
-  bz: number,
-  bhw: number,
-  bhd: number,
-  byaw: number,
-): boolean {
-  if (ahw <= 0 || ahd <= 0 || bhw <= 0 || bhd <= 0) return false;
-  const dx = bx - ax;
-  const dz = bz - az;
-
-  const ac = Math.cos(ayaw);
-  const as = Math.sin(ayaw);
-  const bc = Math.cos(byaw);
-  const bs = Math.sin(byaw);
-
-  // Axis basis matching Three.js R_y(yaw): local +X = (cos, -sin), local +Z = (sin, cos)
-  const axx = ac;
-  const axz = -as;
-  const azx = as;
-  const azz = ac;
-
-  const bxx = bc;
-  const bxz = -bs;
-  const bzx = bs;
-  const bzz = bc;
-
-  const axes: ReadonlyArray<readonly [number, number]> = [
-    [axx, axz],
-    [azx, azz],
-    [bxx, bxz],
-    [bzx, bzz],
-  ];
-
-  for (let i = 0; i < axes.length; i++) {
-    const ux = axes[i][0];
-    const uz = axes[i][1];
-    const dist = Math.abs(dx * ux + dz * uz);
-    const projA =
-      ahw * Math.abs(axx * ux + axz * uz) + ahd * Math.abs(azx * ux + azz * uz);
-    const projB =
-      bhw * Math.abs(bxx * ux + bxz * uz) + bhd * Math.abs(bzx * ux + bzz * uz);
-    if (dist >= projA + projB) {
-      return false;
-    }
-  }
-  return true;
 }
 
 function pointToSegmentDistSq(
@@ -158,40 +91,114 @@ function isBlockingOakhollowRoads(
   return false;
 }
 
+/**
+ * Aligns a wall/pillar-derived floor or roof center onto the nearest aligned
+ * foundation/floor 3.6m grid lattice (removing the 1.72 vs 1.80 -> 0.16m drift
+ * between outer wall thickness offsets and true cell centers).
+ */
+function alignToFloorLattice(
+  wx: number,
+  wz: number,
+  nearbyStructures: ReadonlyArray<PlayerBuiltStructure>,
+): { x: number; z: number } {
+  let bestX = wx;
+  let bestZ = wz;
+  let bestDistSq = 0.28 * 0.28;
+
+  for (let i = 0; i < nearbyStructures.length; i++) {
+    const st = nearbyStructures[i];
+    const stBp = getBlueprintById(st.blueprintId);
+    if (!stBp) continue;
+    const cat = getBlueprintCollisionCategory(stBp);
+    if (cat !== 'foundation' && cat !== 'floor') continue;
+
+    const dx = wx - st.x;
+    const dz = wz - st.z;
+    if (dx * dx + dz * dz > 16 * 16) continue;
+
+    const local = worldToLocalXZ(dx, dz, st.yaw);
+    const snappedLocalX =
+      Math.round(local.x / BUILDING_GRID_CELL_SIZE) * BUILDING_GRID_CELL_SIZE;
+    const snappedLocalZ =
+      Math.round(local.z / BUILDING_GRID_CELL_SIZE) * BUILDING_GRID_CELL_SIZE;
+    const errSq =
+      (local.x - snappedLocalX) * (local.x - snappedLocalX) +
+      (local.z - snappedLocalZ) * (local.z - snappedLocalZ);
+
+    if (errSq < bestDistSq) {
+      bestDistSq = errSq;
+      const world = localToWorldXZ(snappedLocalX, snappedLocalZ, st.yaw);
+      bestX = st.x + world.x;
+      bestZ = st.z + world.z;
+    }
+  }
+
+  return { x: round3(bestX), z: round3(bestZ) };
+}
+
 function isOccupiedAnchorSlot(
   bp: BuildingBlueprint,
   wx: number,
   wy: number,
   wz: number,
+  yaw: number,
   nearbyStructures: ReadonlyArray<PlayerBuiltStructure>,
 ): boolean {
   for (let i = 0; i < nearbyStructures.length; i++) {
     const st = nearbyStructures[i];
-    const dx = st.x - wx;
-    const dz = st.z - wz;
-    const dy = st.y - wy;
-    if (dx * dx + dz * dz > 0.42 * 0.42 || Math.abs(dy) > 0.42) continue;
-
     const stBp = getBlueprintById(st.blueprintId);
     if (!stBp) continue;
-
-    if (bp.isRoofAccessory) {
-      if (st.blueprintId === bp.id || stBp.snapType === bp.snapType) return true;
-    } else if (bp.isRoofPiece) {
-      if (stBp.isRoofPiece && !stBp.isRoofAccessory) return true;
-    } else if (bp.isFloorPiece) {
-      if (stBp.isFloorPiece) return true;
-    } else if (bp.isWallPiece || bp.isDoorPiece || bp.isWindowPiece) {
-      if (stBp.isWallPiece || stBp.isDoorPiece || stBp.isWindowPiece) return true;
-    } else if (bp.isStairsPiece) {
-      if (stBp.isStairsPiece) return true;
-    } else if (bp.isPillarPiece) {
-      if (stBp.isPillarPiece) return true;
-    } else if (st.blueprintId === bp.id) {
+    if (doesStructurePairConflict(bp, wx, wy, wz, yaw, stBp, st)) {
       return true;
     }
   }
   return false;
+}
+
+function countMultiCellSupportScore(
+  bp: BuildingBlueprint,
+  wx: number,
+  wy: number,
+  wz: number,
+  yaw: number,
+  nearbyStructures: ReadonlyArray<PlayerBuiltStructure>,
+): number {
+  const { gridWidth, gridDepth } = getBlueprintGridSize(bp);
+  const cells = getOccupiedWorldCells(wx, wz, gridWidth, gridDepth, yaw);
+  const cellR = BUILDING_GRID_CELL_SIZE * 0.62;
+  let score = 0;
+
+  for (let c = 0; c < cells.length; c++) {
+    const cell = cells[c];
+    let hasBase = false;
+    let hasVerticalSupport = false;
+    for (let i = 0; i < nearbyStructures.length; i++) {
+      const st = nearbyStructures[i];
+      const stBp = getBlueprintById(st.blueprintId);
+      if (!stBp) continue;
+      const cat = getBlueprintCollisionCategory(stBp);
+      const dx = Math.abs(st.x - cell.cx);
+      const dz = Math.abs(st.z - cell.cz);
+      if (dx > cellR || dz > cellR) continue;
+
+      if (cat === 'wall' || cat === 'pillar') {
+        const dim = getBlueprintStructuralDimensions(stBp, st.scale);
+        if (Math.abs(wy - (st.y + dim.height)) <= 0.65) {
+          hasVerticalSupport = true;
+        }
+      } else if (cat === 'foundation' || cat === 'floor') {
+        const dim = getBlueprintStructuralDimensions(stBp, st.scale);
+        const fTop = st.y + dim.height;
+        if (Math.abs(wy - fTop) <= 0.65 || Math.abs(wy - (fTop + BUILDING_WALL_HEIGHT)) <= 0.75) {
+          hasBase = true;
+        }
+      }
+    }
+    if (hasVerticalSupport) score += 2.2;
+    else if (hasBase) score += 1.0;
+  }
+
+  return score;
 }
 
 interface SnapCandidate {
@@ -213,24 +220,97 @@ function findBestSnapTarget(
 ): SnapCandidate | null {
   if (!bp.snapType) return null;
 
-  const maxSnapDist = bp.isRoofPiece ? 3.2 : bp.isStairsPiece ? 2.75 : 2.4;
+  const { gridWidth, gridDepth } = getBlueprintGridSize(bp);
+  const isMultiCell = gridWidth > 1 || gridDepth > 1;
+  const isMainRoof = Boolean(bp.isRoofPiece && !bp.isRoofAccessory);
+
+  const maxSnapDist = isMultiCell
+    ? 4.8
+    : bp.isRoofPiece
+      ? 3.8
+      : bp.isStairsPiece
+        ? 2.9
+        : 2.5;
   const maxSnapDistSq = maxSnapDist * maxSnapDist;
   let bestOpenScore = Infinity;
   let bestOpen: SnapCandidate | null = null;
   let bestAnyScore = Infinity;
+  let bestAnyHorizDistSq = Infinity;
   let bestAny: SnapCandidate | null = null;
 
-  const isMainRoof = Boolean(bp.isRoofPiece && !bp.isRoofAccessory);
   const playerBaseY = playerPos?.y ?? groundHeightAt(targetX, targetZ);
+  const shouldLatticeAlign = Boolean(bp.isRoofPiece || bp.isFloorPiece);
+  const seenSynthKeys = new Set<string>();
 
+  const considerCandidate = (
+    rawWx: number,
+    rawWy: number,
+    rawWz: number,
+    snapYaw: number,
+    snappedToId: string,
+    snappedType: SnapAnchorType,
+    fromWallOrPillar: boolean,
+    extraScoreBias = 0,
+  ) => {
+    let wx = rawWx;
+    let wz = rawWz;
+    if (shouldLatticeAlign && fromWallOrPillar) {
+      const aligned = alignToFloorLattice(wx, wz, nearbyStructures);
+      wx = aligned.x;
+      wz = aligned.z;
+    }
+    const wy = rawWy;
+
+    // Reject underground descending stair/floor anchors
+    if (wy < groundHeightAt(wx, wz) - 0.35) return;
+
+    const horizDistSq = (targetX - wx) * (targetX - wx) + (targetZ - wz) * (targetZ - wz);
+    if (horizDistSq > maxSnapDistSq) return;
+
+    let score = horizDistSq + extraScoreBias;
+    if (isMainRoof) {
+      score -= Math.min(4.0, Math.max(0, wy - groundHeightAt(wx, wz))) * 0.22;
+      if (isMultiCell) {
+        score -= countMultiCellSupportScore(bp, wx, wy, wz, snapYaw, nearbyStructures) * 0.85;
+      }
+    } else if (bp.isRoofAccessory) {
+      score += Math.abs(wy - (playerBaseY + 2.8)) * 0.08;
+    } else {
+      score += Math.abs(wy - playerBaseY) * 0.14;
+    }
+
+    const candidate: SnapCandidate = {
+      x: round3(wx),
+      y: round3(wy),
+      z: round3(wz),
+      yaw: round3(snapYaw),
+      snappedToId,
+      snappedType,
+    };
+
+    const occupied = isOccupiedAnchorSlot(bp, wx, wy, wz, snapYaw, nearbyStructures);
+    if (!occupied && score < bestOpenScore) {
+      bestOpenScore = score;
+      bestOpen = candidate;
+    }
+    if (score < bestAnyScore) {
+      bestAnyScore = score;
+      bestAnyHorizDistSq = horizDistSq;
+      bestAny = candidate;
+    }
+  };
+
+  // 1. Standard blueprint snap anchors
   for (let i = 0; i < nearbyStructures.length; i++) {
     const st = nearbyStructures[i];
     const dxCenter = targetX - st.x;
     const dzCenter = targetZ - st.z;
-    if (dxCenter * dxCenter + dzCenter * dzCenter > 165) continue;
+    if (dxCenter * dxCenter + dzCenter * dzCenter > 225) continue;
 
     const stBp = getBlueprintById(st.blueprintId);
     if (!stBp?.snapAnchors || stBp.snapAnchors.length === 0) continue;
+    const stCat = getBlueprintCollisionCategory(stBp);
+    const fromWallOrPillar = stCat === 'wall' || stCat === 'pillar';
 
     for (let a = 0; a < stBp.snapAnchors.length; a++) {
       const anchor = stBp.snapAnchors[a];
@@ -241,23 +321,6 @@ function findBestSnapTarget(
       const wz = st.z + offset.z;
       const wy = st.y + anchor.localY;
 
-      // Reject underground descending stair/floor anchors
-      if (wy < groundHeightAt(wx, wz) - 0.35) continue;
-
-      const horizDistSq = (targetX - wx) * (targetX - wx) + (targetZ - wz) * (targetZ - wz);
-      if (horizDistSq > maxSnapDistSq) continue;
-
-      // Disambiguate stacked anchors (1st story vs wall-top roof level vs 2nd story)
-      let score = horizDistSq;
-      if (isMainRoof) {
-        // Strongly prefer elevated wall-top / roof-level anchors over low floor decks
-        score -= Math.min(4.0, Math.max(0, wy - groundHeightAt(wx, wz))) * 0.22;
-      } else if (bp.isRoofAccessory) {
-        score += Math.abs(wy - (playerBaseY + 2.8)) * 0.08;
-      } else {
-        score += Math.abs(wy - playerBaseY) * 0.14;
-      }
-
       const snapYaw =
         anchor.yawOffset !== undefined
           ? normalizeYaw(st.yaw + anchor.yawOffset)
@@ -265,28 +328,139 @@ function findBestSnapTarget(
               Math.round((targetYaw - st.yaw) / (Math.PI * 0.5)) * (Math.PI * 0.5) + st.yaw,
             );
 
-      const candidate: SnapCandidate = {
-        x: round3(wx),
-        y: round3(wy),
-        z: round3(wz),
-        yaw: round3(snapYaw),
-        snappedToId: st.id,
-        snappedType: anchor.anchorType,
-      };
+      considerCandidate(
+        wx,
+        wy,
+        wz,
+        snapYaw,
+        st.id,
+        anchor.anchorType,
+        fromWallOrPillar,
+      );
 
-      const occupied = isOccupiedAnchorSlot(bp, wx, wy, wz, nearbyStructures);
-      if (!occupied && score < bestOpenScore) {
-        bestOpenScore = score;
-        bestOpen = candidate;
-      }
-      if (score < bestAnyScore) {
-        bestAnyScore = score;
-        bestAny = candidate;
+      // For 2x1 end pieces snapping against a wall-top roof_edge or end beam
+      if (bp.id === 'large-roof-end-2x2' && anchor.anchorType === 'roof' && fromWallOrPillar) {
+        const edgeYaw = normalizeYaw(st.yaw);
+        const tangent = localToWorldXZ(BUILDING_GRID_CELL_SIZE * 0.5, 0, edgeYaw);
+        for (const sign of [-1, 1]) {
+          considerCandidate(
+            st.x + tangent.x * sign,
+            st.y + getBlueprintStructuralDimensions(stBp, st.scale).height,
+            st.z + tangent.z * sign,
+            edgeYaw,
+            st.id,
+            'roof_edge',
+            true,
+            0.35,
+          );
+        }
       }
     }
   }
 
-  return bestOpen ?? bestAny;
+  // 2. Synthesized multi-cell (2x2 / 1x2 / 2x1) center candidates from nearby bays & walls
+  if (isMainRoof && isMultiCell) {
+    const halfCell = BUILDING_GRID_CELL_SIZE * 0.5;
+    for (let i = 0; i < nearbyStructures.length; i++) {
+      const st = nearbyStructures[i];
+      const dxCenter = targetX - st.x;
+      const dzCenter = targetZ - st.z;
+      if (dxCenter * dxCenter + dzCenter * dzCenter > 225) continue;
+
+      const stBp = getBlueprintById(st.blueprintId);
+      if (!stBp) continue;
+      const stCat = getBlueprintCollisionCategory(stBp);
+      const stDim = getBlueprintStructuralDimensions(stBp, st.scale);
+
+      const baySeeds: Array<{
+        bx: number;
+        by: number;
+        bz: number;
+        baseYaw: number;
+        fromWall: boolean;
+      }> = [];
+
+      if (stCat === 'wall' || stCat === 'pillar') {
+        const bayY = st.y + stDim.height;
+        if (stCat === 'wall') {
+          for (const side of [-halfCell, halfCell]) {
+            const p = localToWorldXZ(0, side, st.yaw);
+            const aligned = alignToFloorLattice(st.x + p.x, st.z + p.z, nearbyStructures);
+            baySeeds.push({ bx: aligned.x, by: bayY, bz: aligned.z, baseYaw: st.yaw, fromWall: true });
+          }
+        } else {
+          for (const sx of [-halfCell, halfCell]) {
+            for (const sz of [-halfCell, halfCell]) {
+              const p = localToWorldXZ(sx, sz, st.yaw);
+              const aligned = alignToFloorLattice(st.x + p.x, st.z + p.z, nearbyStructures);
+              baySeeds.push({ bx: aligned.x, by: bayY, bz: aligned.z, baseYaw: st.yaw, fromWall: true });
+            }
+          }
+        }
+      } else if (stCat === 'foundation' || stCat === 'floor') {
+        const deckY = st.y + stDim.height;
+        baySeeds.push({ bx: st.x, by: deckY, bz: st.z, baseYaw: st.yaw, fromWall: false });
+        baySeeds.push({
+          bx: st.x,
+          by: deckY + BUILDING_WALL_HEIGHT,
+          bz: st.z,
+          baseYaw: st.yaw,
+          fromWall: false,
+        });
+      } else if (stCat === 'roof' && stBp.id !== bp.id) {
+        baySeeds.push({ bx: st.x, by: st.y, bz: st.z, baseYaw: st.yaw, fromWall: false });
+      }
+
+      for (let s = 0; s < baySeeds.length; s++) {
+        const seed = baySeeds[s];
+        const snapYaw = normalizeYaw(
+          Math.round((targetYaw - seed.baseYaw) / (Math.PI * 0.5)) * (Math.PI * 0.5) +
+            seed.baseYaw,
+        );
+
+        const shiftOffsets: Array<[number, number]> =
+          gridWidth === 2 && gridDepth === 2
+            ? [
+                [-halfCell, -halfCell],
+                [halfCell, -halfCell],
+                [-halfCell, halfCell],
+                [halfCell, halfCell],
+              ]
+            : gridWidth === 1 && gridDepth === 2
+              ? [
+                  [0, -halfCell],
+                  [0, halfCell],
+                ]
+              : [
+                  [-halfCell, 0],
+                  [halfCell, 0],
+                ];
+
+        for (let k = 0; k < shiftOffsets.length; k++) {
+          const [ox, oz] = shiftOffsets[k];
+          const wShift = localToWorldXZ(ox, oz, snapYaw);
+          const wx = round3(seed.bx + wShift.x);
+          const wy = round3(seed.by);
+          const wz = round3(seed.bz + wShift.z);
+          const synthKey = `${Math.round(wx * 5)}:${Math.round(wy * 5)}:${Math.round(wz * 5)}:${Math.round(snapYaw * 10)}`;
+          if (seenSynthKeys.has(synthKey)) continue;
+          seenSynthKeys.add(synthKey);
+
+          considerCandidate(wx, wy, wz, snapYaw, st.id, 'roof', false, -0.15);
+        }
+      }
+    }
+  }
+
+  if (bestOpen) {
+    return bestOpen;
+  }
+  // Only fall back to an occupied slot when directly aiming at that exact slot center (<0.75m),
+  // otherwise let valid free/adjacent placement evaluate without false snap sabotage.
+  if (bestAny && bestAnyHorizDistSq < 0.75 * 0.75) {
+    return bestAny;
+  }
+  return null;
 }
 
 function findSupportingFloorY(
@@ -298,13 +472,16 @@ function findSupportingFloorY(
   for (let i = 0; i < nearbyStructures.length; i++) {
     const st = nearbyStructures[i];
     const bp = getBlueprintById(st.blueprintId);
-    if (!bp || (!bp.isFloorPiece && !bp.isHouse)) continue;
+    if (!bp) continue;
+    const isWalkableRoof = bp.id === 'wood-flat-roof' || bp.id === 'stone-flat-roof';
+    if (!bp.isFloorPiece && !bp.isHouse && !isWalkableRoof) continue;
 
+    const dim = getBlueprintStructuralDimensions(bp, st.scale);
     const local = worldToLocalXZ(x - st.x, z - st.z, st.yaw);
-    const halfW = bp.width * 0.5 - 0.12;
-    const halfD = bp.depth * 0.5 - 0.12;
+    const halfW = dim.width * 0.5 - 0.12;
+    const halfD = dim.depth * 0.5 - 0.12;
     if (Math.abs(local.x) <= halfW && Math.abs(local.z) <= halfD) {
-      const topY = st.y + (bp.isHouse ? 0.42 : bp.height);
+      const topY = st.y + (bp.isHouse ? 0.42 : dim.height);
       if (highestTop === null || topY > highestTop) {
         highestTop = topY;
       }
@@ -324,26 +501,32 @@ function hasRoofStructuralSupport(
 ): boolean {
   if (snappedToId) return true;
 
-  const hw = bp.width * 0.5;
-  const hd = bp.depth * 0.5;
+  const dim = getBlueprintStructuralDimensions(bp);
+  const hw = dim.width * 0.5;
+  const hd = dim.depth * 0.5;
+  const cat = getBlueprintCollisionCategory(bp);
 
   for (let i = 0; i < nearbyStructures.length; i++) {
     const st = nearbyStructures[i];
     const stBp = getBlueprintById(st.blueprintId);
     if (!stBp) continue;
+    const stDim = getBlueprintStructuralDimensions(stBp, st.scale);
+    const stCat = getBlueprintCollisionCategory(stBp);
+    const stHW = stDim.width * 0.5;
+    const stHD = stDim.depth * 0.5;
 
-    if (bp.isRoofAccessory) {
+    if (cat === 'roof_accessory') {
       const dXZ = Math.hypot(x - st.x, z - st.z);
       if (
-        dXZ <= Math.max(bp.width, bp.depth) + Math.max(stBp.width, stBp.depth) &&
-        Math.abs(y - st.y) <= Math.max(stBp.height, bp.height) + 1.8 &&
-        (stBp.isRoofPiece ||
-          stBp.isWallPiece ||
-          stBp.isDoorPiece ||
-          stBp.isWindowPiece ||
-          stBp.isPillarPiece ||
-          stBp.isStairsPiece ||
-          stBp.isFloorPiece)
+        dXZ <= Math.max(dim.width, dim.depth) * 0.7 + Math.max(stDim.width, stDim.depth) * 0.7 + 1.2 &&
+        Math.abs(y - st.y) <= Math.max(stDim.height, dim.height) + 2.2 &&
+        (stCat === 'roof' ||
+          stCat === 'roof_accessory' ||
+          stCat === 'wall' ||
+          stCat === 'pillar' ||
+          stCat === 'stairs' ||
+          stCat === 'floor' ||
+          stCat === 'foundation')
       ) {
         return true;
       }
@@ -351,26 +534,20 @@ function hasRoofStructuralSupport(
     }
 
     // Walls, doors, windows, pillars, and roof beams supporting roof edges/corners underneath
-    if (
-      stBp.isWallPiece ||
-      stBp.isDoorPiece ||
-      stBp.isWindowPiece ||
-      stBp.isPillarPiece ||
-      stBp.id === 'roof-beam'
-    ) {
-      const stTop = st.y + stBp.height;
-      if (Math.abs(y - stTop) <= 0.58) {
+    if (stCat === 'wall' || stCat === 'pillar' || stBp.id === 'roof-beam') {
+      const stTop = st.y + stDim.height;
+      if (Math.abs(y - stTop) <= 0.68) {
         if (
           boxesOverlap2D(
             x,
             z,
-            hw + 0.35,
-            hd + 0.35,
+            hw + 0.45,
+            hd + 0.45,
             yaw,
             st.x,
             st.z,
-            stBp.width * 0.5 + 0.2,
-            stBp.depth * 0.5 + 0.2,
+            stHW + 0.25,
+            stHD + 0.25,
             st.yaw,
           )
         ) {
@@ -380,20 +557,20 @@ function hasRoofStructuralSupport(
     }
 
     // Floors / foundations directly supporting roof at ground/upper deck level
-    if (stBp.isFloorPiece) {
-      const stTop = st.y + stBp.height;
-      if (Math.abs(y - stTop) <= 0.58) {
+    if (stCat === 'floor' || stCat === 'foundation') {
+      const stTop = st.y + stDim.height;
+      if (Math.abs(y - stTop) <= 0.65) {
         if (
           boxesOverlap2D(
             x,
             z,
-            hw,
-            hd,
+            hw + 0.2,
+            hd + 0.2,
             yaw,
             st.x,
             st.z,
-            stBp.width * 0.5 + 0.15,
-            stBp.depth * 0.5 + 0.15,
+            stHW + 0.2,
+            stHD + 0.2,
             st.yaw,
           )
         ) {
@@ -402,20 +579,24 @@ function hasRoofStructuralSupport(
       }
     }
 
-    // Connected non-accessory roof modules sharing an edge or stacked pitch
-    if (stBp.isRoofPiece && !stBp.isRoofAccessory) {
-      if (Math.abs(y - st.y) <= Math.max(bp.height, stBp.height) + 0.25) {
+    // Connected non-accessory roof modules sharing an edge or ridge seam
+    if (stCat === 'roof') {
+      const sameElev = Math.abs(y - st.y) <= Math.max(dim.height, stDim.height) + 0.3;
+      const flatTop =
+        (stBp.id === 'wood-flat-roof' || stBp.id === 'stone-flat-roof') &&
+        Math.abs(y - (st.y + stDim.height)) <= 0.65;
+      if (sameElev || flatTop) {
         if (
           boxesOverlap2D(
             x,
             z,
-            hw + 0.35,
-            hd + 0.35,
+            hw + 0.42,
+            hd + 0.42,
             yaw,
             st.x,
             st.z,
-            stBp.width * 0.5 + 0.35,
-            stBp.depth * 0.5 + 0.35,
+            stHW + 0.42,
+            stHD + 0.42,
             st.yaw,
           )
         ) {
@@ -428,6 +609,34 @@ function hasRoofStructuralSupport(
   return false;
 }
 
+function isStructureConnected(
+  bp: BuildingBlueprint,
+  x: number,
+  y: number,
+  z: number,
+  yaw: number,
+  stBp: BuildingBlueprint,
+  st: PlayerBuiltStructure,
+): boolean {
+  const dim = getBlueprintStructuralDimensions(bp);
+  const stDim = getBlueprintStructuralDimensions(stBp, st.scale);
+  if (y > st.y + stDim.height + 1.2 || y + dim.height < st.y - 1.2) {
+    return false;
+  }
+  return boxesOverlap2D(
+    x,
+    z,
+    dim.width * 0.5 + 0.38,
+    dim.depth * 0.5 + 0.38,
+    yaw,
+    st.x,
+    st.z,
+    stDim.width * 0.5 + 0.38,
+    stDim.depth * 0.5 + 0.38,
+    st.yaw,
+  );
+}
+
 export function validatePlayerPlacement(
   bp: BuildingBlueprint,
   rawX: number,
@@ -438,7 +647,7 @@ export function validatePlayerPlacement(
   ignoreStructureId?: string,
 ): PlacementValidationResult {
   const sourceStructures = ctx.queryStructuresNear
-    ? ctx.queryStructuresNear(rawX, rawZ, 22)
+    ? ctx.queryStructuresNear(rawX, rawZ, 28)
     : ctx.existingStructures;
 
   const structures = ignoreStructureId
@@ -476,6 +685,9 @@ export function validatePlayerPlacement(
     y = round3(groundHeightAt(x, z));
   }
 
+  const { gridWidth, gridDepth } = getBlueprintGridSize(bp);
+  const rotatedSpan = getRotatedGridSpan(gridWidth, gridDepth, yaw);
+
   const fail = (
     reason: PlacementValidationResult['reason'],
   ): PlacementValidationResult => ({
@@ -487,13 +699,18 @@ export function validatePlayerPlacement(
     alignedYaw: yaw,
     snappedToId,
     snappedType,
+    footprintCols: rotatedSpan.cols,
+    footprintRows: rotatedSpan.rows,
   });
 
   if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
     return fail('out_of_bounds');
   }
 
-  const footprintRadius = Math.max(0.45, Math.hypot(bp.width * 0.5, bp.depth * 0.5));
+  const structDim = getBlueprintStructuralDimensions(bp);
+  const hw = structDim.width * 0.5;
+  const hd = structDim.depth * 0.5;
+  const footprintRadius = Math.max(0.45, Math.hypot(hw, hd));
   if (Math.hypot(x, z) > PLAYABLE_RADIUS - Math.max(36, footprintRadius + 18)) {
     return fail('out_of_bounds');
   }
@@ -508,9 +725,7 @@ export function validatePlayerPlacement(
     return fail('near_water');
   }
 
-  // Sample 4 footprint corners for water, slope, and relief using exact Three.js Ry(yaw)
-  const hw = bp.width * 0.5;
-  const hd = bp.depth * 0.5;
+  // Sample 4 structural footprint corners for water, slope, and relief using exact Three.js Ry(yaw)
   let minCornerY = centerGroundY;
   let maxCornerY = centerGroundY;
 
@@ -536,14 +751,16 @@ export function validatePlayerPlacement(
   // Slope & relief checks (relaxed for elevated modular pieces snapped onto floors/walls/roofs/stairs)
   const isElevatedModular =
     Boolean(snappedToId) &&
-    (bp.isRoofPiece ||
-      bp.isRoofAccessory ||
-      bp.isWallPiece ||
-      bp.isDoorPiece ||
-      bp.isWindowPiece ||
-      bp.isFloorPiece ||
-      bp.isStairsPiece ||
-      bp.isPillarPiece);
+    Boolean(
+      bp.isRoofPiece ||
+        bp.isRoofAccessory ||
+        bp.isWallPiece ||
+        bp.isDoorPiece ||
+        bp.isWindowPiece ||
+        bp.isFloorPiece ||
+        bp.isStairsPiece ||
+        bp.isPillarPiece,
+    );
 
   if (!isElevatedModular) {
     const slope = groundSlopeAt(x, z, centerGroundY);
@@ -608,27 +825,21 @@ export function validatePlayerPlacement(
     return fail('no_structural_support');
   }
 
-  // Check world colliders (trees, rocks, existing world buildings, other placed buildings)
+  // Check world environment colliders (trees, rocks, NPC village houses; player-built colliders are checked below via footprint compatibility)
   const colliders = ctx.queryCollidersNear(x, z);
   const myMinY = y + (bp.isRoofPiece || bp.isWallPiece ? 0.15 : 0.2);
-  const myMaxY = y + bp.height - 0.12;
+  const myMaxY = y + structDim.height - 0.12;
   const checkW = Math.max(0.18, hw - (bp.isStairsPiece ? 0.22 : 0.16));
   const checkD = Math.max(0.18, hd - (bp.isStairsPiece ? 0.22 : 0.16));
 
   for (let i = 0; i < colliders.length; i++) {
     const c = colliders[i];
     if (c.kind === 'box') {
-      if (bp.allowOnFloor && (c.walkableTop || c.tag === 'floor' || c.tag === 'roof')) {
+      if (c.structureId) {
+        // Player-built structures are evaluated with structural-category & multi-cell footprint rules below
         continue;
       }
-      if (bp.isRoofPiece && (c.tag === 'wall' || c.tag === 'door')) {
-        continue;
-      }
-      if (
-        bp.isRoofAccessory &&
-        snappedToId &&
-        (c.tag === 'roof' || c.tag === 'wall' || c.tag === 'door' || c.tag === 'floor')
-      ) {
+      if (bp.allowOnFloor && (c.walkableTop || c.tag === 'floor')) {
         continue;
       }
       if (myMaxY <= c.minY + 0.1 || myMinY >= c.maxY - 0.1) continue;
@@ -660,55 +871,19 @@ export function validatePlayerPlacement(
     }
   }
 
-  // Prevent overlapping same-layer roofs/floors/stairs and duplicate placements at same spot
+  // Check compatibility & structural connections against player-built structures
+  const structuralConnections: string[] = [];
   for (let i = 0; i < structures.length; i++) {
     const st = structures[i];
-    const dx = x - st.x;
-    const dy = y - st.y;
-    const dz = z - st.z;
     const stBp = getBlueprintById(st.blueprintId);
     if (!stBp) continue;
 
-    const restingOnFloorTop =
-      Boolean(stBp.isFloorPiece) && Math.abs(y - (st.y + stBp.height)) <= 0.08;
-    if (!restingOnFloorTop && dx * dx + dy * dy + dz * dz < 0.25 * 0.25) {
-      if (!bp.isRoofAccessory || !stBp.isRoofAccessory || st.blueprintId === bp.id) {
-        return fail('colliding_structure');
-      }
+    if (doesStructurePairConflict(bp, x, y, z, yaw, stBp, st)) {
+      return fail('colliding_structure');
     }
 
-    const stMinY = st.y + 0.08;
-    const stMaxY = st.y + Math.max(0.28, stBp.height) - 0.08;
-    const sameRoofLayer =
-      Boolean(bp.isRoofPiece && !bp.isRoofAccessory) &&
-      Boolean(stBp.isRoofPiece && !stBp.isRoofAccessory) &&
-      myMinY < stMaxY &&
-      myMaxY > stMinY;
-    const sameFloorLayer =
-      Boolean(bp.isFloorPiece) && Boolean(stBp.isFloorPiece) && Math.abs(dy) < 0.35;
-    const sameStairLayer =
-      Boolean(bp.isStairsPiece) &&
-      Boolean(stBp.isStairsPiece) &&
-      myMinY < stMaxY &&
-      myMaxY > stMinY;
-
-    if (sameRoofLayer || sameFloorLayer || sameStairLayer) {
-      if (
-        boxesOverlap2D(
-          x,
-          z,
-          Math.max(0.2, hw - 0.24),
-          Math.max(0.2, hd - 0.24),
-          yaw,
-          st.x,
-          st.z,
-          Math.max(0.2, stBp.width * 0.5 - 0.24),
-          Math.max(0.2, stBp.depth * 0.5 - 0.24),
-          st.yaw,
-        )
-      ) {
-        return fail('colliding_structure');
-      }
+    if (isStructureConnected(bp, x, y, z, yaw, stBp, st)) {
+      structuralConnections.push(st.id);
     }
   }
 
@@ -728,7 +903,7 @@ export function validatePlayerPlacement(
       Math.abs(localP.x) < Math.max(0.3, hw - 0.15) + pFootR &&
       Math.abs(localP.z) < Math.max(0.3, hd - 0.15) + pFootR
     ) {
-      if (ctx.playerPos.y < y + bp.height && ctx.playerPos.y + 1.7 > y) {
+      if (ctx.playerPos.y < y + structDim.height && ctx.playerPos.y + 1.7 > y) {
         return fail('colliding_structure');
       }
     }
@@ -743,5 +918,8 @@ export function validatePlayerPlacement(
     alignedYaw: yaw,
     snappedToId,
     snappedType,
+    footprintCols: rotatedSpan.cols,
+    footprintRows: rotatedSpan.rows,
+    ...(structuralConnections.length > 0 ? { structuralConnections } : {}),
   };
 }

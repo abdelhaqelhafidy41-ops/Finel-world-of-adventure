@@ -1535,6 +1535,7 @@ export interface UiStrings {
   buildSnapOn: string;
   buildSnapOff: string;
   buildSnappedBadge: string;
+  buildFootprintLabel: string;
   buildNudgeForward: string;
   buildNudgeBack: string;
   buildNudgeLeft: string;
@@ -1756,6 +1757,9 @@ export interface UiStrings {
   transportCartIncompatibleNotice: string;
   transportCartTeamFullNotice: string;
   transportNeedFoodNotice: (foodHint: string) => string;
+  transportCannotFeedNotice: string;
+  transportIncompatibleFoodNotice: (animalName: string, foodHint: string) => string;
+  transportFeedCooldownNotice: (animalName: string) => string;
   transportDismountBlockedNotice: string;
   transportBusyOtherPlayerNotice: string;
   transportAnimalFullNotice: string;
@@ -2923,6 +2927,7 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     buildSnapOn: 'Snap On',
     buildSnapOff: 'Free Place',
     buildSnappedBadge: 'Snapped',
+    buildFootprintLabel: 'Grid',
     buildNudgeForward: 'Fwd',
     buildNudgeBack: 'Back',
     buildNudgeLeft: 'Left',
@@ -3218,6 +3223,11 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     transportCartIncompatibleNotice: 'This animal cannot pull that cart size (or is still young).',
     transportCartTeamFullNotice: 'That cart harness is already full.',
     transportNeedFoodNotice: (foodHint) => `Carry preferred food (${foodHint}) to feed or tame this animal.`,
+    transportCannotFeedNotice: 'This creature cannot be fed.',
+    transportIncompatibleFoodNotice: (animalName, foodHint) =>
+      `${animalName} won't eat that. Preferred food: ${foodHint}.`,
+    transportFeedCooldownNotice: (animalName) =>
+      `${animalName} is still eating—wait a moment before feeding again.`,
     transportDismountBlockedNotice: 'Find a clear, flat spot before dismounting.',
     transportBusyOtherPlayerNotice: 'Another traveler is currently handling that mount or cart.',
     transportAnimalFullNotice: 'This animal is full.',
@@ -4364,6 +4374,7 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     buildSnapOn: 'التقاط مفعل',
     buildSnapOff: 'وضع حر',
     buildSnappedBadge: 'ملتصق',
+    buildFootprintLabel: 'الشبكة',
     buildNudgeForward: 'أمام',
     buildNudgeBack: 'خلف',
     buildNudgeLeft: 'يسار',
@@ -4659,6 +4670,11 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     transportCartIncompatibleNotice: 'هذا الحيوان لا يناسب حجم هذه العربة أو ما زال صغيرًا.',
     transportCartTeamFullNotice: 'مرابط هذه العربة ممتلئة بالفعل.',
     transportNeedFoodNotice: (foodHint) => `احمل طعامًا مناسبًا (${foodHint}) لإطعام الحيوان وترويضه.`,
+    transportCannotFeedNotice: 'لا يمكن إطعام هذا الكائن.',
+    transportIncompatibleFoodNotice: (animalName, foodHint) =>
+      `${animalName} لا يأكل هذا الطعام. الطعام المناسب: ${foodHint}.`,
+    transportFeedCooldownNotice: (animalName) =>
+      `${animalName} ما زال يأكل—انتظر لحظة قبل إطعامه مجددًا.`,
     transportDismountBlockedNotice: 'ابحث عن بقعة مستوية خالية من العوائق للنزول.',
     transportBusyOtherPlayerNotice: 'لاعب آخر يستخدم هذه الدابة أو العربة حاليًا.',
     transportAnimalFullNotice: 'هذا الحيوان ممتلئ.',

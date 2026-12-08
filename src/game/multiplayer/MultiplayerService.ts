@@ -1367,8 +1367,34 @@ export class MultiplayerService implements IMultiplayerService {
     yaw: number;
     ownerName: string;
     permissionScope: 'owner' | 'friends' | 'party' | 'everyone';
+    gridWidth?: number;
+    gridDepth?: number;
+    scale?: { x: number; y: number; z: number };
+    structuralConnections?: string[];
   }): boolean {
-    return this.sendGameEvent('PLAYER_BUILD_PLACE', payload);
+    const flatPayload: Record<string, string | number | boolean | null> = {
+      structureId: payload.structureId,
+      blueprintId: payload.blueprintId,
+      x: payload.x,
+      y: payload.y,
+      z: payload.z,
+      yaw: payload.yaw,
+      ownerName: payload.ownerName,
+      permissionScope: payload.permissionScope,
+      ...(payload.gridWidth !== undefined ? { gridWidth: payload.gridWidth } : {}),
+      ...(payload.gridDepth !== undefined ? { gridDepth: payload.gridDepth } : {}),
+      ...(payload.scale
+        ? {
+            scaleX: payload.scale.x,
+            scaleY: payload.scale.y,
+            scaleZ: payload.scale.z,
+          }
+        : {}),
+      ...(payload.structuralConnections && payload.structuralConnections.length > 0
+        ? { connectionsCsv: payload.structuralConnections.slice(0, 8).join(',').slice(0, 150) }
+        : {}),
+    };
+    return this.sendGameEvent('PLAYER_BUILD_PLACE', flatPayload);
   }
 
   public sendPlayerBuildRepair(structureId: string): boolean {

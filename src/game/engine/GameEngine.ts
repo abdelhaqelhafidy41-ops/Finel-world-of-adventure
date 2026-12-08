@@ -90,9 +90,30 @@ import {
   type CartSizeClass,
 } from '../wildlife/wildlifeTypes';
 import type { Animal, AnimalPackSlot } from '../wildlife/Animal';
-import { getAnimalDefinition } from '../wildlife/AnimalDefinitions';
+import {
+  canAnimalBeFed,
+  getAnimalDefinition,
+  isFoodCompatibleForAnimal,
+} from '../wildlife/AnimalDefinitions';
 import { AnimalMountSystem } from '../wildlife/AnimalMountSystem';
 import { AnimalLeashSystem } from '../wildlife/AnimalLeashSystem';
+
+const ANIMAL_FOOD_CANDIDATES = new Set<string>([
+  'wheat',
+  'farm-grain',
+  'desert-plant',
+  'animal-feed',
+  'corn',
+  'carrot',
+  'potato',
+  'sun-apple',
+  'berries',
+  'mushroom',
+  'meadow-herb',
+  'cactus',
+  'meat',
+  'cooked-meat',
+]);
 import {
   AnimalCartSystem,
   CART_SPECS,
@@ -229,6 +250,7 @@ import {
   getBlueprintsByCategory,
 } from '../building/buildingCatalog';
 import { validatePlayerPlacement } from '../building/PlayerBuildingValidator';
+import { getBlueprintGridSize, getRotatedGridSpan } from '../building/buildingFootprint';
 import type {
   BuildModeCostStatus,
   BuildModeHudSnapshot,
@@ -4008,6 +4030,33 @@ export class GameEngine {
   public useInventorySlot(slotIndex: number): void {
     if (!this.controller) return;
     const t = UI_TEXT[this.language];
+
+    // If holding/activating a food or feed item near/targeted on an animal, prioritize animal feeding
+    const slotItem = this.inventoryManager.getSlotItem(slotIndex);
+    if (
+      slotItem &&
+      (ANIMAL_FOOD_CANDIDATES.has(slotItem.itemId) ||
+        Boolean(slotItem.definition?.properties?.animalFood))
+    ) {
+      const mountedAnimal = this.animalMountSystem?.getActiveMount() ?? null;
+      const targetAnimal = this.resolveTargetAnimalForAction(4.2);
+      if (targetAnimal) {
+        const compatible = isFoodCompatibleForAnimal(targetAnimal.species, slotItem.itemId);
+        const playerNeedsVitals =
+          this.controller.getHealth() < this.controller.getMaxHealth() ||
+          this.controller.getStamina() < this.controller.getMaxStamina();
+        const mountedEatingOwnFood =
+          mountedAnimal?.id === targetAnimal.id &&
+          !compatible &&
+          Boolean(slotItem.definition?.usable) &&
+          playerNeedsVitals;
+        if (!mountedEatingOwnFood) {
+          this.tryFeedAnimal(targetAnimal, slotItem.itemId);
+          return;
+        }
+      }
+    }
+
     const res = this.inventoryManager.useSlot(slotIndex, {
       health: this.controller.getHealth(),
       maxHealth: this.controller.getMaxHealth(),
@@ -4504,6 +4553,7 @@ export class GameEngine {
     const ownerName =
       ProfileManager.getSnapshot().profile?.displayName || 'Explorer';
 
+    const gridSize = getBlueprintGridSize(bp);
     const placed: PlayerBuiltStructure = {
       id: structureId,
       blueprintId: bp.id,
@@ -4513,6 +4563,11 @@ export class GameEngine {
       y: Math.round(validation.alignedY * 1000) / 1000,
       z: Math.round(validation.alignedZ * 1000) / 1000,
       yaw: Math.round(validation.alignedYaw * 1000) / 1000,
+      gridWidth: gridSize.gridWidth,
+      gridDepth: gridSize.gridDepth,
+      ...(validation.structuralConnections?.length
+        ? { structuralConnections: [...validation.structuralConnections] }
+        : {}),
       health: bp.maxHealth,
       maxHealth: bp.maxHealth,
       ownerId,
@@ -4564,6 +4619,12 @@ export class GameEngine {
         yaw: placed.yaw,
         ownerName: placed.ownerName,
         permissionScope: placed.permission,
+        gridWidth: placed.gridWidth,
+        gridDepth: placed.gridDepth,
+        ...(placed.scale ? { scale: placed.scale } : {}),
+        ...(placed.structuralConnections
+          ? { structuralConnections: placed.structuralConnections }
+          : {}),
       });
     }
 
@@ -4594,6 +4655,15 @@ export class GameEngine {
       !hasAll && this.lastBuildValidation?.valid
         ? 'missing_materials'
         : this.lastBuildValidation?.reason ?? 'valid';
+    const gridSize = getBlueprintGridSize(bp);
+    const rotatedSpan =
+      this.lastBuildValidation?.footprintCols !== undefined &&
+      this.lastBuildValidation?.footprintRows !== undefined
+        ? {
+            cols: this.lastBuildValidation.footprintCols,
+            rows: this.lastBuildValidation.footprintRows,
+          }
+        : getRotatedGridSpan(gridSize.gridWidth, gridSize.gridDepth, this.buildYaw);
 
     return {
       active: this.buildModeActive,
@@ -4605,6 +4675,8 @@ export class GameEngine {
       validPlacement,
       validationReason: reason,
       snappedToId: this.lastBuildValidation?.snappedToId,
+      footprintCols: rotatedSpan.cols,
+      footprintRows: rotatedSpan.rows,
       hasAllMaterials: hasAll,
       isCreativeFree: this.activeWorldType === 'creative',
       costStatus: items,
@@ -7362,6 +7434,12 @@ export class GameEngine {
           ownerName: b.ownerName,
           permission: b.permissionScope,
           createdAtMs: b.createdAtMs,
+          ...(b.scale ? { scale: { ...b.scale } } : {}),
+          ...(b.gridWidth !== undefined ? { gridWidth: b.gridWidth } : {}),
+          ...(b.gridDepth !== undefined ? { gridDepth: b.gridDepth } : {}),
+          ...(Array.isArray(b.structuralConnections)
+            ? { structuralConnections: [...b.structuralConnections] }
+            : {}),
           ...(b.doorOpen !== undefined ? { doorOpen: b.doorOpen } : {}),
           ...(b.storageItems ? { storageItems: b.storageItems.map((it) => ({ ...it })) } : {}),
           ...(b.farmStage !== undefined
@@ -8268,6 +8346,19 @@ export class GameEngine {
           permRaw === 'friends' || permRaw === 'party' || permRaw === 'everyone'
             ? permRaw
             : 'owner';
+        const scaleObj =
+          data.scale && typeof data.scale === 'object'
+            ? (data.scale as { x?: unknown; y?: unknown; z?: unknown })
+            : typeof data.scaleX === 'number' &&
+                typeof data.scaleY === 'number' &&
+                typeof data.scaleZ === 'number'
+              ? { x: data.scaleX, y: data.scaleY, z: data.scaleZ }
+              : null;
+        const parsedConnections = Array.isArray(data.structuralConnections)
+          ? data.structuralConnections.filter((id): id is string => typeof id === 'string')
+          : typeof data.connectionsCsv === 'string' && data.connectionsCsv.length > 0
+            ? data.connectionsCsv.split(',').filter((id) => id.length > 0)
+            : undefined;
         const st: PlayerBuiltStructure = {
           id: structureId,
           blueprintId: bp.id,
@@ -8277,6 +8368,17 @@ export class GameEngine {
           y: typeof data.y === 'number' ? data.y : 0,
           z: typeof data.z === 'number' ? data.z : 0,
           yaw: typeof data.yaw === 'number' ? data.yaw : 0,
+          ...(scaleObj &&
+          typeof scaleObj.x === 'number' &&
+          typeof scaleObj.y === 'number' &&
+          typeof scaleObj.z === 'number'
+            ? { scale: { x: scaleObj.x, y: scaleObj.y, z: scaleObj.z } }
+            : {}),
+          ...(typeof data.gridWidth === 'number' ? { gridWidth: data.gridWidth } : {}),
+          ...(typeof data.gridDepth === 'number' ? { gridDepth: data.gridDepth } : {}),
+          ...(parsedConnections && parsedConnections.length > 0
+            ? { structuralConnections: parsedConnections }
+            : {}),
           health: typeof data.structureHp === 'number' ? data.structureHp : bp.maxHealth,
           maxHealth: typeof data.maxStructureHp === 'number' ? data.maxStructureHp : bp.maxHealth,
           ownerId,
@@ -10631,7 +10733,7 @@ export class GameEngine {
     const transportPid = this.getTransportPlayerId();
     const camYaw = this.cameraRig.getYaw();
     const cartPose = this.animalCartSystem
-      ? this.animalCartSystem.stepCartDriverAndTeams(dt, transportPid, input, camYaw)
+      ? this.animalCartSystem.stepCartDriverAndTeams(dt, transportPid, input, camYaw, this.elapsed)
       : null;
     const hasLeadRope = Boolean(this.animalLeashSystem?.getLeashedAnimalId());
 
@@ -10653,6 +10755,8 @@ export class GameEngine {
         straddleAngle: cartPose.straddleAngle,
         cameraEyeLift: cartPose.cameraEyeLift,
         cameraDistanceFactor: cartPose.cameraDistanceFactor,
+        mountPitch: cartPose.cartPitch,
+        mountRoll: cartPose.cartRoll,
       });
     } else if (this.animalMountSystem?.isMounted()) {
       const mountPose = this.animalMountSystem.stepMountedRiding(
@@ -10662,6 +10766,7 @@ export class GameEngine {
         1,
         0,
         transportPid,
+        this.elapsed,
       );
       if (mountPose) {
         this.controller.updateMounted(dt, input, {
@@ -10682,6 +10787,11 @@ export class GameEngine {
           spineLean: mountPose.spineLean,
           cameraEyeLift: mountPose.cameraEyeLift,
           cameraDistanceFactor: mountPose.cameraDistanceFactor,
+          mountPitch: mountPose.mountPitch,
+          mountRoll: mountPose.mountRoll,
+          mountTurnRate: mountPose.mountTurnRate,
+          landingCompression: mountPose.landingCompression,
+          mountBlend: mountPose.mountBlend,
         });
       } else {
         this.controller.update(dt, input);
@@ -10706,6 +10816,7 @@ export class GameEngine {
             z: Math.round(c.position.z * 1000) / 1000,
             yaw: Math.round(c.yaw * 1000) / 1000,
             pitch: Math.round(c.pitch * 1000) / 1000,
+            roll: Math.round(c.roll * 1000) / 1000,
             speed: Math.round(c.speed * 100) / 100,
           });
         } else if (!cartPose && activeMount && activeMount.getDriverPlayerId() === transportPid) {
@@ -10718,6 +10829,10 @@ export class GameEngine {
             y: Math.round(activeMount.position.y * 1000) / 1000,
             z: Math.round(activeMount.position.z * 1000) / 1000,
             yaw: Math.round(activeMount.yaw * 1000) / 1000,
+            vx: Math.round(activeMount.velocity.x * 100) / 100,
+            vz: Math.round(activeMount.velocity.z * 100) / 100,
+            grounded: !activeMount.blackboard.airborne,
+            animState: activeMount.motion.animationState,
             speed: Math.round(spd * 100) / 100,
           });
         }
@@ -10731,6 +10846,7 @@ export class GameEngine {
         this._leashHandVec,
         this.controller.position,
         this.controller.getHorizontalSpeed(),
+        this.elapsed,
       );
     }
 
@@ -11572,7 +11688,9 @@ export class GameEngine {
         const mountCheck = this.animalMountSystem?.canMountAnimal(nearAnimal, transportPidNear);
         const canRideNow = mountCheck?.ok ?? false;
         const isFullMount = mountCheck?.reason === 'animal_full' || mountCheck?.reason === 'locked_by_other';
-        const hasFood = Boolean(this.findAvailableFoodForAnimal(nearAnimal));
+        const hasFood =
+          canAnimalBeFed(nearAnimal.species) &&
+          Boolean(this.findAvailableFoodForAnimal(nearAnimal));
         const verb = canRideNow
           ? (mountCheck?.role === 'passenger' ? 'Ride Passenger' : 'Mount')
           : isFullMount
@@ -13408,7 +13526,7 @@ export class GameEngine {
     return null;
   }
 
-  private resolveTargetAnimalForAction(): Animal | null {
+  private resolveTargetAnimalForAction(maxDist = 3.8): Animal | null {
     if (!this.world || !this.controller) return null;
     const mounted = this.animalMountSystem?.getActiveMount() ?? null;
     if (this.nearbyInteractable?.kind === 'transport_animal') {
@@ -13420,7 +13538,7 @@ export class GameEngine {
     }
     const nearest = this.world.wildlife.findNearestInteractableAnimal(
       this.controller.position,
-      3.8,
+      maxDist,
     );
     if (nearest) return nearest;
     if (mounted) return mounted;
@@ -13580,6 +13698,11 @@ export class GameEngine {
       return;
     }
     if (animal.ownershipState === 'wild') {
+      if (!canAnimalBeFed(animal.species)) {
+        this.sound.playBuildError();
+        this.callbacks.onWorldNotice(UI_TEXT[this.language].transportCannotFeedNotice);
+        return;
+      }
       if (this.findAvailableFoodForAnimal(animal)) {
         this.tryFeedAnimal(animal);
       } else {
@@ -13595,7 +13718,7 @@ export class GameEngine {
       this.openAnimalPackCargo(animal);
       return;
     }
-    if (this.findAvailableFoodForAnimal(animal)) {
+    if (canAnimalBeFed(animal.species) && this.findAvailableFoodForAnimal(animal)) {
       this.tryFeedAnimal(animal);
     }
   }
@@ -13716,22 +13839,60 @@ export class GameEngine {
     return true;
   }
 
-  private tryFeedAnimal(animal: Animal): boolean {
+  private tryFeedAnimal(animal: Animal, forcedItemId?: string): boolean {
     if (!animal || animal.isDead) return false;
     const t = UI_TEXT[this.language];
     const pid = this.getTransportPlayerId();
     const def = getAnimalDefinition(animal.species);
-    const foodId = this.findAvailableFoodForAnimal(animal);
+    const name = this.getLocalizedAnimalName(animal);
+    const foodHint = def.preferredFood
+      .map((fid) => this.itemManager.getName(fid, this.language))
+      .join(' / ');
+
+    if (!canAnimalBeFed(animal.species)) {
+      this.sound.playBuildError();
+      this.callbacks.onWorldNotice(t.transportCannotFeedNotice);
+      return false;
+    }
+    if (animal.getFeedCooldownRemaining() > 0.01) {
+      this.callbacks.onWorldNotice(t.transportFeedCooldownNotice(name));
+      return false;
+    }
+
+    const foodId = forcedItemId ?? this.findAvailableFoodForAnimal(animal);
     if (!foodId) {
-      const foodHint = def.preferredFood
-        .map((fid) => this.itemManager.getName(fid, this.language))
-        .join(' / ');
       this.callbacks.onWorldNotice(t.transportNeedFoodNotice(foodHint));
       return false;
     }
-    const res = animal.feedAndTame(pid, foodId);
-    if (!res.accepted) return false;
+    if (!isFoodCompatibleForAnimal(animal.species, foodId)) {
+      this.sound.playBuildError();
+      this.callbacks.onWorldNotice(t.transportIncompatibleFoodNotice(name, foodHint));
+      return false;
+    }
+    if (
+      forcedItemId &&
+      this.activeWorldType !== 'creative' &&
+      this.inventoryManager.getItemCount(foodId) <= 0
+    ) {
+      this.callbacks.onWorldNotice(t.transportNeedFoodNotice(foodHint));
+      return false;
+    }
 
+    const res = animal.feedAndTame(pid, foodId);
+    if (!res.accepted) {
+      if (res.reason === 'cooldown') {
+        this.callbacks.onWorldNotice(t.transportFeedCooldownNotice(name));
+      } else if (res.reason === 'not_feedable') {
+        this.sound.playBuildError();
+        this.callbacks.onWorldNotice(t.transportCannotFeedNotice);
+      } else if (res.reason === 'incompatible_food') {
+        this.sound.playBuildError();
+        this.callbacks.onWorldNotice(t.transportIncompatibleFoodNotice(name, foodHint));
+      }
+      return false;
+    }
+
+    this.player?.triggerInteractGesture?.();
     if (this.activeWorldType !== 'creative') {
       this.inventoryManager.removeItem(foodId, 1);
       this.emitInventorySnapshot();
@@ -13776,7 +13937,6 @@ export class GameEngine {
     this.spawnDustBurst(animal.position.x, animal.position.y + 0.5, animal.position.z, 5);
     this.hasUnsavedProgress = true;
 
-    const name = this.getLocalizedAnimalName(animal);
     if (res.tamedNow) {
       this.callbacks.onWorldNotice(t.transportTamedNotice(name));
     } else if (animal.ownershipState === 'wild' && def.tameable) {
@@ -15002,6 +15162,10 @@ export class GameEngine {
         z,
         yaw,
         state: 'mounted',
+        vx: typeof data.vx === 'number' ? data.vx : undefined,
+        vz: typeof data.vz === 'number' ? data.vz : undefined,
+        grounded: typeof data.grounded === 'boolean' ? data.grounded : undefined,
+        animState: typeof data.animState === 'string' ? data.animState : undefined,
       });
     } else {
       if (this.animalCartSystem?.getActiveDrivenCart(localPid)?.id === targetId) return;
@@ -15011,6 +15175,7 @@ export class GameEngine {
         z,
         yaw,
         pitch: typeof data.pitch === 'number' ? data.pitch : undefined,
+        roll: typeof data.roll === 'number' ? data.roll : undefined,
         speed: typeof data.speed === 'number' ? data.speed : undefined,
       });
     }
@@ -15436,7 +15601,7 @@ export class GameEngine {
       if (!mounted.hasSaddlebags && mounted.hasCapability('canCarryCargo') && this.inventoryManager.getItemCount('saddlebags') > 0) {
         pushBtn('equip_saddlebags', 'Fit Bags', 'تركيب أكياس');
       }
-      if (this.findAvailableFoodForAnimal(mounted)) {
+      if (canAnimalBeFed(mounted.species) && this.findAvailableFoodForAnimal(mounted)) {
         pushBtn('feed', 'Feed', 'إطعام');
       }
     } else {
@@ -15480,7 +15645,7 @@ export class GameEngine {
             true,
           );
         }
-        if (this.findAvailableFoodForAnimal(nearAnimal)) {
+        if (canAnimalBeFed(nearAnimal.species) && this.findAvailableFoodForAnimal(nearAnimal)) {
           pushBtn('feed', 'Feed', 'إطعام', nearAnimal.ownershipState === 'wild');
         }
         if (nearAnimal.hasSaddlebags || nearAnimal.hasCapability('packAnimal')) {

@@ -42,6 +42,27 @@ export type SnapAnchorType =
   | 'stairs'
   | 'stair_railing';
 
+export type BuildingCollisionCategory =
+  | 'foundation'
+  | 'floor'
+  | 'wall'
+  | 'pillar'
+  | 'roof'
+  | 'roof_accessory'
+  | 'stairs'
+  | 'house'
+  | 'furniture'
+  | 'farm'
+  | 'prop';
+
+export type RoofAssemblyRole =
+  | 'full'
+  | 'half_a'
+  | 'half_b'
+  | 'ridge'
+  | 'end'
+  | 'accessory';
+
 export interface BuildingCostItem {
   itemId: string;
   count: number;
@@ -73,6 +94,21 @@ export interface BuildingBlueprint {
   height: number;
   wallHeight?: number;
   roofHeight?: number;
+  /** Logical grid footprint span in cells (defaults to 1x1) */
+  gridWidth?: number;
+  gridDepth?: number;
+  /** Authoritative structural footprint dimensions excluding visual overhang */
+  structuralWidth?: number;
+  structuralDepth?: number;
+  /** Visual-only roof eaves overhang excluded from placement obstruction checks */
+  visualOverhang?: number;
+  /** Structural collision layer used for compatibility vs obstruction checks */
+  collisionCategory?: BuildingCollisionCategory;
+  /** Complementary role for multi-part roofs (half A/B, ridge, end cap) */
+  roofAssemblyRole?: RoofAssemblyRole;
+  /** Explicit compatible support / attachment anchor types */
+  connectsTo?: SnapAnchorType[];
+  supports?: SnapAnchorType[];
   /** Placement clearances & terrain constraints */
   waterBuffer: number;
   maxSlope: number;
@@ -141,6 +177,12 @@ export interface PlayerStructureFarmState {
   lastUpdatedWorldHours?: number;
 }
 
+export interface StructureScale3D {
+  x: number;
+  y: number;
+  z: number;
+}
+
 export interface PlayerBuiltStructure {
   id: string;
   blueprintId: string;
@@ -150,6 +192,10 @@ export interface PlayerBuiltStructure {
   y: number;
   z: number;
   yaw: number;
+  scale?: StructureScale3D;
+  gridWidth?: number;
+  gridDepth?: number;
+  structuralConnections?: string[];
   health: number;
   maxHealth: number;
   ownerId: string;
@@ -168,6 +214,10 @@ export interface SavedPlayerBuilding {
   y: number;
   z: number;
   yaw: number;
+  scale?: StructureScale3D;
+  gridWidth?: number;
+  gridDepth?: number;
+  structuralConnections?: string[];
   health: number;
   maxHealth: number;
   ownerId: string;
@@ -204,6 +254,9 @@ export interface PlacementValidationResult {
   alignedYaw: number;
   snappedToId?: string;
   snappedType?: SnapAnchorType;
+  footprintCols?: number;
+  footprintRows?: number;
+  structuralConnections?: string[];
 }
 
 export interface BuildModeCostStatus {
@@ -229,6 +282,8 @@ export interface BuildModeHudSnapshot {
   costStatus: BuildModeCostStatus[];
   placedCount: number;
   targetedStructureId?: string | null;
+  footprintCols: number;
+  footprintRows: number;
 }
 
 export interface StorageModalSnapshot {

@@ -555,6 +555,10 @@ export class SwitchingMultiplayerTransport implements IMultiplayerService {
     yaw: number;
     ownerName: string;
     permissionScope: 'owner' | 'friends' | 'party' | 'everyone';
+    gridWidth?: number;
+    gridDepth?: number;
+    scale?: { x: number; y: number; z: number };
+    structuralConnections?: string[];
   }): boolean {
     return this.getActiveService().sendPlayerBuildPlace?.(payload) ?? false;
   }

@@ -1,7 +1,11 @@
 import type {
   AnimalAgeStage,
   AnimalCapability,
+  AnimalFearResponse,
+  AnimalGaitProfile,
   AnimalGender,
+  AnimalLocomotionProfile,
+  AnimalMountingSide,
   AnimalSpecies,
   CartSizeClass,
 } from './wildlifeTypes';
@@ -119,6 +123,7 @@ export interface AnimalDefinition {
   ropeAttachPoint: AnimalPoint3;
   harnessAttachPoint: AnimalPoint3;
   animationGait: AnimalAnimationGait;
+  locomotion?: AnimalLocomotionProfile;
 }
 
 const NONE_CAPS: Record<AnimalCapability, boolean> = {
@@ -130,6 +135,20 @@ const NONE_CAPS: Record<AnimalCapability, boolean> = {
   flying: false,
   canCarryPlayer: false,
   canCarryCargo: false,
+  canEat: false,
+  canDrink: false,
+  canGraze: false,
+  canBeFed: false,
+  canRide: false,
+  canCarryPassenger: false,
+  canPullCart: false,
+  canBeLed: false,
+  canFollow: false,
+  canFlee: false,
+  canJump: false,
+  canAttack: false,
+  canSleep: false,
+  canInteract: false,
 };
 
 function caps(overrides: Partial<Record<AnimalCapability, boolean>>): Record<AnimalCapability, boolean> {
@@ -702,12 +721,12 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
   musk_ox: {
     species: 'musk_ox',
     capabilities: caps({
-      rideable: false,
+      rideable: true,
       cartPulling: true,
       leashable: true,
       packAnimal: true,
       swimmable: true,
-      canCarryPlayer: false,
+      canCarryPlayer: true,
       canCarryCargo: true,
     }),
     variants: makeVariants(
@@ -742,7 +761,7 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     tameable: true,
     tameFeedsRequired: 3,
     temperament: 'neutral',
-    riderCapacity: 0,
+    riderCapacity: 1,
     cargoCapacityKg: 180,
     cargoSlots: 12,
     cartCompatibility: ['medium', 'large'],
@@ -1382,9 +1401,11 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
   goat: {
     species: 'goat',
     capabilities: caps({
+      rideable: true,
       leashable: true,
       packAnimal: true,
       swimmable: true,
+      canCarryPlayer: true,
       canCarryCargo: true,
     }),
     variants: makeVariants(
@@ -1415,11 +1436,11 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     exhaustedRecoveryFraction: 0.25,
     terrainPreferences: ['rock', 'cliff', 'hills'],
     biomePreferences: ['Mountains', 'SnowAlpine', 'Plains'],
-    preferredFood: ['wheat', 'carrot', 'animal-feed', 'meadow-herb'],
+    preferredFood: ['wheat', 'carrot', 'sun-apple', 'animal-feed', 'meadow-herb'],
     tameable: true,
     tameFeedsRequired: 1,
     temperament: 'passive',
-    riderCapacity: 0,
+    riderCapacity: 1,
     cargoCapacityKg: 45,
     cargoSlots: 4,
     cartCompatibility: [],
@@ -1434,8 +1455,10 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
   ibex: {
     species: 'ibex',
     capabilities: caps({
+      rideable: true,
       leashable: true,
       swimmable: true,
+      canCarryPlayer: true,
     }),
     variants: makeVariants(
       ['Crag Brown', 'وعل صخري', 0x8d6e4c],
@@ -1469,7 +1492,7 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     tameable: true,
     tameFeedsRequired: 2,
     temperament: 'neutral',
-    riderCapacity: 0,
+    riderCapacity: 1,
     cargoCapacityKg: 40,
     cargoSlots: 4,
     cartCompatibility: [],
@@ -2817,8 +2840,669 @@ export function getAnimalSeatLayout(
   };
 }
 
-// Ensure every animal definition exposes normalized driverSeat / passengerSeats metadata
+const GAIT_BASE_PROFILES: Record<AnimalAnimationGait, AnimalGaitProfile> = {
+  quadruped: {
+    walkDutyFactor: 0.65,
+    runDutyFactor: 0.36,
+    bobAmplitude: 0.042,
+    swayAmplitude: 0.032,
+    headCounterNod: 0.075,
+    spineFlexAmplitude: 0.065,
+    turnBankFactor: 0.16,
+    uphillFactor: 0.78,
+    downhillFactor: 1.05,
+    stanceLift: 0.14,
+  },
+  camel_pace: {
+    walkDutyFactor: 0.68,
+    runDutyFactor: 0.42,
+    bobAmplitude: 0.052,
+    swayAmplitude: 0.058,
+    headCounterNod: 0.11,
+    spineFlexAmplitude: 0.045,
+    turnBankFactor: 0.11,
+    uphillFactor: 0.76,
+    downhillFactor: 0.94,
+    stanceLift: 0.15,
+  },
+  hopper: {
+    walkDutyFactor: 0.48,
+    runDutyFactor: 0.28,
+    bobAmplitude: 0.11,
+    swayAmplitude: 0.018,
+    headCounterNod: 0.05,
+    spineFlexAmplitude: 0.14,
+    turnBankFactor: 0.2,
+    uphillFactor: 0.85,
+    downhillFactor: 1.08,
+    stanceLift: 0.18,
+  },
+  heavy_quadruped: {
+    walkDutyFactor: 0.74,
+    runDutyFactor: 0.48,
+    bobAmplitude: 0.03,
+    swayAmplitude: 0.046,
+    headCounterNod: 0.045,
+    spineFlexAmplitude: 0.025,
+    turnBankFactor: 0.06,
+    uphillFactor: 0.68,
+    downhillFactor: 0.86,
+    stanceLift: 0.11,
+  },
+  avian: {
+    walkDutyFactor: 0.6,
+    runDutyFactor: 0.22,
+    bobAmplitude: 0.038,
+    swayAmplitude: 0.028,
+    headCounterNod: 0.06,
+    spineFlexAmplitude: 0.04,
+    turnBankFactor: 0.34,
+    uphillFactor: 0.96,
+    downhillFactor: 1.08,
+    stanceLift: 0.09,
+  },
+  waterfowl: {
+    walkDutyFactor: 0.68,
+    runDutyFactor: 0.38,
+    bobAmplitude: 0.026,
+    swayAmplitude: 0.072,
+    headCounterNod: 0.065,
+    spineFlexAmplitude: 0.03,
+    turnBankFactor: 0.14,
+    uphillFactor: 0.8,
+    downhillFactor: 1.0,
+    stanceLift: 0.08,
+  },
+  poultry: {
+    walkDutyFactor: 0.62,
+    runDutyFactor: 0.34,
+    bobAmplitude: 0.034,
+    swayAmplitude: 0.052,
+    headCounterNod: 0.14,
+    spineFlexAmplitude: 0.03,
+    turnBankFactor: 0.16,
+    uphillFactor: 0.84,
+    downhillFactor: 1.04,
+    stanceLift: 0.1,
+  },
+  reptile: {
+    walkDutyFactor: 0.72,
+    runDutyFactor: 0.46,
+    bobAmplitude: 0.015,
+    swayAmplitude: 0.085,
+    headCounterNod: 0.025,
+    spineFlexAmplitude: 0.09,
+    turnBankFactor: 0.08,
+    uphillFactor: 0.74,
+    downhillFactor: 0.96,
+    stanceLift: 0.07,
+  },
+  frog: {
+    walkDutyFactor: 0.45,
+    runDutyFactor: 0.25,
+    bobAmplitude: 0.09,
+    swayAmplitude: 0.02,
+    headCounterNod: 0.04,
+    spineFlexAmplitude: 0.11,
+    turnBankFactor: 0.12,
+    uphillFactor: 0.85,
+    downhillFactor: 1.05,
+    stanceLift: 0.12,
+  },
+  turtle: {
+    walkDutyFactor: 0.78,
+    runDutyFactor: 0.62,
+    bobAmplitude: 0.01,
+    swayAmplitude: 0.042,
+    headCounterNod: 0.02,
+    spineFlexAmplitude: 0.01,
+    turnBankFactor: 0.03,
+    uphillFactor: 0.65,
+    downhillFactor: 0.9,
+    stanceLift: 0.05,
+  },
+  snake: {
+    walkDutyFactor: 0.85,
+    runDutyFactor: 0.75,
+    bobAmplitude: 0.008,
+    swayAmplitude: 0.12,
+    headCounterNod: 0.015,
+    spineFlexAmplitude: 0.16,
+    turnBankFactor: 0.05,
+    uphillFactor: 0.82,
+    downhillFactor: 1.02,
+    stanceLift: 0.02,
+  },
+  scorpion: {
+    walkDutyFactor: 0.72,
+    runDutyFactor: 0.48,
+    bobAmplitude: 0.012,
+    swayAmplitude: 0.035,
+    headCounterNod: 0.02,
+    spineFlexAmplitude: 0.04,
+    turnBankFactor: 0.06,
+    uphillFactor: 0.86,
+    downhillFactor: 1.0,
+    stanceLift: 0.06,
+  },
+  fish: {
+    walkDutyFactor: 0.8,
+    runDutyFactor: 0.65,
+    bobAmplitude: 0.012,
+    swayAmplitude: 0.11,
+    headCounterNod: 0.015,
+    spineFlexAmplitude: 0.15,
+    turnBankFactor: 0.24,
+    uphillFactor: 1.0,
+    downhillFactor: 1.0,
+    stanceLift: 0.02,
+  },
+};
+
+const SPECIES_LOCOMOTION_OVERRIDES: Partial<Record<AnimalSpecies, Partial<AnimalLocomotionProfile>>> = {
+  horse: {
+    fastWalkSpeed: 5.0,
+    strideLength: 2.35,
+    turnRadius: 2.2,
+    jumpPreparationTime: 0.14,
+    jumpDuration: 0.74,
+    jumpRecoveryTime: 0.18,
+    jumpCooldown: 1.15,
+    fearResponse: 'cautious',
+    mountingSide: 'left',
+    idleVariation: 0.85,
+  },
+  pony: {
+    fastWalkSpeed: 4.3,
+    strideLength: 1.75,
+    turnRadius: 1.7,
+    jumpPreparationTime: 0.13,
+    jumpDuration: 0.66,
+    jumpRecoveryTime: 0.16,
+    jumpCooldown: 1.1,
+    fearResponse: 'cautious',
+    mountingSide: 'left',
+  },
+  donkey: {
+    fastWalkSpeed: 3.6,
+    strideLength: 1.55,
+    turnRadius: 1.5,
+    jumpPreparationTime: 0.15,
+    jumpDuration: 0.6,
+    jumpRecoveryTime: 0.18,
+    jumpCooldown: 1.35,
+    fearResponse: 'bold',
+    mountingSide: 'left',
+  },
+  mule: {
+    fastWalkSpeed: 4.0,
+    strideLength: 1.85,
+    turnRadius: 1.75,
+    jumpPreparationTime: 0.14,
+    jumpDuration: 0.65,
+    jumpRecoveryTime: 0.17,
+    jumpCooldown: 1.2,
+    fearResponse: 'bold',
+    mountingSide: 'left',
+  },
+  zebra: {
+    fastWalkSpeed: 5.1,
+    strideLength: 2.25,
+    turnRadius: 2.1,
+    jumpPreparationTime: 0.12,
+    jumpDuration: 0.72,
+    jumpRecoveryTime: 0.16,
+    jumpCooldown: 1.05,
+    fearResponse: 'flighty',
+    mountingSide: 'either',
+  },
+  camel: {
+    fastWalkSpeed: 4.3,
+    strideLength: 2.4,
+    turnRadius: 2.5,
+    jumpDuration: 0.62,
+    jumpCooldown: 1.6,
+    fearResponse: 'cautious',
+    mountingSide: 'left',
+    eatDuration: 5.5,
+    drinkDuration: 6.5,
+  },
+  dromedary: {
+    fastWalkSpeed: 4.5,
+    strideLength: 2.45,
+    turnRadius: 2.4,
+    jumpDuration: 0.64,
+    jumpCooldown: 1.55,
+    fearResponse: 'cautious',
+    mountingSide: 'left',
+    eatDuration: 5.5,
+    drinkDuration: 6.5,
+  },
+  ox: {
+    fastWalkSpeed: 3.1,
+    strideLength: 1.95,
+    turnRadius: 2.8,
+    jumpDuration: 0.52,
+    jumpCooldown: 2.1,
+    fearResponse: 'bold',
+    mountingSide: 'either',
+    eatDuration: 7.0,
+  },
+  bull: {
+    fastWalkSpeed: 3.6,
+    strideLength: 2.0,
+    turnRadius: 2.6,
+    jumpDuration: 0.56,
+    jumpCooldown: 1.9,
+    fearResponse: 'territorial',
+    mountingSide: 'either',
+  },
+  musk_ox: {
+    fastWalkSpeed: 3.2,
+    strideLength: 1.85,
+    turnRadius: 2.7,
+    fearResponse: 'territorial',
+  },
+  water_buffalo: {
+    fastWalkSpeed: 3.3,
+    strideLength: 2.05,
+    turnRadius: 2.75,
+    fearResponse: 'territorial',
+    drinkDuration: 6.0,
+  },
+  cow: {
+    fastWalkSpeed: 2.8,
+    strideLength: 1.8,
+    turnRadius: 2.4,
+    fearResponse: 'cautious',
+    eatDuration: 7.5,
+  },
+  deer: {
+    fastWalkSpeed: 4.6,
+    strideLength: 1.95,
+    turnRadius: 1.4,
+    jumpPreparationTime: 0.09,
+    jumpDuration: 0.84,
+    jumpRecoveryTime: 0.14,
+    jumpCooldown: 0.85,
+    fearResponse: 'flighty',
+  },
+  reindeer: {
+    fastWalkSpeed: 4.4,
+    strideLength: 2.0,
+    turnRadius: 1.75,
+    jumpPreparationTime: 0.11,
+    jumpDuration: 0.78,
+    jumpRecoveryTime: 0.16,
+    jumpCooldown: 1.05,
+    fearResponse: 'cautious',
+    mountingSide: 'left',
+  },
+  elk: {
+    fastWalkSpeed: 4.5,
+    strideLength: 2.25,
+    turnRadius: 2.0,
+    jumpDuration: 0.78,
+    jumpCooldown: 1.1,
+    fearResponse: 'cautious',
+  },
+  moose: {
+    fastWalkSpeed: 4.3,
+    strideLength: 2.55,
+    turnRadius: 2.65,
+    jumpDuration: 0.72,
+    jumpCooldown: 1.4,
+    fearResponse: 'territorial',
+    drinkDuration: 6.0,
+  },
+  gazelle: {
+    fastWalkSpeed: 5.4,
+    strideLength: 1.85,
+    turnRadius: 1.15,
+    jumpPreparationTime: 0.08,
+    jumpDuration: 0.86,
+    jumpRecoveryTime: 0.12,
+    jumpCooldown: 0.75,
+    fearResponse: 'flighty',
+  },
+  antelope: {
+    fastWalkSpeed: 5.1,
+    strideLength: 1.95,
+    turnRadius: 1.35,
+    jumpPreparationTime: 0.09,
+    jumpDuration: 0.82,
+    jumpRecoveryTime: 0.14,
+    jumpCooldown: 0.85,
+    fearResponse: 'flighty',
+  },
+  ibex: {
+    fastWalkSpeed: 3.8,
+    strideLength: 1.45,
+    turnRadius: 1.1,
+    jumpPreparationTime: 0.1,
+    jumpDuration: 0.76,
+    jumpCooldown: 0.9,
+    fearResponse: 'cautious',
+  },
+  goat: {
+    fastWalkSpeed: 3.3,
+    strideLength: 1.25,
+    turnRadius: 1.0,
+    jumpDuration: 0.68,
+    jumpCooldown: 1.0,
+    fearResponse: 'cautious',
+  },
+  sheep: {
+    fastWalkSpeed: 2.9,
+    strideLength: 1.15,
+    turnRadius: 1.2,
+    fearResponse: 'flighty',
+    eatDuration: 6.5,
+  },
+  pig: {
+    fastWalkSpeed: 3.1,
+    strideLength: 1.05,
+    turnRadius: 1.25,
+    fearResponse: 'cautious',
+    eatDuration: 5.8,
+  },
+  boar: {
+    fastWalkSpeed: 3.8,
+    strideLength: 1.3,
+    turnRadius: 1.35,
+    fearResponse: 'territorial',
+  },
+  wolf: {
+    fastWalkSpeed: 4.8,
+    strideLength: 1.65,
+    turnRadius: 1.25,
+    jumpDuration: 0.64,
+    jumpCooldown: 1.0,
+    fearResponse: 'territorial',
+  },
+  fox: {
+    fastWalkSpeed: 4.3,
+    strideLength: 1.25,
+    turnRadius: 0.9,
+    jumpDuration: 0.62,
+    jumpCooldown: 0.95,
+    fearResponse: 'flighty',
+  },
+  bear: {
+    fastWalkSpeed: 3.8,
+    strideLength: 1.95,
+    turnRadius: 2.05,
+    fearResponse: 'territorial',
+  },
+  polar_bear: {
+    fastWalkSpeed: 4.0,
+    strideLength: 2.1,
+    turnRadius: 2.15,
+    fearResponse: 'territorial',
+  },
+  elephant: {
+    fastWalkSpeed: 3.5,
+    strideLength: 2.95,
+    turnRadius: 4.2,
+    deceleration: 5.5,
+    fearResponse: 'bold',
+    mountingSide: 'left',
+    eatDuration: 7.5,
+    drinkDuration: 7.0,
+  },
+  rhinoceros: {
+    fastWalkSpeed: 3.8,
+    strideLength: 2.35,
+    turnRadius: 3.2,
+    deceleration: 7.0,
+    fearResponse: 'territorial',
+  },
+  hippopotamus: {
+    fastWalkSpeed: 3.3,
+    strideLength: 2.2,
+    turnRadius: 3.0,
+    fearResponse: 'territorial',
+    drinkDuration: 6.5,
+  },
+  giraffe: {
+    fastWalkSpeed: 4.6,
+    strideLength: 3.2,
+    turnRadius: 3.1,
+    fearResponse: 'cautious',
+    eatDuration: 6.8,
+    drinkDuration: 6.5,
+  },
+  rabbit: {
+    fastWalkSpeed: 3.2,
+    strideLength: 0.72,
+    turnRadius: 0.55,
+    jumpDuration: 0.46,
+    jumpCooldown: 0.55,
+    fearResponse: 'flighty',
+  },
+  hare: {
+    fastWalkSpeed: 4.0,
+    strideLength: 0.95,
+    turnRadius: 0.7,
+    jumpDuration: 0.52,
+    jumpCooldown: 0.55,
+    fearResponse: 'flighty',
+  },
+  kangaroo: {
+    fastWalkSpeed: 4.6,
+    strideLength: 1.9,
+    turnRadius: 1.35,
+    jumpDuration: 0.72,
+    jumpCooldown: 0.65,
+    fearResponse: 'cautious',
+  },
+  squirrel: {
+    fastWalkSpeed: 3.0,
+    strideLength: 0.55,
+    turnRadius: 0.45,
+    jumpDuration: 0.44,
+    jumpCooldown: 0.5,
+    fearResponse: 'flighty',
+  },
+  frog: {
+    fastWalkSpeed: 2.0,
+    strideLength: 0.48,
+    turnRadius: 0.4,
+    jumpDuration: 0.45,
+    jumpCooldown: 0.7,
+    fearResponse: 'flighty',
+  },
+  crocodile: {
+    fastWalkSpeed: 2.7,
+    strideLength: 1.45,
+    turnRadius: 2.2,
+    fearResponse: 'territorial',
+  },
+  turtle: {
+    fastWalkSpeed: 1.1,
+    strideLength: 0.55,
+    turnRadius: 1.1,
+    fearResponse: 'cautious',
+  },
+  duck: {
+    fastWalkSpeed: 2.2,
+    strideLength: 0.58,
+    turnRadius: 0.7,
+    fearResponse: 'flighty',
+  },
+  goose: {
+    fastWalkSpeed: 2.6,
+    strideLength: 0.78,
+    turnRadius: 0.95,
+    fearResponse: 'territorial',
+  },
+  swan: {
+    fastWalkSpeed: 2.5,
+    strideLength: 0.85,
+    turnRadius: 1.15,
+    fearResponse: 'cautious',
+  },
+  chicken: {
+    fastWalkSpeed: 2.2,
+    strideLength: 0.55,
+    turnRadius: 0.55,
+    fearResponse: 'flighty',
+  },
+  bird: {
+    fastWalkSpeed: 4.2,
+    strideLength: 0.65,
+    turnRadius: 0.7,
+    fearResponse: 'flighty',
+  },
+  eagle: {
+    fastWalkSpeed: 5.5,
+    strideLength: 1.15,
+    turnRadius: 1.4,
+    fearResponse: 'bold',
+  },
+  snake: {
+    fastWalkSpeed: 2.6,
+    strideLength: 0.9,
+    turnRadius: 0.65,
+    fearResponse: 'cautious',
+  },
+  lizard: {
+    fastWalkSpeed: 3.2,
+    strideLength: 0.75,
+    turnRadius: 0.55,
+    fearResponse: 'flighty',
+  },
+  scorpion: {
+    fastWalkSpeed: 2.4,
+    strideLength: 0.55,
+    turnRadius: 0.5,
+    fearResponse: 'territorial',
+  },
+  fish: {
+    fastWalkSpeed: 2.8,
+    strideLength: 0.65,
+    turnRadius: 0.6,
+    fearResponse: 'flighty',
+  },
+};
+
+export function getAnimalLocomotionProfile(species: AnimalSpecies): AnimalLocomotionProfile {
+  const def = ANIMAL_DEFINITIONS[species];
+  const baseGait = GAIT_BASE_PROFILES[def.animationGait] ?? GAIT_BASE_PROFILES.quadruped;
+  const ov = SPECIES_LOCOMOTION_OVERRIDES[species];
+  const defaultFear: AnimalFearResponse =
+    def.temperament === 'predator'
+      ? 'territorial'
+      : def.temperament === 'neutral'
+        ? 'bold'
+        : 'cautious';
+  const defaultMountSide: AnimalMountingSide = def.capabilities.rideable ? 'left' : 'either';
+
+  const walk = Math.max(0.4, def.walkSpeed);
+  const run = Math.max(walk + 0.5, def.runSpeed);
+  const derivedFastWalk = ov?.fastWalkSpeed ?? walk + (run - walk) * 0.42;
+  const derivedStride =
+    ov?.strideLength ??
+    Math.max(
+      0.45,
+      Math.min(3.4, def.mountOffset.saddlePoint.y * 1.65 + (def.defaultSize - 1) * 0.4),
+    );
+  const derivedTurnRadius =
+    ov?.turnRadius ?? Math.max(0.45, Math.min(4.5, run / Math.max(1.2, def.turnSpeed)));
+
+  return {
+    fastWalkSpeed: derivedFastWalk,
+    deceleration: ov?.deceleration ?? Math.max(6.5, def.acceleration * 1.18),
+    turnRadius: derivedTurnRadius,
+    strideLength: derivedStride,
+    bodyHeight: ov?.bodyHeight ?? Math.max(0.2, def.mountOffset.saddlePoint.y),
+    jumpDuration:
+      ov?.jumpDuration ?? (def.canJump ? Math.max(0.42, 0.45 + def.jumpStrength * 0.03) : 0.45),
+    jumpCooldown: ov?.jumpCooldown ?? (def.canJump ? 1.15 : 2.0),
+    jumpPreparationTime: ov?.jumpPreparationTime ?? 0.11,
+    jumpRecoveryTime: ov?.jumpRecoveryTime ?? 0.16,
+    eatDuration: ov?.eatDuration ?? 5.5,
+    drinkDuration: ov?.drinkDuration ?? 4.8,
+    idleVariation: ov?.idleVariation ?? 0.75,
+    fearResponse: ov?.fearResponse ?? defaultFear,
+    mountingSide: ov?.mountingSide ?? defaultMountSide,
+    gaitProfile: ov?.gaitProfile ? { ...baseGait, ...ov.gaitProfile } : { ...baseGait },
+  };
+}
+
+const NON_GRAZING_SPECIES = new Set<AnimalSpecies>([
+  'wolf',
+  'polar_bear',
+  'eagle',
+  'crocodile',
+  'scorpion',
+  'snake',
+  'frog',
+  'fish',
+]);
+
+const DEFENSIVE_OR_ATTACKING_SPECIES = new Set<AnimalSpecies>([
+  'bull',
+  'boar',
+  'bear',
+  'crocodile',
+  'scorpion',
+  'snake',
+  'rhinoceros',
+  'hippopotamus',
+  'goose',
+  'camel',
+  'dromedary',
+  'mule',
+  'ox',
+  'musk_ox',
+  'water_buffalo',
+  'elk',
+  'moose',
+  'ibex',
+  'zebra',
+  'elephant',
+  'kangaroo',
+]);
+
+// Ensure every animal definition exposes normalized capabilities, driverSeat / passengerSeats, and locomotion metadata
 for (const def of Object.values(ANIMAL_DEFINITIONS)) {
+  if (def.capabilities.rideable && def.riderCapacity < 1) {
+    def.riderCapacity = 1;
+  }
+  if (def.riderCapacity > 2) {
+    def.riderCapacity = 2;
+  }
+  if (!def.capabilities.rideable) {
+    def.riderCapacity = 0;
+  }
+
+  def.capabilities.canRide = Boolean(
+    def.capabilities.rideable && def.capabilities.canCarryPlayer && def.riderCapacity >= 1,
+  );
+  def.capabilities.canCarryPassenger = Boolean(
+    def.capabilities.rideable && def.capabilities.canCarryPlayer && def.riderCapacity >= 2,
+  );
+  def.capabilities.canPullCart = Boolean(
+    def.capabilities.cartPulling && def.cartCompatibility.length > 0,
+  );
+  def.capabilities.canBeLed = Boolean(def.capabilities.leashable);
+  def.capabilities.canFollow = Boolean(
+    def.capabilities.leashable || def.defaultDomestic || def.tameable,
+  );
+  def.capabilities.canJump = Boolean(
+    def.canJump && def.jumpStrength > 0 && !def.capabilities.flying,
+  );
+  def.capabilities.canEat = true;
+  def.capabilities.canDrink = def.species !== 'fish';
+  def.capabilities.canGraze = !NON_GRAZING_SPECIES.has(def.species);
+  def.capabilities.canBeFed = def.species !== 'fish' && def.preferredFood.length > 0;
+  def.capabilities.canFlee = def.temperament !== 'predator' || def.capabilities.flying;
+  def.capabilities.canSleep = def.species !== 'fish';
+  def.capabilities.canInteract = def.species !== 'fish';
+  def.capabilities.canAttack =
+    def.temperament === 'predator' || DEFENSIVE_OR_ATTACKING_SPECIES.has(def.species);
+
   if (def.driverSeat === undefined) def.driverSeat = 0;
   if (def.passengerSeats === undefined) {
     const out: number[] = [];
@@ -2826,6 +3510,9 @@ for (const def of Object.values(ANIMAL_DEFINITIONS)) {
       out.push(i);
     }
     def.passengerSeats = out;
+  }
+  if (!def.locomotion) {
+    def.locomotion = getAnimalLocomotionProfile(def.species);
   }
 }
 
@@ -2839,7 +3526,10 @@ export function hasAnimalCapability(
   if (ageStage === 'young') {
     if (
       capability === 'rideable' ||
+      capability === 'canRide' ||
+      capability === 'canCarryPassenger' ||
       capability === 'cartPulling' ||
+      capability === 'canPullCart' ||
       capability === 'packAnimal' ||
       capability === 'canCarryPlayer' ||
       capability === 'canCarryCargo'
@@ -2848,6 +3538,141 @@ export function hasAnimalCapability(
     }
   }
   return Boolean(def.capabilities[capability]);
+}
+
+export function getAnimalCapabilities(
+  species: AnimalSpecies,
+  ageStage: AnimalAgeStage = 'adult',
+): Record<AnimalCapability, boolean> {
+  const def = ANIMAL_DEFINITIONS[species];
+  if (!def) return { ...NONE_CAPS };
+  const result = { ...def.capabilities };
+  if (ageStage === 'young') {
+    result.rideable = false;
+    result.canRide = false;
+    result.canCarryPassenger = false;
+    result.cartPulling = false;
+    result.canPullCart = false;
+    result.packAnimal = false;
+    result.canCarryPlayer = false;
+    result.canCarryCargo = false;
+  }
+  return result;
+}
+
+export function canAnimalBeRidden(
+  species: AnimalSpecies,
+  ageStage: AnimalAgeStage = 'adult',
+  ownershipState?: string,
+): boolean {
+  if (!hasAnimalCapability(species, 'canRide', ageStage)) return false;
+  if (ownershipState === 'wild') return false;
+  return true;
+}
+
+export function canAnimalCarryPassenger(
+  species: AnimalSpecies,
+  ageStage: AnimalAgeStage = 'adult',
+): boolean {
+  return hasAnimalCapability(species, 'canCarryPassenger', ageStage);
+}
+
+export function canAnimalBeFed(species: AnimalSpecies): boolean {
+  return hasAnimalCapability(species, 'canBeFed', 'adult');
+}
+
+export function isFoodCompatibleForAnimal(
+  species: AnimalSpecies,
+  itemId: string,
+): boolean {
+  if (!canAnimalBeFed(species)) return false;
+  if (!itemId) return false;
+  const def = ANIMAL_DEFINITIONS[species];
+  if (!def) return false;
+  return def.preferredFood.includes(itemId) || itemId === 'animal-feed';
+}
+
+export function canAnimalPullCart(
+  species: AnimalSpecies,
+  cartSize?: CartSizeClass,
+  ageStage: AnimalAgeStage = 'adult',
+): boolean {
+  if (!hasAnimalCapability(species, 'canPullCart', ageStage)) return false;
+  const def = ANIMAL_DEFINITIONS[species];
+  if (!def) return false;
+  if (cartSize) return def.cartCompatibility.includes(cartSize);
+  return def.cartCompatibility.length > 0;
+}
+
+export function canAnimalBeLed(
+  species: AnimalSpecies,
+  ageStage: AnimalAgeStage = 'adult',
+): boolean {
+  return hasAnimalCapability(species, 'canBeLed', ageStage);
+}
+
+export function canAnimalInteract(species: AnimalSpecies): boolean {
+  return hasAnimalCapability(species, 'canInteract', 'adult');
+}
+
+export function validateAllAnimalDefinitions(): { valid: boolean; errors: string[] } {
+  const errors: string[] = [];
+  const infoKeys = Object.keys(ANIMAL_SPECIES_INFO) as AnimalSpecies[];
+  const defKeys = Object.keys(ANIMAL_DEFINITIONS) as AnimalSpecies[];
+
+  if (infoKeys.length !== defKeys.length) {
+    errors.push(`Species count mismatch: INFO=${infoKeys.length}, DEFINITIONS=${defKeys.length}`);
+  }
+
+  const isFinitePt = (p: AnimalPoint3 | undefined): boolean =>
+    Boolean(p && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z));
+
+  for (const sp of infoKeys) {
+    const def = ANIMAL_DEFINITIONS[sp];
+    if (!def) {
+      errors.push(`Missing definition for species "${sp}"`);
+      continue;
+    }
+    if (def.species !== sp) {
+      errors.push(`Species key mismatch for "${sp}": def.species="${def.species}"`);
+    }
+    if (def.riderCapacity < 0 || def.riderCapacity > 2) {
+      errors.push(`"${sp}" invalid riderCapacity=${def.riderCapacity} (must be 0..2)`);
+    }
+    if (def.capabilities.rideable) {
+      if (!def.capabilities.canCarryPlayer || !def.capabilities.canRide || def.riderCapacity < 1) {
+        errors.push(`"${sp}" marked rideable but canCarryPlayer/canRide/riderCapacity incomplete`);
+      }
+      if (!isFinitePt(def.mountOffset?.saddlePoint)) {
+        errors.push(`"${sp}" rideable but invalid saddlePoint`);
+      }
+    } else if (def.riderCapacity !== 0) {
+      errors.push(`"${sp}" not rideable but riderCapacity=${def.riderCapacity}`);
+    }
+    if (def.capabilities.cartPulling && def.cartCompatibility.length === 0) {
+      errors.push(`"${sp}" marked cartPulling with empty cartCompatibility`);
+    }
+    if (def.capabilities.canBeFed && def.preferredFood.length === 0) {
+      errors.push(`"${sp}" marked canBeFed with empty preferredFood`);
+    }
+    if (def.walkSpeed <= 0 || def.runSpeed < def.walkSpeed || def.sprintSpeed < def.runSpeed) {
+      errors.push(`"${sp}" invalid speed curve walk=${def.walkSpeed}, run=${def.runSpeed}, sprint=${def.sprintSpeed}`);
+    }
+    if (def.maxSlope < 0 || !Number.isFinite(def.maxSlope)) {
+      errors.push(`"${sp}" invalid maxSlope=${def.maxSlope}`);
+    }
+    if (def.maxStamina <= 0 || !Number.isFinite(def.maxStamina)) {
+      errors.push(`"${sp}" invalid maxStamina=${def.maxStamina}`);
+    }
+    if (def.canJump && def.jumpStrength <= 0) {
+      errors.push(`"${sp}" canJump=true but jumpStrength=${def.jumpStrength}`);
+    }
+    if (!isFinitePt(def.ropeAttachPoint) || !isFinitePt(def.harnessAttachPoint)) {
+      errors.push(`"${sp}" invalid ropeAttachPoint/harnessAttachPoint`);
+    }
+  }
+
+  return { valid: errors.length === 0, errors };
 }
 
 export function getAnimalDisplayName(
