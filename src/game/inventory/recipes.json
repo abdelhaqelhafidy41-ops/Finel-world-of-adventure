@@ -733,5 +733,18 @@
       { "itemId": "cloth", "count": 6 },
       { "itemId": "iron-ingot", "count": 6 }
     ]
+  },
+  {
+    "id": "recipe-animal-name-tag",
+    "resultItemId": "animal-name-tag",
+    "resultCount": 1,
+    "category": "tool",
+    "station": "hand",
+    "craftingTimeSec": 0.4,
+    "ingredients": [
+      { "itemId": "leather", "count": 1 },
+      { "itemId": "fiber", "count": 2 },
+      { "itemId": "wood", "count": 1 }
+    ]
   }
 ]

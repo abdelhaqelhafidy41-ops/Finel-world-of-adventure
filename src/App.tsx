@@ -21,11 +21,13 @@ import type {
 import {
   DEFAULT_MOBILE_SETTINGS,
   type ActiveModal,
+  type AnimalNameModalSnapshot,
   type GamePhase,
   type GameSettings,
   type MobileControlSettings,
   type PlayerHudSnapshot,
 } from './game/types';
+import { ANIMAL_NAME_TAG_ITEM_ID } from '../shared/animalNaming';
 import type { MapWaypoint } from './game/world/MapManager';
 import type { InventorySnapshot } from './game/inventory/inventoryTypes';
 import type { DialogueSnapshot } from './game/dialogue/dialogueTypes';
@@ -65,6 +67,7 @@ import { FarmPlotModal } from './components/FarmPlotModal';
 import { VillageDevelopmentModal } from './components/VillageDevelopmentModal';
 import { MerchantTradeModal } from './components/MerchantTradeModal';
 import { AnimalCargoModal } from './components/AnimalCargoModal';
+import { AnimalNameModal } from './components/AnimalNameModal';
 import {
   isMerchantDialogueNpc,
   isVillageStewardNpc,
@@ -297,6 +300,9 @@ export default function App() {
   const [inventorySnapshot, setInventorySnapshot] =
     useState<InventorySnapshot>(EMPTY_INVENTORY);
   const [dialogueSnapshot, setDialogueSnapshot] = useState<DialogueSnapshot | null>(null);
+  const [animalNamingModal, setAnimalNamingModal] = useState<AnimalNameModalSnapshot | null>(
+    null,
+  );
   const [worldNotice, setWorldNotice] = useState<string | null>(null);
   const [waypoint, setWaypoint] = useState<MapWaypoint | null>(null);
   const [saveSlots, setSaveSlots] = useState<SaveSlotSummary[]>([]);
@@ -712,6 +718,8 @@ export default function App() {
               if (nextPhase !== 'playing') {
                 setDialogueSnapshot(null);
                 engineRef.current?.endNpcDialogue();
+                setAnimalNamingModal(null);
+                engineRef.current?.cancelAnimalNamingModal();
                 setActiveModal((curr) =>
                   curr === 'mobileSettings' ||
                   curr === 'graphicsSettings' ||
@@ -761,6 +769,8 @@ export default function App() {
             onPauseToggleCloseOrResume: () => {
               engineRef.current?.endNpcDialogue();
               setDialogueSnapshot(null);
+              engineRef.current?.cancelAnimalNamingModal();
+              setAnimalNamingModal(null);
               setActiveModal('none');
             },
             onWorldNotice: showNotice,
@@ -768,6 +778,12 @@ export default function App() {
             onDialogueChange: (snapshot) => {
               setDialogueSnapshot(snapshot);
               setActiveModal(snapshot ? 'dialogue' : 'none');
+            },
+            onAnimalNamingModalChange: (snapshot) => {
+              setAnimalNamingModal(snapshot);
+              setActiveModal((prev) =>
+                snapshot ? 'animalNaming' : prev === 'animalNaming' ? 'none' : prev,
+              );
             },
             onDebugToggle: () => {
               if (isDeveloperToolsEnabled()) {
@@ -952,6 +968,11 @@ export default function App() {
       if (activeModal === 'dialogue') {
         playUiClick();
         engineRef.current?.endNpcDialogue();
+        return true;
+      }
+      if (activeModal === 'animalNaming') {
+        playUiClick();
+        engineRef.current?.cancelAnimalNamingModal();
         return true;
       }
       if (activeModal === 'customizeControls') {
@@ -2132,6 +2153,18 @@ export default function App() {
             onTransportAction={(action, targetId) =>
               engineRef.current?.triggerTransportAction(action, targetId)
             }
+            onOpenTargetAnimalNaming={() => {
+              const targetId = hud.animalNaming?.targetAnimalId;
+              if (targetId) {
+                engineRef.current?.openAnimalNamingForId(targetId);
+              }
+            }}
+            onOpenAnimalNamingForId={(animalId) =>
+              engineRef.current?.openAnimalNamingForId(animalId)
+            }
+            onExitAnimalNamingMode={() =>
+              engineRef.current?.exitAnimalNamingMode()
+            }
           />
 
           {((showMobileControls && activeModal === 'none') ||
@@ -2149,6 +2182,7 @@ export default function App() {
               buildModeActive={Boolean(hud.buildMode?.active)}
               nearbyPlayerStructureId={hud.nearbyPlayerStructureId ?? null}
               transportActions={hud.transport?.actions ?? []}
+              animalNaming={hud.animalNaming}
               onUpdateSettings={handleUpdateMobileSettings}
               onExitCustomize={handleExitCustomizeControls}
               onPause={handlePause}
@@ -2343,6 +2377,25 @@ export default function App() {
             );
           })()}
 
+          {activeModal === 'animalNaming' && animalNamingModal && (
+            <AnimalNameModal
+              snapshot={animalNamingModal}
+              lang={language}
+              onConfirm={(animalId, rawName) =>
+                engineRef.current?.submitAnimalName(animalId, rawName) ?? {
+                  ok: false,
+                  errorReason: 'dead',
+                }
+              }
+              onRemoveName={(animalId) => {
+                engineRef.current?.removeAnimalName(animalId);
+              }}
+              onCancel={() => {
+                engineRef.current?.cancelAnimalNamingModal();
+              }}
+            />
+          )}
+
           {activeModal === 'inventory' && (
             <InventoryModal
               snapshot={inventorySnapshot}
@@ -2352,7 +2405,13 @@ export default function App() {
               playerLevel={hud.level}
               initialTab={inventoryInitialTab}
               lang={language}
-              onUseSlot={(slotIndex) => engineRef.current?.useInventorySlot(slotIndex)}
+              onUseSlot={(slotIndex) => {
+                const usedSlot = inventorySnapshot.slots[slotIndex];
+                engineRef.current?.useInventorySlot(slotIndex);
+                if (usedSlot?.itemId === ANIMAL_NAME_TAG_ITEM_ID) {
+                  setActiveModal('none');
+                }
+              }}
               onDropSlot={(slotIndex, count) =>
                 engineRef.current?.dropInventorySlot(slotIndex, count)
               }
@@ -2526,7 +2585,8 @@ export default function App() {
         activeModal !== 'farmPlot' &&
         activeModal !== 'villageDev' &&
         activeModal !== 'merchantTrade' &&
-        activeModal !== 'animalCargo' && (
+        activeModal !== 'animalCargo' &&
+        activeModal !== 'animalNaming' && (
           <PauseMenu
             settings={settings}
             showMobileControls={showMobileControls}

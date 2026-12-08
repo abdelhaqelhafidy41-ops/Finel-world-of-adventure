@@ -81,6 +81,10 @@ import {
   type WildlifeSharedAssets,
 } from './AnimalRig';
 import {
+  AnimalNameplateRenderer,
+  type AnimalNameplateRenderOptions,
+} from './AnimalNameplateRenderer';
+import {
   ECOLOGICAL_SPAWN_TABLES,
   classifyEcologicalZoneAt,
   isNearShorelineAt,
@@ -558,6 +562,8 @@ export class WildlifeManager {
   private visibleAnimalCount = 0;
   private networkRemoteControlled = false;
   private remoteTargets: RemoteWildlifePlayerTarget[] = [];
+  private readonly nameplateRenderer: AnimalNameplateRenderer;
+  private nameplateOptions: AnimalNameplateRenderOptions = { language: 'en' };
   private readonly lastSyncSnapshot = new Map<
     string,
     {
@@ -570,6 +576,8 @@ export class WildlifeManager {
       isDead: boolean;
       grounded: boolean;
       animState: string;
+      customName: string | null;
+      ownershipState: string;
     }
   >();
 
@@ -586,6 +594,7 @@ export class WildlifeManager {
     this.rootGroup.add(this.rigContainer);
 
     this.rigPool = new AnimalRigPool(this.rigContainer, this.assets, isSoftwareGl);
+    this.nameplateRenderer = new AnimalNameplateRenderer(this.rootGroup);
 
     this.lodMeshes = {} as Record<AnimalSpecies, THREE.InstancedMesh>;
     for (let i = 0; i < SPECIES_LIST.length; i++) {
@@ -622,6 +631,22 @@ export class WildlifeManager {
 
   public setCallbacks(callbacks: WildlifeCallbacks): void {
     this.callbacks = callbacks;
+  }
+
+  public setNameplateOptions(options: AnimalNameplateRenderOptions): void {
+    this.nameplateOptions = { ...this.nameplateOptions, ...options };
+  }
+
+  public setNameplatesEnabled(enabled: boolean): void {
+    this.nameplateRenderer.setEnabled(enabled);
+  }
+
+  public setNameplateVisibilityDistance(maxDist: number, fadeStartDist?: number): void {
+    this.nameplateRenderer.setVisibilityDistance(maxDist, fadeStartDist);
+  }
+
+  public releaseNameplate(animalId: string): void {
+    this.nameplateRenderer.releaseForAnimal(animalId);
   }
 
   public setNetworkRemoteControlled(remote: boolean): void {
@@ -1153,6 +1178,7 @@ export class WildlifeManager {
         ) {
           continue;
         }
+        this.nameplateRenderer.releaseForAnimal(a.id);
         this.callbacks.onAnimalRemovedOrDied?.(a.id);
         if (a.rig) {
           this.rigPool.release(a.rig);
@@ -1382,6 +1408,7 @@ export class WildlifeManager {
 
       if (res.killed) {
         this.killedAnimalIds.add(a.id);
+        this.nameplateRenderer.releaseForAnimal(a.id);
         this.callbacks.onAnimalRemovedOrDied?.(a.id);
         const drops = (ANIMAL_DROP_TABLES[a.species] ?? []).map((d) => ({ ...d }));
         const causedByPlayer = Boolean(
@@ -1441,6 +1468,7 @@ export class WildlifeManager {
     );
     if (killed || justKilled) {
       this.killedAnimalIds.add(a.id);
+      this.nameplateRenderer.releaseForAnimal(a.id);
       this.callbacks.onAnimalRemovedOrDied?.(a.id);
     }
 
@@ -1494,6 +1522,7 @@ export class WildlifeManager {
         continue;
       }
 
+      const normalizedName = a.customName?.trim() || null;
       const moved =
         !prev ||
         Math.abs(a.position.x - prev.x) > 0.1 ||
@@ -1504,7 +1533,9 @@ export class WildlifeManager {
         prev.hp !== a.hp ||
         prev.isDead !== a.isDead ||
         prev.grounded !== grounded ||
-        prev.animState !== animState;
+        prev.animState !== animState ||
+        prev.customName !== normalizedName ||
+        prev.ownershipState !== a.ownershipState;
 
       if (!moved) continue;
 
@@ -1525,6 +1556,8 @@ export class WildlifeManager {
         isDead: a.isDead,
         grounded,
         animState,
+        customName: normalizedName,
+        ownershipState: a.ownershipState,
       });
 
       deltas.push({
@@ -1547,6 +1580,9 @@ export class WildlifeManager {
         alive: !a.isDead,
         loaded: a.rig !== null || a.distSqToPlayer <= this.midLodDistSq,
         isDead: a.isDead,
+        customName: normalizedName,
+        ownershipState: a.ownershipState,
+        ownerPlayerId: a.ownerPlayerId,
         targetPlayerId: a.getChasingPlayerId(),
       });
     }
@@ -1885,6 +1921,7 @@ export class WildlifeManager {
     for (let i = this.animals.length - 1; i >= 0; i--) {
       const a = this.animals[i];
       if (a.isDead && a.deathAge >= CORPSE_DESPAWN_SECONDS) {
+        this.nameplateRenderer.releaseForAnimal(a.id);
         this.callbacks.onAnimalRemovedOrDied?.(a.id);
         if (a.rig) {
           this.rigPool.release(a.rig);
@@ -2082,9 +2119,11 @@ export class WildlifeManager {
       }
     }
     this.visibleAnimalCount = this.nearCandidates.length + totalLodCount;
+    this.nameplateRenderer.sync(this.animals, playerPos, this.nameplateOptions);
   }
 
   public dispose(): void {
+    this.nameplateRenderer.dispose();
     for (let i = 0; i < this.animals.length; i++) {
       if (this.animals[i].rig) {
         this.rigPool.release(this.animals[i].rig!);

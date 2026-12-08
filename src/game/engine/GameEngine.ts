@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import {
   DEFAULT_MOBILE_SETTINGS,
   type AnimalCargoModalSnapshot,
+  type AnimalNameModalSnapshot,
+  type AnimalNamingModeHudSnapshot,
   type CameraPerspective,
   type GamePhase,
   type GameSettings,
@@ -102,6 +104,13 @@ import {
   AnimalLeashSystem,
   DEFAULT_TETHER_POST_MAX_ANIMALS,
 } from '../wildlife/AnimalLeashSystem';
+import {
+  ANIMAL_NAME_TAG_ITEM_ID,
+  DEFAULT_MAX_ANIMAL_NAME_LENGTH,
+  canPlayerNameAnimal,
+  sanitizeAndValidateAnimalName,
+  sanitizePersistedAnimalName,
+} from '../../../shared/animalNaming';
 
 const ANIMAL_FOOD_CANDIDATES = new Set<string>([
   'wheat',
@@ -327,6 +336,7 @@ export interface EngineCallbacks {
   onOpenVillageDev?: (villageId: string) => void;
   onOpenMerchantTrade?: (npcId: string) => void;
   onOpenAnimalCargo?: () => void;
+  onAnimalNamingModalChange?: (snapshot: AnimalNameModalSnapshot | null) => void;
   onFarmOrVillageStateChange?: () => void;
 }
 
@@ -687,6 +697,9 @@ export class GameEngine {
   private animalLeashSystem: AnimalLeashSystem | null = null;
   private animalCartSystem: AnimalCartSystem | null = null;
   private activeCargoTarget: { kind: 'pack_animal' | 'cart'; targetId: string } | null = null;
+  private animalNamingModeActive = false;
+  private animalNamingModalTarget: AnimalNameModalSnapshot | null = null;
+  private readonly pendingAnimalRenamePreviousName = new Map<string, string | undefined>();
   private lastTransportDigest = '';
   private lastCrouchInput = false;
   private readonly _leashHandVec = new THREE.Vector3();
@@ -839,6 +852,9 @@ export class GameEngine {
     this.inventoryManager.addItem('woodland-axe', 1);
     this.inventoryManager.addItem('hunter-bow', 1);
     this.inventoryManager.addItem('arrow', 24);
+    if (this.activeWorldType === 'creative') {
+      this.inventoryManager.addItem(ANIMAL_NAME_TAG_ITEM_ID, 1);
+    }
     this.inventoryManager.equipItemById('ranger-sword');
   }
 
@@ -2815,6 +2831,13 @@ export class GameEngine {
           },
           onAttack: (pos, yaw) => {
             if (this.isSleeping) return;
+            if (this.animalNamingModeActive) {
+              const namingTarget = this.resolveAnimalForNamingMode(4.4);
+              if (namingTarget) {
+                this.openAnimalNamingPromptForTarget(namingTarget);
+                return;
+              }
+            }
             const equippedWeaponStats = this.combat?.getEquippedWeapon()?.stats;
             const weaponId = equippedWeaponStats?.id ?? null;
             if (
@@ -2938,6 +2961,10 @@ export class GameEngine {
             if (this.isSleeping) return;
             if (this.phase === 'playing' && !this.modalOpen && this.buildModeActive) {
               this.exitBuildMode();
+              return;
+            }
+            if (this.phase === 'playing' && !this.modalOpen && this.animalNamingModeActive) {
+              this.exitAnimalNamingMode();
               return;
             }
             if (this.phase === 'playing' && !this.modalOpen && this.combat?.isChargingBow()) {
@@ -3341,6 +3368,10 @@ export class GameEngine {
     this.nearbyInteractable = null;
     this.lastNearbyId = null;
     this.buildModeActive = false;
+    this.animalNamingModeActive = false;
+    this.animalNamingModalTarget = null;
+    this.pendingAnimalRenamePreviousName.clear();
+    this.callbacks.onAnimalNamingModalChange?.(null);
     this.lastBuildValidation = null;
     this.lastBuildValidationDigest = '';
     this.lastNearbyStructureId = null;
@@ -3719,6 +3750,7 @@ export class GameEngine {
     this.storyManager.setLanguage(lang);
     this.sideQuestManager.setLanguage(lang);
     this.world?.npcs.setLanguage(lang);
+    this.syncWildlifeNameplateOptions();
     if (this.activeDialogueNpcId && this.dialogueEngine.isOpen() && this.world) {
       const activeNpc = this.world.npcs.npcs.find((n) => n.id === this.activeDialogueNpcId);
       if (activeNpc) {
@@ -4174,6 +4206,9 @@ export class GameEngine {
       return;
     } else if (res.action === 'deploy_tether_post') {
       this.handleDeployTetherPostItem(res.definition.id);
+      return;
+    } else if (res.action === 'enter_animal_naming') {
+      this.toggleAnimalNamingMode(true);
       return;
     }
 
@@ -6530,6 +6565,7 @@ export class GameEngine {
 
   public setMultiplayerService(service: IMultiplayerService | null): void {
     this.multiplayerService = service;
+    this.syncWildlifeNameplateOptions();
   }
 
   private isLocalMultiplayerHost(): boolean {
@@ -8637,6 +8673,16 @@ export class GameEngine {
       case 'ANIMAL_CLAIM':
       case 'ANIMAL_FEED': {
         this.applyRemoteAnimalFeedOrClaim(senderPlayerId, data);
+        break;
+      }
+
+      case 'ANIMAL_RENAME': {
+        this.applyRemoteAnimalRename(senderPlayerId, data);
+        break;
+      }
+
+      case 'ANIMAL_RENAME_REJECTED': {
+        this.applyRemoteAnimalRenameRejected(data);
         break;
       }
 
@@ -11865,6 +11911,29 @@ export class GameEngine {
       }
     }
 
+    if (this.animalNamingModeActive) {
+      if (!this.canUseAnimalNameTag()) {
+        this.animalNamingModeActive = false;
+      } else {
+        const namingTarget = this.resolveAnimalForNamingMode(4.4);
+        if (namingTarget) {
+          const spInfo = ANIMAL_SPECIES_INFO[namingTarget.species];
+          best = {
+            id: `tanimal_${namingTarget.id}`,
+            label: namingTarget.customName || spInfo?.name || namingTarget.species,
+            actionVerb: 'Name Animal',
+            kind: 'transport_animal',
+            x: namingTarget.position.x,
+            y: namingTarget.position.y,
+            z: namingTarget.position.z,
+            radius: 4.4,
+            collected: false,
+            message: '',
+          };
+        }
+      }
+    }
+
     this.nearbyInteractable = best;
   }
 
@@ -12790,6 +12859,7 @@ export class GameEngine {
         ? (this.world.buildings.getNearestManageableStructure(pos.x, pos.y, pos.z, 5.2)?.id ?? null)
         : null,
       transport: this.buildTransportHudSnapshot(),
+      animalNaming: this.buildAnimalNamingHudSnapshot(),
     });
   }
 
@@ -13657,6 +13727,7 @@ export class GameEngine {
         this.sound.playCartRoll(cart.position, sprinting);
       },
     });
+    this.syncWildlifeNameplateOptions();
   }
 
   private disposeTransportSystems(): void {
@@ -13666,6 +13737,10 @@ export class GameEngine {
     this.animalCartSystem = null;
     this.animalMountSystem = null;
     this.activeCargoTarget = null;
+    this.animalNamingModeActive = false;
+    this.animalNamingModalTarget = null;
+    this.pendingAnimalRenamePreviousName.clear();
+    this.callbacks.onAnimalNamingModalChange?.(null);
     this.lastTransportDigest = '';
   }
 
@@ -13821,6 +13896,10 @@ export class GameEngine {
   private interactWithTransportAnimal(animalId: string): void {
     const animal = this.world?.wildlife.getAnimalById(animalId);
     if (!animal || animal.isDead) return;
+    if (this.animalNamingModeActive) {
+      this.openAnimalNamingPromptForTarget(animal);
+      return;
+    }
     const pid = this.getTransportPlayerId();
 
     const mountCheck = this.animalMountSystem?.canMountAnimal(animal, pid);
@@ -15336,6 +15415,403 @@ export class GameEngine {
     } finally {
       this.isApplyingRemoteWorldEvent = false;
     }
+  }
+
+  private syncWildlifeNameplateOptions(): void {
+    this.world?.wildlife.setNameplateOptions({
+      language: this.language,
+      showOwnerSubtext: this.multiplayerSessionActive,
+      resolveOwnerLabel: (ownerId) => {
+        if (!this.multiplayerSessionActive || !this.multiplayerService) return null;
+        if (ownerId === this.localMultiplayerPlayerId) {
+          return ProfileManager.getSnapshot().profile?.displayName ?? null;
+        }
+        return (
+          this.multiplayerService
+            .getRoomState()
+            ?.players.find((p) => p.id === ownerId)?.displayName ?? null
+        );
+      },
+    });
+  }
+
+  private canUseAnimalNameTag(): boolean {
+    return (
+      this.activeWorldType === 'creative' ||
+      this.inventoryManager.getItemCount(ANIMAL_NAME_TAG_ITEM_ID) > 0
+    );
+  }
+
+  public hasAnimalNameTagInInventory(): boolean {
+    return this.canUseAnimalNameTag();
+  }
+
+  public isAnimalNamingModeActive(): boolean {
+    return this.animalNamingModeActive;
+  }
+
+  public toggleAnimalNamingMode(force?: boolean): boolean {
+    if (!this.controller || !this.world) return false;
+    const t = UI_TEXT[this.language];
+    const next = force !== undefined ? force : !this.animalNamingModeActive;
+    if (next) {
+      if (!this.canUseAnimalNameTag()) {
+        this.sound.playBuildError();
+        this.callbacks.onWorldNotice(t.animalNamingMissingTagNotice);
+        return false;
+      }
+      this.animalNamingModeActive = true;
+      this.sound.playUiClick();
+      this.callbacks.onWorldNotice(t.animalNamingModeEnteredNotice);
+      this.emitHud();
+      return true;
+    }
+    this.exitAnimalNamingMode();
+    return false;
+  }
+
+  public exitAnimalNamingMode(): void {
+    const wasActive = this.animalNamingModeActive || this.animalNamingModalTarget !== null;
+    this.animalNamingModeActive = false;
+    if (this.animalNamingModalTarget !== null) {
+      this.animalNamingModalTarget = null;
+      this.callbacks.onAnimalNamingModalChange?.(null);
+    }
+    if (wasActive) {
+      this.emitHud();
+    }
+  }
+
+  public cancelAnimalNamingModal(): void {
+    if (this.animalNamingModalTarget === null) return;
+    this.animalNamingModalTarget = null;
+    this.callbacks.onAnimalNamingModalChange?.(null);
+    this.emitHud();
+  }
+
+  private resolveAnimalForNamingMode(maxDist = 4.4): Animal | null {
+    if (!this.world || !this.controller) return null;
+    const animals = this.world.wildlife.getAnimals();
+    const pos = this.controller.position;
+    let camFx = 0;
+    let camFz = 1;
+    if (this.camera) {
+      this.camera.getWorldDirection(this._camRayDir);
+      const hLen = Math.hypot(this._camRayDir.x, this._camRayDir.z);
+      if (hLen > 0.01) {
+        camFx = this._camRayDir.x / hLen;
+        camFz = this._camRayDir.z / hLen;
+      }
+    } else {
+      const yaw = this.controller.getYaw();
+      camFx = Math.sin(yaw);
+      camFz = Math.cos(yaw);
+    }
+
+    let best: Animal | null = null;
+    let bestScore = Infinity;
+    for (let i = 0; i < animals.length; i++) {
+      const a = animals[i];
+      if (a.isDead) continue;
+      const dx = a.position.x - pos.x;
+      const dz = a.position.z - pos.z;
+      const dy = Math.abs(a.position.y - pos.y);
+      if (dy > 3.2) continue;
+      const dist = Math.hypot(dx, dz);
+      const maxReach = maxDist + a.traits.bodyRadius * 0.7;
+      if (dist > maxReach) continue;
+
+      let alignBonus = 0;
+      if (dist > 0.35) {
+        const dot = (dx / dist) * camFx + (dz / dist) * camFz;
+        alignBonus = dot * 1.4;
+      }
+      const ownedBonus = a.ownershipState !== 'wild' ? 0.25 : 0;
+      const score = dist - alignBonus - ownedBonus;
+      if (score < bestScore) {
+        bestScore = score;
+        best = a;
+      }
+    }
+    return best;
+  }
+
+  private openAnimalNamingPromptForTarget(animal: Animal): void {
+    const t = UI_TEXT[this.language];
+    const pid = this.getTransportPlayerId();
+    const auth = canPlayerNameAnimal(animal, pid);
+    if (!auth.ok) {
+      this.sound.playBuildError();
+      this.callbacks.onWorldNotice(
+        auth.reason === 'wild'
+          ? t.animalNameWildBlockedNotice
+          : auth.reason === 'not_owner'
+            ? t.animalNameNotOwnerNotice
+            : t.animalNameInvalidNotice,
+      );
+      return;
+    }
+
+    const spInfo = ANIMAL_SPECIES_INFO[animal.species];
+    const snap: AnimalNameModalSnapshot = {
+      animalId: animal.id,
+      species: animal.species,
+      speciesLabel: spInfo?.name ?? animal.species,
+      speciesLabelAr: spInfo?.nameAr ?? animal.species,
+      currentName: animal.customName ?? '',
+      maxLength: DEFAULT_MAX_ANIMAL_NAME_LENGTH,
+      isRename: Boolean(animal.customName && animal.customName.trim().length > 0),
+    };
+    this.animalNamingModalTarget = snap;
+    this.input?.clearAll();
+    this.input?.exitPointerLock();
+    this.sound.playUiClick();
+    this.callbacks.onAnimalNamingModalChange?.(snap);
+    this.emitHud();
+  }
+
+  public openAnimalNamingForId(animalId: string): boolean {
+    const a = this.world?.wildlife.getAnimalById(animalId);
+    if (!a || a.isDead) return false;
+    if (!this.canUseAnimalNameTag()) {
+      this.sound.playBuildError();
+      this.callbacks.onWorldNotice(UI_TEXT[this.language].animalNamingMissingTagNotice);
+      return false;
+    }
+    this.openAnimalNamingPromptForTarget(a);
+    return true;
+  }
+
+  public submitAnimalName(
+    animalId: string,
+    rawName: string,
+  ): { ok: boolean; errorReason?: 'empty' | 'too_long' | 'invalid_chars' | 'wild' | 'not_owner' | 'dead' | 'missing_tag' } {
+    if (!this.world || !this.controller) return { ok: false, errorReason: 'dead' };
+    const t = UI_TEXT[this.language];
+    if (!this.canUseAnimalNameTag()) {
+      this.sound.playBuildError();
+      this.callbacks.onWorldNotice(t.animalNamingMissingTagNotice);
+      return { ok: false, errorReason: 'missing_tag' };
+    }
+    const animal = this.world.wildlife.getAnimalById(animalId);
+    if (!animal || animal.isDead) {
+      this.sound.playBuildError();
+      this.cancelAnimalNamingModal();
+      return { ok: false, errorReason: 'dead' };
+    }
+    const pid = this.getTransportPlayerId();
+    const auth = canPlayerNameAnimal(animal, pid);
+    if (!auth.ok) {
+      this.sound.playBuildError();
+      this.callbacks.onWorldNotice(
+        auth.reason === 'wild' ? t.animalNameWildBlockedNotice : t.animalNameNotOwnerNotice,
+      );
+      return {
+        ok: false,
+        errorReason: auth.reason === 'wild' ? 'wild' : auth.reason === 'not_owner' ? 'not_owner' : 'dead',
+      };
+    }
+
+    const validation = sanitizeAndValidateAnimalName(rawName, DEFAULT_MAX_ANIMAL_NAME_LENGTH);
+    if (!validation.ok) {
+      this.sound.playBuildError();
+      return { ok: false, errorReason: validation.reason };
+    }
+
+    const previousName = animal.customName;
+    if (this.multiplayerSessionActive && !this.isApplyingRemoteWorldEvent) {
+      this.pendingAnimalRenamePreviousName.set(animal.id, previousName);
+      this.multiplayerService?.sendGameEvent('ANIMAL_RENAME', {
+        animalId: animal.id,
+        species: animal.species,
+        customName: validation.name,
+        clear: false,
+        x: Math.round(animal.position.x * 1000) / 1000,
+        y: Math.round(animal.position.y * 1000) / 1000,
+        z: Math.round(animal.position.z * 1000) / 1000,
+        yaw: Math.round(animal.yaw * 1000) / 1000,
+        variant: animal.variant,
+        hp: Math.round(animal.hp),
+        ownershipState: animal.ownershipState,
+        ownerPlayerId: animal.ownerPlayerId,
+        ageStage: animal.ageStage,
+        gender: animal.gender,
+      });
+    }
+
+    animal.customName = validation.name;
+    this.animalNamingModalTarget = null;
+    this.callbacks.onAnimalNamingModalChange?.(null);
+    this.sound.playAnimalHappy(animal.position);
+    this.spawnDustBurst(animal.position.x, animal.position.y + 0.7, animal.position.z, 5);
+    this.hasUnsavedProgress = true;
+    this.callbacks.onWorldNotice(t.animalNameSavedNotice(validation.name));
+    this.emitHud();
+    return { ok: true };
+  }
+
+  public removeAnimalName(animalId: string): boolean {
+    if (!this.world || !this.controller) return false;
+    const t = UI_TEXT[this.language];
+    const animal = this.world.wildlife.getAnimalById(animalId);
+    if (!animal || animal.isDead) {
+      this.cancelAnimalNamingModal();
+      return false;
+    }
+    const pid = this.getTransportPlayerId();
+    const auth = canPlayerNameAnimal(animal, pid);
+    if (!auth.ok) {
+      this.sound.playBuildError();
+      this.callbacks.onWorldNotice(
+        auth.reason === 'wild' ? t.animalNameWildBlockedNotice : t.animalNameNotOwnerNotice,
+      );
+      return false;
+    }
+
+    const previousName = animal.customName;
+    if (this.multiplayerSessionActive && !this.isApplyingRemoteWorldEvent) {
+      this.pendingAnimalRenamePreviousName.set(animal.id, previousName);
+      this.multiplayerService?.sendGameEvent('ANIMAL_RENAME', {
+        animalId: animal.id,
+        species: animal.species,
+        customName: null,
+        clear: true,
+        x: Math.round(animal.position.x * 1000) / 1000,
+        y: Math.round(animal.position.y * 1000) / 1000,
+        z: Math.round(animal.position.z * 1000) / 1000,
+        yaw: Math.round(animal.yaw * 1000) / 1000,
+        variant: animal.variant,
+        hp: Math.round(animal.hp),
+        ownershipState: animal.ownershipState,
+        ownerPlayerId: animal.ownerPlayerId,
+        ageStage: animal.ageStage,
+        gender: animal.gender,
+      });
+    }
+
+    animal.customName = undefined;
+    this.world.wildlife.releaseNameplate(animal.id);
+    this.animalNamingModalTarget = null;
+    this.callbacks.onAnimalNamingModalChange?.(null);
+    this.sound.playUiClick();
+    this.hasUnsavedProgress = true;
+    this.callbacks.onWorldNotice(t.animalNameRemovedNotice);
+    this.emitHud();
+    return true;
+  }
+
+  private applyRemoteAnimalRename(
+    senderPlayerId: string,
+    data: Record<string, string | number | boolean | null>,
+  ): void {
+    const animalId = typeof data.animalId === 'string' ? data.animalId : '';
+    if (!animalId || !this.world) return;
+    this.isApplyingRemoteWorldEvent = true;
+    try {
+      const animal =
+        this.world.wildlife.getAnimalById(animalId) ?? this.ensureAnimalFromRemoteEvent(data);
+      if (!animal) return;
+      if (senderPlayerId === this.localMultiplayerPlayerId) {
+        this.pendingAnimalRenamePreviousName.delete(animal.id);
+      }
+      const isClear =
+        data.clear === true ||
+        data.customName === null ||
+        (typeof data.customName === 'string' && data.customName.trim().length === 0);
+      if (isClear) {
+        animal.customName = undefined;
+        this.world.wildlife.releaseNameplate(animal.id);
+      } else {
+        const clean = sanitizePersistedAnimalName(data.customName);
+        if (clean) {
+          animal.customName = clean;
+        }
+      }
+      if (senderPlayerId !== this.localMultiplayerPlayerId) {
+        this.spawnDustBurst(animal.position.x, animal.position.y + 0.6, animal.position.z, 3);
+      }
+      this.emitHud();
+    } finally {
+      this.isApplyingRemoteWorldEvent = false;
+    }
+  }
+
+  private applyRemoteAnimalRenameRejected(
+    data: Record<string, string | number | boolean | null>,
+  ): void {
+    const animalId = typeof data.animalId === 'string' ? data.animalId : '';
+    const animal = animalId ? this.world?.wildlife.getAnimalById(animalId) : undefined;
+    const prev = animalId ? this.pendingAnimalRenamePreviousName.get(animalId) : undefined;
+    if (animalId) {
+      this.pendingAnimalRenamePreviousName.delete(animalId);
+    }
+    if (animal) {
+      if (data.restoredName === null) {
+        animal.customName = undefined;
+        this.world?.wildlife.releaseNameplate(animal.id);
+      } else if (typeof data.restoredName === 'string') {
+        animal.customName = sanitizePersistedAnimalName(data.restoredName);
+      } else {
+        animal.customName = prev;
+      }
+    }
+    const t = UI_TEXT[this.language];
+    const reason = typeof data.reason === 'string' ? data.reason : '';
+    this.sound.playBuildError();
+    this.callbacks.onWorldNotice(
+      reason === 'wild'
+        ? t.animalNameWildBlockedNotice
+        : reason === 'not_owner'
+          ? t.animalNameNotOwnerNotice
+          : t.animalNameInvalidNotice,
+    );
+    this.emitHud();
+  }
+
+  private buildAnimalNamingHudSnapshot(): AnimalNamingModeHudSnapshot {
+    const itemCount = this.inventoryManager.getItemCount(ANIMAL_NAME_TAG_ITEM_ID);
+    if (!this.animalNamingModeActive || !this.world || !this.controller) {
+      return {
+        active: false,
+        itemCount,
+        targetAnimalId: null,
+        targetStatus: 'none',
+        targetName: null,
+        targetNameAr: null,
+        targetCurrentName: null,
+      };
+    }
+
+    const target = this.resolveAnimalForNamingMode(4.4);
+    if (!target) {
+      return {
+        active: true,
+        itemCount,
+        targetAnimalId: null,
+        targetStatus: 'none',
+        targetName: null,
+        targetNameAr: null,
+        targetCurrentName: null,
+      };
+    }
+
+    const spInfo = ANIMAL_SPECIES_INFO[target.species];
+    const auth = canPlayerNameAnimal(target, this.getTransportPlayerId());
+    const targetStatus: AnimalNamingModeHudSnapshot['targetStatus'] = auth.ok
+      ? 'valid'
+      : auth.reason === 'wild'
+        ? 'wild'
+        : 'not_owner';
+
+    return {
+      active: true,
+      itemCount,
+      targetAnimalId: target.id,
+      targetStatus,
+      targetName: spInfo?.name ?? target.species,
+      targetNameAr: spInfo?.nameAr ?? target.species,
+      targetCurrentName: target.customName ?? null,
+    };
   }
 
   private parseSeatAssignmentsJson(raw: unknown): TransportSeatAssignment[] {

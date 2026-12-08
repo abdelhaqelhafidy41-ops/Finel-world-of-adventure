@@ -43,6 +43,7 @@ import {
   type MobileButtonVisibility,
   type MobileControlId,
   type MobileControlSettings,
+  type PlayerHudSnapshot,
   type TransportActionKind,
   type TransportHudActionButton,
 } from '../game/types';
@@ -76,6 +77,7 @@ interface MobileControlsOverlayProps {
   onOpenStructureManage?: () => void;
   transportActions?: TransportHudActionButton[];
   onTransportAction?: (action: TransportActionKind, targetId?: string) => void;
+  animalNaming?: PlayerHudSnapshot['animalNaming'];
 }
 
 interface ActiveDragState {
@@ -118,6 +120,7 @@ export const MobileControlsOverlay: React.FC<MobileControlsOverlayProps> = ({
   onOpenQuestJournal,
   onCycleCameraPerspective,
   onCanvasTap,
+  animalNaming,
   buildModeActive = false,
   nearbyPlayerStructureId = null,
   onToggleBuildMode,
@@ -913,9 +916,16 @@ export const MobileControlsOverlay: React.FC<MobileControlsOverlayProps> = ({
     return itemVisible && settings.visibleButtons[id as keyof MobileButtonVisibility];
   };
 
-  const interactVerb = nearbyInteractable
-    ? translateInteractableVerb(nearbyInteractable.actionVerb, lang)
-    : '';
+  const isNamingInteractTarget = Boolean(
+    animalNaming?.active &&
+      animalNaming.targetStatus === 'valid' &&
+      nearbyInteractable?.actionVerb === 'Name Animal',
+  );
+  const interactVerb = isNamingInteractTarget
+    ? t.animalNamingQuickBtn
+    : nearbyInteractable
+      ? translateInteractableVerb(nearbyInteractable.actionVerb, lang)
+      : '';
 
   const selectedBox = resolvedBoxes[selectedControl];
   const selectedItem = activeLayout[selectedControl];
@@ -1543,16 +1553,22 @@ export const MobileControlsOverlay: React.FC<MobileControlsOverlayProps> = ({
                     e: React.PointerEvent<HTMLButtonElement>,
                   ) => setButtonPressed('interact', e.pointerId, false),
                 })}
-            className={`pointer-events-auto w-full h-full rounded-full bg-[#e5a93c] border-2 border-[#fff2cf]/60 text-[#111914] font-display font-bold flex flex-col items-center justify-center shadow-lg transition-transform duration-100 touch-action-none cursor-pointer relative ${
+            className={`pointer-events-auto w-full h-full rounded-full border-2 font-display font-bold flex flex-col items-center justify-center shadow-lg transition-transform duration-100 touch-action-none cursor-pointer relative ${
+              isNamingInteractTarget
+                ? 'bg-[#48b874] border-[#d9f7e3]/75 text-[#0c1811]'
+                : 'bg-[#e5a93c] border-[#fff2cf]/60 text-[#111914]'
+            } ${
               pressedButtons.has('interact') ? 'scale-90 brightness-95' : ''
             } ${getCustomOutlineStyle(
               'interact',
               activeLayout.interact.visible && settings.visibleButtons.interact,
             )}`}
             aria-label={
-              nearbyInteractable
-                ? `${interactVerb} ${nearbyInteractable.label}`
-                : t.ctrlInteract
+              isNamingInteractTarget
+                ? t.animalNameTapPrompt
+                : nearbyInteractable
+                  ? `${interactVerb} ${nearbyInteractable.label}`
+                  : t.ctrlInteract
             }
           >
             <Hand className="w-5 h-5 shrink-0 pointer-events-none" />

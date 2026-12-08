@@ -4,6 +4,12 @@ import {
   resolveSafeCharacterId,
 } from '../../../shared/characters';
 import {
+  DEFAULT_MAX_ANIMAL_NAME_LENGTH,
+  canPlayerNameAnimal,
+  sanitizeAndValidateAnimalName,
+  sanitizePersistedAnimalName,
+} from '../../../shared/animalNaming';
+import {
   ALLOWED_ATTACK_ANIM_TYPES,
   ALLOWED_MAX_PLAYER_COUNTS,
   ALLOWED_WEAPON_IDS,
@@ -1165,6 +1171,16 @@ export class MultiplayerRoomDO {
     }
     if (typeof eventData.hasHalter === 'boolean') rec.hasHalter = eventData.hasHalter;
     if (typeof eventData.hasHarness === 'boolean') rec.hasHarness = eventData.hasHarness;
+    if (eventData.customName === null) {
+      delete rec.customName;
+    } else if (typeof eventData.customName === 'string') {
+      const sanitizedName = sanitizePersistedAnimalName(eventData.customName);
+      if (sanitizedName) {
+        rec.customName = sanitizedName;
+      } else {
+        delete rec.customName;
+      }
+    }
     shared.tamedAnimals[animalId] = rec;
     this.dirtyShared = true;
     return rec;
@@ -9187,6 +9203,101 @@ export class MultiplayerRoomDO {
             ...(eventName === 'ANIMAL_FEED' ? { playerKeys: [pData.persistentKey] } : {}),
           });
           this.broadcast('GAME_EVENT', session.playerId, msg.gameEvent);
+          break;
+        }
+
+        if (eventName === 'ANIMAL_RENAME') {
+          const animalId =
+            typeof eventData.animalId === 'string' ? eventData.animalId.trim().slice(0, 64) : '';
+          const shared = this.ensureSharedObjectsLayer();
+          const existingAnimal = animalId ? shared.tamedAnimals?.[animalId] : undefined;
+          const sendRenameRejected = (reason: string) => {
+            this.sendToSocket(session.ws, 'GAME_EVENT', session.playerId, {
+              event: 'ANIMAL_RENAME_REJECTED',
+              data: {
+                animalId,
+                reason,
+                restoredName: existingAnimal?.customName ?? null,
+              },
+              actorId: session.playerId,
+              serverTimestamp: now,
+            });
+          };
+
+          if (pData.vitals.isDead || !animalId) {
+            sendRenameRejected(pData.vitals.isDead ? 'PLAYER_DEAD' : 'INVALID_ANIMAL');
+            return;
+          }
+
+          if (existingAnimal) {
+            const auth = canPlayerNameAnimal(existingAnimal, session.playerId);
+            if (!auth.ok) {
+              sendRenameRejected(auth.reason ?? 'not_owner');
+              return;
+            }
+            const dist = Math.hypot(
+              existingAnimal.x - pData.position.x,
+              existingAnimal.z - pData.position.z,
+            );
+            if (dist > 14) {
+              sendRenameRejected('too_far');
+              return;
+            }
+          } else {
+            const incomingOwnership =
+              typeof eventData.ownershipState === 'string' ? eventData.ownershipState : 'wild';
+            const incomingOwner =
+              typeof eventData.ownerPlayerId === 'string' ? eventData.ownerPlayerId : null;
+            if (incomingOwnership === 'wild' || incomingOwner !== session.playerId) {
+              sendRenameRejected(incomingOwnership === 'wild' ? 'wild' : 'not_owner');
+              return;
+            }
+          }
+
+          const isClear = eventData.clear === true || eventData.customName === null;
+          let validatedName: string | undefined;
+          if (!isClear) {
+            const validation = sanitizeAndValidateAnimalName(
+              eventData.customName,
+              DEFAULT_MAX_ANIMAL_NAME_LENGTH,
+            );
+            if (!validation.ok) {
+              sendRenameRejected(validation.reason);
+              return;
+            }
+            validatedName = validation.name;
+          }
+
+          const rec =
+            existingAnimal ??
+            this.upsertSyncedTamedAnimal(shared, animalId, eventData, session.playerId);
+          if (!rec) {
+            sendRenameRejected('INVALID_ANIMAL');
+            return;
+          }
+
+          if (isClear) {
+            delete rec.customName;
+          } else {
+            rec.customName = validatedName;
+          }
+          this.dirtyShared = true;
+          this.touchRoomActivity(now);
+          await this.flushDirtyLayers({
+            room: true,
+            shared: true,
+          });
+          this.broadcast('GAME_EVENT', session.playerId, {
+            event: 'ANIMAL_RENAME',
+            data: {
+              animalId: rec.id,
+              species: rec.species,
+              customName: rec.customName ?? null,
+              clear: isClear,
+            },
+            actorId: session.playerId,
+            serverTimestamp: now,
+          });
           break;
         }
 

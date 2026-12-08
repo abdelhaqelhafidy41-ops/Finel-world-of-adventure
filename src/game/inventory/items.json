@@ -1975,5 +1975,22 @@
     "properties": {
       "deployCartSize": "large"
     }
+  },
+  {
+    "id": "animal-name-tag",
+    "name": "Animal Name Tag",
+    "nameAr": "بطاقة تسمية الحيوان",
+    "description": "Use this inscribed brass and leather tag to enter Naming Mode and give any tamed animal you own a custom name.",
+    "descriptionAr": "استخدم هذه البطاقة الجلدية والنحاسية للدخول إلى وضع التسمية ومنح أي حيوان مروّض تملكه اسمًا مخصصًا.",
+    "category": "tool",
+    "icon": "nametag",
+    "stackable": true,
+    "maxStack": 16,
+    "usable": true,
+    "droppable": true,
+    "valueCoins": 12,
+    "properties": {
+      "animalNameTag": true
+    }
   }
 ]

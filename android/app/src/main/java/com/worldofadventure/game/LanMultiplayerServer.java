@@ -603,6 +603,25 @@ public class LanMultiplayerServer {
         return cleaned.isEmpty() ? fallback : cleaned;
     }
 
+    private String sanitizeAndValidateAnimalName(String raw) {
+        if (raw == null) return null;
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (ch <= 0x1F || ch == 0x7F
+                    || (ch >= 0x200B && ch <= 0x200F)
+                    || (ch >= 0x202A && ch <= 0x202E)
+                    || (ch >= 0x2060 && ch <= 0x206F)
+                    || ch == 0xFEFF) {
+                return null;
+            }
+        }
+        String normalized = raw.trim().replaceAll("\\s+", " ");
+        if (normalized.isEmpty()) return null;
+        if (normalized.matches(".*[<>{}\\[\\]`\"'\\\\].*")) return null;
+        if (normalized.codePointCount(0, normalized.length()) > 24) return null;
+        return normalized;
+    }
+
     public String startHostJson(int preferredPort, String roomOptionsJson) {
         try {
             if (!running) {
@@ -2110,6 +2129,18 @@ public class LanMultiplayerServer {
             if (data.has("hasSaddlebags")) rec.put("hasSaddlebags", data.optBoolean("hasSaddlebags", false));
             if (data.has("hasHalter")) rec.put("hasHalter", data.optBoolean("hasHalter", false));
             if (data.has("hasHarness")) rec.put("hasHarness", data.optBoolean("hasHarness", false));
+            if (data.has("customName")) {
+                if (data.isNull("customName")) {
+                    rec.remove("customName");
+                } else {
+                    String cleanedName = sanitizeAndValidateAnimalName(data.optString("customName", ""));
+                    if (cleanedName != null) {
+                        rec.put("customName", cleanedName);
+                    } else {
+                        rec.remove("customName");
+                    }
+                }
+            }
             ensureLanAnimalSeats(rec);
             return rec;
         } catch (Exception ignored) {
@@ -2516,6 +2547,12 @@ public class LanMultiplayerServer {
                         copy.put("seatAssignments", new JSONArray());
                         copy.put("leaderPlayerId", JSONObject.NULL);
                         copy.put("cartId", JSONObject.NULL);
+                        String cleanedName = copy.isNull("customName") ? null : sanitizeAndValidateAnimalName(copy.optString("customName", ""));
+                        if (cleanedName != null) {
+                            copy.put("customName", cleanedName);
+                        } else {
+                            copy.remove("customName");
+                        }
                         r.tamedAnimals.put(copy.optString("id"), copy);
                     }
                 }
@@ -4616,6 +4653,97 @@ public class LanMultiplayerServer {
                                 broadcast("GAME_EVENT", playerId, attEnv, null);
                                 break;
                             }
+                        } else if ("ANIMAL_RENAME".equals(ev)) {
+                            String aid = eventData.optString("animalId", "").trim();
+                            if (aid.length() > 64) aid = aid.substring(0, 64);
+                            JSONObject existingAnimal = aid.isEmpty() ? null : room.tamedAnimals.get(aid);
+                            String restoredName = existingAnimal != null ? optNullableString(existingAnimal, "customName") : null;
+                            String rejectReason = null;
+
+                            if (player.isDead || aid.isEmpty()) {
+                                rejectReason = player.isDead ? "PLAYER_DEAD" : "INVALID_ANIMAL";
+                            } else if (existingAnimal != null) {
+                                String ownership = existingAnimal.optString("ownershipState", "wild");
+                                String ownerId = optNullableString(existingAnimal, "ownerPlayerId");
+                                if (ownership.isEmpty() || "wild".equals(ownership)) {
+                                    rejectReason = "wild";
+                                } else if (!playerId.equals(ownerId)) {
+                                    rejectReason = "not_owner";
+                                } else {
+                                    double dist = Math.hypot(
+                                            existingAnimal.optDouble("x", 0.0) - player.posX,
+                                            existingAnimal.optDouble("z", 0.0) - player.posZ
+                                    );
+                                    if (dist > 14.0) {
+                                        rejectReason = "too_far";
+                                    }
+                                }
+                            } else {
+                                String incomingOwnership = eventData.optString("ownershipState", "wild");
+                                String incomingOwner = optNullableString(eventData, "ownerPlayerId");
+                                if (incomingOwnership.isEmpty() || "wild".equals(incomingOwnership)) {
+                                    rejectReason = "wild";
+                                } else if (!playerId.equals(incomingOwner)) {
+                                    rejectReason = "not_owner";
+                                }
+                            }
+
+                            boolean isClear = eventData.optBoolean("clear", false) || eventData.isNull("customName");
+                            String validatedName = null;
+                            if (rejectReason == null && !isClear) {
+                                validatedName = sanitizeAndValidateAnimalName(eventData.isNull("customName") ? null : eventData.optString("customName", ""));
+                                if (validatedName == null) {
+                                    rejectReason = "invalid_chars";
+                                }
+                            }
+
+                            if (rejectReason != null) {
+                                JSONObject rejData = new JSONObject();
+                                rejData.put("animalId", aid);
+                                rejData.put("reason", rejectReason);
+                                rejData.put("restoredName", restoredName != null ? restoredName : JSONObject.NULL);
+                                JSONObject rejEnv = new JSONObject();
+                                rejEnv.put("event", "ANIMAL_RENAME_REJECTED");
+                                rejEnv.put("data", rejData);
+                                rejEnv.put("actorId", playerId);
+                                rejEnv.put("serverTimestamp", now);
+                                sendTo(playerId, "GAME_EVENT", rejEnv);
+                                return;
+                            }
+
+                            JSONObject rec = existingAnimal != null ? existingAnimal : upsertLanTamedAnimal(aid, eventData, playerId);
+                            if (rec == null) {
+                                JSONObject rejData = new JSONObject();
+                                rejData.put("animalId", aid);
+                                rejData.put("reason", "INVALID_ANIMAL");
+                                rejData.put("restoredName", restoredName != null ? restoredName : JSONObject.NULL);
+                                JSONObject rejEnv = new JSONObject();
+                                rejEnv.put("event", "ANIMAL_RENAME_REJECTED");
+                                rejEnv.put("data", rejData);
+                                rejEnv.put("actorId", playerId);
+                                rejEnv.put("serverTimestamp", now);
+                                sendTo(playerId, "GAME_EVENT", rejEnv);
+                                return;
+                            }
+
+                            if (isClear) {
+                                rec.remove("customName");
+                            } else {
+                                rec.put("customName", validatedName);
+                            }
+
+                            JSONObject renameOutData = new JSONObject();
+                            renameOutData.put("animalId", rec.optString("id", aid));
+                            renameOutData.put("species", rec.optString("species", ""));
+                            renameOutData.put("customName", isClear ? JSONObject.NULL : validatedName);
+                            renameOutData.put("clear", isClear);
+                            JSONObject renameEnv = new JSONObject();
+                            renameEnv.put("event", "ANIMAL_RENAME");
+                            renameEnv.put("data", renameOutData);
+                            renameEnv.put("actorId", playerId);
+                            renameEnv.put("serverTimestamp", now);
+                            broadcast("GAME_EVENT", playerId, renameEnv, playerId);
+                            break;
                         }
 
                         recordWorldStateGameEvent(ev, eventData, playerId, now);

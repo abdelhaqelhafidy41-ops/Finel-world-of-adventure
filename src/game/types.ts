@@ -34,7 +34,8 @@ export type ActiveModal =
   | 'farmPlot'
   | 'villageDev'
   | 'merchantTrade'
-  | 'animalCargo';
+  | 'animalCargo'
+  | 'animalNaming';
 
 export interface InteractableInfo {
   id: string;
@@ -195,6 +196,26 @@ export interface AnimalCargoModalSnapshot {
   }>;
 }
 
+export interface AnimalNameModalSnapshot {
+  animalId: string;
+  species: AnimalSpecies;
+  speciesLabel: string;
+  speciesLabelAr: string;
+  currentName: string;
+  maxLength: number;
+  isRename: boolean;
+}
+
+export interface AnimalNamingModeHudSnapshot {
+  active: boolean;
+  itemCount: number;
+  targetAnimalId: string | null;
+  targetStatus: 'none' | 'valid' | 'wild' | 'not_owner';
+  targetName: string | null;
+  targetNameAr: string | null;
+  targetCurrentName: string | null;
+}
+
 export type NpcRole =
   | 'villager'
   | 'merchant'
@@ -343,6 +364,7 @@ export interface PlayerHudSnapshot {
   buildMode?: BuildModeHudSnapshot;
   nearbyPlayerStructureId?: string | null;
   transport?: TransportHudSnapshot | null;
+  animalNaming?: AnimalNamingModeHudSnapshot;
 }
 
 export interface GameSettings {

@@ -1,4 +1,5 @@
 import { isValidCharacterId } from '../../../shared/characters';
+import { sanitizePersistedAnimalName } from '../../../shared/animalNaming';
 import { DEFAULT_WORLD_SEED } from '../math/noise';
 import type { BiomeType, CameraPerspective, NpcRoutinePeriod } from '../types';
 import type { WeatherQuality, WeatherState } from '../world/WeatherManager';
@@ -615,9 +616,10 @@ export function migrateSaveData(
             ...(Array.isArray(a.packInventory)
               ? { packInventory: sanitizeCargoSlots(a.packInventory) }
               : {}),
-            ...(typeof a.customName === 'string' && a.customName.trim().length > 0
-              ? { customName: a.customName.trim().slice(0, 48) }
-              : {}),
+            ...(() => {
+              const cleanName = sanitizePersistedAnimalName(a.customName);
+              return cleanName ? { customName: cleanName } : {};
+            })(),
           };
         })
         .filter((a): a is SavedTamedAnimal => a !== null)

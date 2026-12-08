@@ -237,6 +237,7 @@ export const ACTION_VERB_AR: Record<string, string> = {
   'Hitch Animal': 'ربط بالعربة',
   Unhitch: 'فك من العربة',
   'Pack Up Cart': 'طي العربة',
+  'Name Animal': 'تسمية الحيوان',
 };
 
 export const VILLAGE_NAME_AR: Record<string, string> = {
@@ -1806,6 +1807,24 @@ export interface UiStrings {
   worldLoadFailedErrorLabel: string;
   worldLoadFailedRetryBtn: string;
   worldLoadFailedMenuBtn: string;
+  animalNameTagTitle: string;
+  animalNamingModeBanner: string;
+  animalNameTapPrompt: string;
+  animalNameWildBlockedNotice: string;
+  animalNameNotOwnerNotice: string;
+  animalNamingMissingTagNotice: string;
+  animalNamingModeEnteredNotice: string;
+  animalNamingModeExitBtn: string;
+  animalNamingQuickBtn: string;
+  animalNameModalTitle: string;
+  animalNameModalRenameTitle: string;
+  animalNameInputPlaceholder: string;
+  animalNameConfirmBtn: string;
+  animalNameCancelBtn: string;
+  animalNameRemoveBtn: string;
+  animalNameInvalidNotice: string;
+  animalNameSavedNotice: (name: string) => string;
+  animalNameRemovedNotice: string;
 }
 
 export const UI_TEXT: Record<Language, UiStrings> = {
@@ -3274,6 +3293,24 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     transportPassengerRoleTag: 'Passenger',
     transportCartPassengerLabel: 'Riding in Cart',
     transportSeatsTag: (used, cap) => `Seats ${used}/${cap}`,
+    animalNameTagTitle: 'Animal Name Tag',
+    animalNamingModeBanner: 'Naming Mode — Aim at an animal',
+    animalNameTapPrompt: 'Tap to name animal',
+    animalNameWildBlockedNotice: 'Only tamed animals can be named',
+    animalNameNotOwnerNotice: 'This animal belongs to another player',
+    animalNamingMissingTagNotice: 'You need an Animal Name Tag in your inventory',
+    animalNamingModeEnteredNotice: 'Animal Name Tag active — target a tamed animal to name it',
+    animalNamingModeExitBtn: 'Exit Naming',
+    animalNamingQuickBtn: 'Name',
+    animalNameModalTitle: 'Name Animal',
+    animalNameModalRenameTitle: 'Rename Animal',
+    animalNameInputPlaceholder: 'Enter animal name',
+    animalNameConfirmBtn: 'Confirm',
+    animalNameCancelBtn: 'Cancel',
+    animalNameRemoveBtn: 'Remove Name',
+    animalNameInvalidNotice: 'Invalid name',
+    animalNameSavedNotice: (name) => `Animal named "${name}".`,
+    animalNameRemovedNotice: 'Animal name removed.',
   },
   ar: {
     gameTitle: 'عالم المغامرة',
@@ -4739,5 +4776,23 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     transportPassengerRoleTag: 'راكب',
     transportCartPassengerLabel: 'ركوب في العربة',
     transportSeatsTag: (used, cap) => `المقاعد ${used}/${cap}`,
+    animalNameTagTitle: 'بطاقة تسمية الحيوان',
+    animalNamingModeBanner: 'وضع التسمية — وجّه نحو حيوان',
+    animalNameTapPrompt: 'اضغط لتسمية الحيوان',
+    animalNameWildBlockedNotice: 'يمكن تسمية الحيوانات المروضة فقط',
+    animalNameNotOwnerNotice: 'هذا الحيوان مملوك للاعب آخر',
+    animalNamingMissingTagNotice: 'تحتاج إلى بطاقة تسمية الحيوان في حقيبتك',
+    animalNamingModeEnteredNotice: 'بطاقة تسمية الحيوان مفعّلة — استهدف حيوانًا مروضًا لتسميته',
+    animalNamingModeExitBtn: 'إنهاء التسمية',
+    animalNamingQuickBtn: 'تسمية',
+    animalNameModalTitle: 'تسمية الحيوان',
+    animalNameModalRenameTitle: 'تغيير اسم الحيوان',
+    animalNameInputPlaceholder: 'أدخل اسم الحيوان',
+    animalNameConfirmBtn: 'تأكيد',
+    animalNameCancelBtn: 'إلغاء',
+    animalNameRemoveBtn: 'إزالة الاسم',
+    animalNameInvalidNotice: 'الاسم غير صالح',
+    animalNameSavedNotice: (name) => `تمت تسمية الحيوان «${name}».`,
+    animalNameRemovedNotice: 'تمت إزالة اسم الحيوان.',
   },
 };

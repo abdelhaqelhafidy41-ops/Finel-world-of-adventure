@@ -22,12 +22,14 @@ import {
   Sun,
   Sunrise,
   Sunset,
+  Tag,
   Target,
   Users,
   Volume2,
   VolumeX,
   Wind,
   Wrench,
+  X,
   Zap,
 } from 'lucide-react';
 import type { PartyStateSnapshot } from '../../shared/multiplayerProtocol';
@@ -126,6 +128,9 @@ interface HudOverlayProps {
   hideTouchWithController?: boolean;
   onToggleHideTouchWithController?: () => void;
   onTransportAction?: (action: TransportActionKind, targetId?: string) => void;
+  onOpenTargetAnimalNaming?: () => void;
+  onOpenAnimalNamingForId?: (animalId: string) => void;
+  onExitAnimalNamingMode?: () => void;
 }
 
 function getCardinalDirection(deg: number, lang: Language): string {
@@ -182,6 +187,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   hideTouchWithController = false,
   onToggleHideTouchWithController,
   onTransportAction,
+  onOpenTargetAnimalNaming,
+  onOpenAnimalNamingForId,
+  onExitAnimalNamingMode,
 }) => {
   const { isPortrait, orientation, width: vpWidth, height: vpHeight } = useOrientation();
   const isPortraitMobile = showMobileControls && isPortrait;
@@ -1738,6 +1746,88 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       )}
 
+      {/* Animal Naming Mode Banner */}
+      {hud.animalNaming?.active && !hud.buildMode?.active && (() => {
+        const an = hud.animalNaming;
+        const targetText =
+          an.targetStatus === 'valid'
+            ? `${isRtl ? (an.targetNameAr ?? an.targetName ?? '') : (an.targetName ?? '')} · ${t.animalNameTapPrompt}`
+            : an.targetStatus === 'wild'
+              ? t.animalNameWildBlockedNotice
+              : an.targetStatus === 'not_owner'
+                ? t.animalNameNotOwnerNotice
+                : t.animalNamingModeBanner;
+
+        const bannerTone =
+          an.targetStatus === 'valid'
+            ? 'border-[#48b874]/75 bg-[#0f2419]/92'
+            : an.targetStatus === 'wild'
+              ? 'border-[#e5a93c]/70 bg-[#231b0e]/92'
+              : an.targetStatus === 'not_owner'
+                ? 'border-[#e05a47]/70 bg-[#261210]/92'
+                : 'border-[#e5a93c]/55 bg-[#0d1712]/90';
+
+        const topOffset = hud.activeBoss || hud.combatTarget
+          ? isPortraitMobile
+            ? 'max(206px, calc(env(safe-area-inset-top, 0px) + 200px))'
+            : 'max(86px, calc(env(safe-area-inset-top, 0px) + 72px))'
+          : isPortraitMobile
+            ? 'max(142px, calc(env(safe-area-inset-top, 0px) + 136px))'
+            : showFps || showBiomeDebug
+              ? 'max(48px, calc(env(safe-area-inset-top, 0px) + 38px))'
+              : 'max(14px, env(safe-area-inset-top, 0px))';
+
+        return (
+          <div
+            dir={isRtl ? 'rtl' : 'ltr'}
+            data-testid="hud-animal-naming-banner"
+            onPointerDown={showMobileControls ? (e) => e.stopPropagation() : undefined}
+            onTouchStart={showMobileControls ? (e) => e.stopPropagation() : undefined}
+            style={{ top: topOffset }}
+            className={`${
+              customizeMode ? 'pointer-events-none' : 'pointer-events-auto'
+            } absolute left-1/2 -translate-x-1/2 max-w-[90vw] px-3 py-1.5 rounded-xl border shadow-lg flex items-center gap-2 text-xs`}
+          >
+            <div className={`flex items-center gap-2 min-w-0 px-2 py-0.5 rounded-lg border ${bannerTone}`}>
+              <Tag className="w-3.5 h-3.5 text-[#e5a93c] shrink-0" />
+              <div className="min-w-0 leading-tight">
+                <div className="text-[10px] font-bold uppercase tracking-wide text-[#e5a93c]">
+                  {t.animalNameTagTitle}
+                </div>
+                <div
+                  data-testid="hud-animal-naming-status"
+                  className="text-[11px] sm:text-xs font-medium text-[#f5f8f2] truncate"
+                >
+                  {targetText}
+                </div>
+              </div>
+              {an.targetStatus === 'valid' && onOpenTargetAnimalNaming && (
+                <button
+                  type="button"
+                  data-testid="hud-animal-naming-open-btn"
+                  onClick={onOpenTargetAnimalNaming}
+                  className="ms-1 px-2.5 py-1 rounded-lg bg-[#e5a93c] hover:bg-[#eeb750] text-[#111914] font-bold text-[11px] shrink-0 cursor-pointer"
+                >
+                  {t.animalNamingQuickBtn}
+                </button>
+              )}
+              {onExitAnimalNamingMode && (
+                <button
+                  type="button"
+                  data-testid="hud-animal-naming-exit-btn"
+                  onClick={onExitAnimalNamingMode}
+                  aria-label={t.animalNamingModeExitBtn}
+                  title={t.animalNamingModeExitBtn}
+                  className="ms-0.5 p-1 rounded-md bg-[#182920] hover:bg-[#22392d] border border-white/14 text-[#dce8dc] shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Dynamic Perspective-Aware Crosshair / Interaction Indicator + Compact BOW POWER Meter */}
       <div
         data-testid="hud-crosshair-indicator"
@@ -1919,28 +2009,54 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       </div>
 
       {/* Contextual Interaction Prompt (adapts dynamically to Controller / Keyboard / Touch) */}
-      {!showMobileControls && !hud.buildMode?.active && hud.nearbyInteractable && (() => {
-        const promptParts = formatInteractPromptParts({
-          actionVerb: translateInteractableVerb(hud.nearbyInteractable.actionVerb, lang),
-          targetLabel: hud.nearbyInteractable.label,
-          lang,
-          activeInputDevice: controllerSnapshot?.activeInputDevice ?? 'keyboard_mouse',
-          controllerProfile: controllerSnapshot?.activeProfile ?? 'generic',
-          customMappings: controllerSettings?.customMappings,
-        });
-        return (
-          <div
-            dir={isRtl ? 'rtl' : 'ltr'}
-            data-testid="hud-interact-prompt"
-            className="absolute bottom-14 left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#0d1712]/88 border border-[#e5a93c]/50 text-xs sm:text-sm font-medium text-[#f5f8f2] whitespace-nowrap shadow-md"
-          >
-            {promptParts.prefix}{' '}
-            <span className="font-mono-num font-bold text-[#e5a93c]">
-              {promptParts.glyph}
-            </span>{' '}
-            {promptParts.middle} {promptParts.actionText}
-          </div>
-        );
+      {!showMobileControls && !hud.buildMode?.active && (() => {
+        if (hud.nearbyInteractable) {
+          const isNamingTarget =
+            hud.animalNaming?.active &&
+            hud.animalNaming.targetStatus === 'valid' &&
+            hud.nearbyInteractable.actionVerb === 'Name Animal';
+          const promptParts = formatInteractPromptParts({
+            actionVerb: isNamingTarget
+              ? t.animalNameTapPrompt
+              : translateInteractableVerb(hud.nearbyInteractable.actionVerb, lang),
+            targetLabel: hud.nearbyInteractable.label,
+            lang,
+            activeInputDevice: controllerSnapshot?.activeInputDevice ?? 'keyboard_mouse',
+            controllerProfile: controllerSnapshot?.activeProfile ?? 'generic',
+            customMappings: controllerSettings?.customMappings,
+          });
+          return (
+            <div
+              dir={isRtl ? 'rtl' : 'ltr'}
+              data-testid="hud-interact-prompt"
+              className="absolute bottom-14 left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#0d1712]/88 border border-[#e5a93c]/50 text-xs sm:text-sm font-medium text-[#f5f8f2] whitespace-nowrap shadow-md"
+            >
+              {promptParts.prefix}{' '}
+              <span className="font-mono-num font-bold text-[#e5a93c]">
+                {promptParts.glyph}
+              </span>{' '}
+              {promptParts.middle} {promptParts.actionText}
+            </div>
+          );
+        }
+        if (
+          hud.animalNaming?.active &&
+          (hud.animalNaming.targetStatus === 'wild' ||
+            hud.animalNaming.targetStatus === 'not_owner')
+        ) {
+          return (
+            <div
+              dir={isRtl ? 'rtl' : 'ltr'}
+              data-testid="hud-interact-prompt"
+              className="absolute bottom-14 left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#241412]/90 border border-[#e05a47]/55 text-xs sm:text-sm font-medium text-[#fca5a5] whitespace-nowrap shadow-md"
+            >
+              {hud.animalNaming.targetStatus === 'wild'
+                ? t.animalNameWildBlockedNotice
+                : t.animalNameNotOwnerNotice}
+            </div>
+          );
+        }
+        return null;
       })()}
 
 
@@ -2322,29 +2438,54 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   </div>
                 )}
 
-              {tr.actions.length > 0 && onTransportAction && (
+              {((tr.actions.length > 0 && onTransportAction) ||
+                (onOpenAnimalNamingForId &&
+                  !isPassengerRole &&
+                  ((hud.animalNaming?.itemCount ?? 0) > 0 || hud.worldType === 'creative') &&
+                  Boolean(tr.mountedAnimal?.id))) && (
                 <div className="flex flex-wrap items-center gap-1">
-                  {tr.actions.map((btn) => (
-                    <button
-                      key={btn.action}
-                      type="button"
-                      data-testid={`transport-action-${btn.action}`}
-                      onClick={() => onTransportAction(btn.action)}
-                      className={`${
-                        isCompact
-                          ? isVeryCompact
-                            ? 'min-h-[26px] px-1.5 py-0.5 text-[10px]'
-                            : 'min-h-[28px] px-2 py-1 text-[10.5px]'
-                          : 'min-h-[30px] px-2.5 py-1 text-[11px]'
-                      } rounded-lg border font-semibold cursor-pointer transition-colors ${
-                        btn.primary
-                          ? 'bg-[#e5a93c] hover:bg-[#eeb750] border-[#ffe394]/60 text-[#111914]'
-                          : 'bg-[#17281e] hover:bg-[#21392b] border-white/14 text-[#e8f0e7]'
-                      }`}
-                    >
-                      {isRtl ? btn.labelAr : btn.label}
-                    </button>
-                  ))}
+                  {onTransportAction &&
+                    tr.actions.map((btn) => (
+                      <button
+                        key={btn.action}
+                        type="button"
+                        data-testid={`transport-action-${btn.action}`}
+                        onClick={() => onTransportAction(btn.action)}
+                        className={`${
+                          isCompact
+                            ? isVeryCompact
+                              ? 'min-h-[26px] px-1.5 py-0.5 text-[10px]'
+                              : 'min-h-[28px] px-2 py-1 text-[10.5px]'
+                            : 'min-h-[30px] px-2.5 py-1 text-[11px]'
+                        } rounded-lg border font-semibold cursor-pointer transition-colors ${
+                          btn.primary
+                            ? 'bg-[#e5a93c] hover:bg-[#eeb750] border-[#ffe394]/60 text-[#111914]'
+                            : 'bg-[#17281e] hover:bg-[#21392b] border-white/14 text-[#e8f0e7]'
+                        }`}
+                      >
+                        {isRtl ? btn.labelAr : btn.label}
+                      </button>
+                    ))}
+                  {onOpenAnimalNamingForId &&
+                    !isPassengerRole &&
+                    ((hud.animalNaming?.itemCount ?? 0) > 0 || hud.worldType === 'creative') &&
+                    tr.mountedAnimal?.id && (
+                      <button
+                        type="button"
+                        data-testid="transport-action-name-animal"
+                        onClick={() => onOpenAnimalNamingForId(tr.mountedAnimal!.id)}
+                        className={`${
+                          isCompact
+                            ? isVeryCompact
+                              ? 'min-h-[26px] px-1.5 py-0.5 text-[10px]'
+                              : 'min-h-[28px] px-2 py-1 text-[10.5px]'
+                            : 'min-h-[30px] px-2.5 py-1 text-[11px]'
+                        } rounded-lg border bg-[#17281e] hover:bg-[#21392b] border-[#e5a93c]/40 text-[#f5d388] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors`}
+                      >
+                        <Tag className="w-3 h-3 shrink-0" />
+                        <span>{t.animalNamingQuickBtn}</span>
+                      </button>
+                    )}
                 </div>
               )}
             </div>

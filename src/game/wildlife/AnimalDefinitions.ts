@@ -3708,3 +3708,86 @@ export function getAnimalVariantLabel(
 export function getAllAnimalSpeciesList(): AnimalSpecies[] {
   return Object.keys(ANIMAL_DEFINITIONS) as AnimalSpecies[];
 }
+
+/**
+ * Calibrated local model height (in meters at scale=1.0) representing the top
+ * of each species' head / antlers / horns / ossicones so floating nameplates
+ * sit cleanly above the animal without clipping geometry.
+ */
+export const ANIMAL_NAMEPLATE_HEIGHT_OFFSETS: Partial<Record<AnimalSpecies, number>> = {
+  giraffe: 4.15,
+  elephant: 2.52,
+  camel: 2.15,
+  dromedary: 2.12,
+  moose: 2.22,
+  elk: 1.98,
+  horse: 2.04,
+  zebra: 1.92,
+  mule: 1.88,
+  donkey: 1.74,
+  pony: 1.66,
+  reindeer: 1.9,
+  deer: 1.72,
+  ox: 1.54,
+  bull: 1.52,
+  water_buffalo: 1.52,
+  cow: 1.48,
+  musk_ox: 1.42,
+  ibex: 1.5,
+  goat: 1.24,
+  sheep: 1.02,
+  pig: 0.84,
+  goose: 0.82,
+  chicken: 0.68,
+  antelope: 1.72,
+  gazelle: 1.52,
+  rhinoceros: 1.56,
+  hippopotamus: 1.38,
+  kangaroo: 1.55,
+  hare: 0.62,
+  swan: 0.92,
+  wolf: 1.08,
+  bear: 1.42,
+  polar_bear: 1.48,
+  fox: 0.78,
+  boar: 0.9,
+  rabbit: 0.5,
+  squirrel: 0.45,
+  bird: 0.42,
+  eagle: 0.65,
+  duck: 0.58,
+  frog: 0.34,
+  turtle: 0.44,
+  crocodile: 0.56,
+  scorpion: 0.36,
+  snake: 0.34,
+  lizard: 0.34,
+  fish: 0.34,
+};
+
+/**
+ * Computes world Y offset above animal root `(position.y + altitude)` for a floating nameplate.
+ * Accounts for animal scale (including young animals) and rider clearance when mounted.
+ */
+export function getAnimalNameAnchorOffsetY(
+  species: AnimalSpecies,
+  scale = 1,
+  isMounted = false,
+): number {
+  const safeScale = Number.isFinite(scale) && scale > 0.1 ? scale : 1;
+  const def = ANIMAL_DEFINITIONS[species];
+  const calibratedTop =
+    ANIMAL_NAMEPLATE_HEIGHT_OFFSETS[species] ??
+    Math.max(
+      (def?.ropeAttachPoint?.y ?? 0.6) + 0.25,
+      (def?.mountOffset?.saddlePoint?.y ?? 0.6) + 0.35,
+      0.6,
+    );
+  const headClearanceY = calibratedTop * safeScale + 0.34;
+  if (!isMounted) {
+    return headClearanceY;
+  }
+  const saddleY = (def?.mountOffset?.saddlePoint?.y ?? 1.0) * safeScale;
+  return Math.max(headClearanceY, saddleY + 1.68);
+}
+

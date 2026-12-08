@@ -1,5 +1,6 @@
 import { migrateAvatarConfig, type AvatarConfig } from './profileTypes';
 import { isValidCharacterId } from './characters';
+import { sanitizePersistedAnimalName } from './animalNaming';
 
 export type MultiplayerWorldType = 'normal' | 'adventure' | 'survival' | 'creative';
 export type MultiplayerDifficultyLevel = 'easy' | 'normal' | 'hard';
@@ -874,6 +875,7 @@ export const SERVER_ITEM_CATALOG: Record<string, ServerItemSpec> = {
   'small-cart': { id: 'small-cart', maxStack: 2, usable: true, droppable: true },
   'medium-cart': { id: 'medium-cart', maxStack: 2, usable: true, droppable: true },
   'large-wagon': { id: 'large-wagon', maxStack: 1, usable: true, droppable: true },
+  'animal-name-tag': { id: 'animal-name-tag', maxStack: 16, usable: true, droppable: true },
 };
 
 export const SERVER_CRAFTABLE_YIELDS: Record<
@@ -940,6 +942,7 @@ export const SERVER_CRAFTABLE_YIELDS: Record<
   'recipe-small-cart': { itemId: 'small-cart', count: 1 },
   'recipe-medium-cart': { itemId: 'medium-cart', count: 1 },
   'recipe-large-wagon': { itemId: 'large-wagon', count: 1 },
+  'recipe-animal-name-tag': { itemId: 'animal-name-tag', count: 1 },
 };
 
 export interface SyncedEntityDelta {
@@ -972,6 +975,9 @@ export interface SyncedEntityDelta {
   chunkId?: string;
   alive?: boolean;
   loaded?: boolean;
+  customName?: string | null;
+  ownershipState?: string;
+  ownerPlayerId?: string | null;
   questTarget?: {
     questId: string;
     objectiveId: string;
@@ -1726,6 +1732,7 @@ export const SERVER_MERCHANT_OFFERS: Record<string, ServerMerchantOfferSpec> = {
   'offer-small-cart': { id: 'offer-small-cart', kind: 'item', itemId: 'small-cart', count: 1, basePriceCoins: 75, minVillageLevel: 2 },
   'offer-medium-cart': { id: 'offer-medium-cart', kind: 'item', itemId: 'medium-cart', count: 1, basePriceCoins: 130, minVillageLevel: 3 },
   'offer-large-wagon': { id: 'offer-large-wagon', kind: 'item', itemId: 'large-wagon', count: 1, basePriceCoins: 210, minVillageLevel: 4 },
+  'offer-animal-name-tag': { id: 'offer-animal-name-tag', kind: 'item', itemId: 'animal-name-tag', count: 1, basePriceCoins: 14, minVillageLevel: 1 },
 };
 
 export const SERVER_ITEM_SELL_VALUES: Record<string, number> = {
@@ -2355,6 +2362,7 @@ export const CLIENT_COORDINATE_EVENTS = new Set<string>([
   'MERCHANT_SELL',
   'ANIMAL_CLAIM',
   'ANIMAL_FEED',
+  'ANIMAL_RENAME',
   'ANIMAL_MOUNT_LOCK',
   'ANIMAL_LEASH_LOCK',
   'ANIMAL_TETHER_ANCHOR',
@@ -2388,6 +2396,7 @@ export const SERVER_ONLY_GAME_EVENTS = new Set<string>([
   'COOP_QUEST_UPDATED',
   'MOUNT_ACCEPTED',
   'MOUNT_REJECTED',
+  'ANIMAL_RENAME_REJECTED',
   'DRIVER_CHANGED',
   'PASSENGER_JOINED',
   'PASSENGER_LEFT',
@@ -2931,6 +2940,26 @@ export function validateEntitySyncBatchPayload(
     }
     if (typeof rec.loaded === 'boolean') {
       delta.loaded = rec.loaded;
+    }
+    if (rec.customName === null) {
+      delta.customName = null;
+    } else if (typeof rec.customName === 'string') {
+      const cleanName = sanitizePersistedAnimalName(rec.customName);
+      if (cleanName) {
+        delta.customName = cleanName;
+      }
+    }
+    if (
+      rec.ownershipState === 'wild' ||
+      rec.ownershipState === 'tamed' ||
+      rec.ownershipState === 'owned'
+    ) {
+      delta.ownershipState = rec.ownershipState;
+    }
+    if (rec.ownerPlayerId === null) {
+      delta.ownerPlayerId = null;
+    } else if (typeof rec.ownerPlayerId === 'string' && isValidPlayerId(rec.ownerPlayerId)) {
+      delta.ownerPlayerId = rec.ownerPlayerId;
     }
     if (rec.questTarget && typeof rec.questTarget === 'object' && !Array.isArray(rec.questTarget)) {
       const qt = rec.questTarget as Record<string, unknown>;

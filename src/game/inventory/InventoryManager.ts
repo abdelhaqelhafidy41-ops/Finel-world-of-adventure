@@ -47,6 +47,11 @@ export type UseSlotResult =
       ok: true;
       action: 'deploy_tether_post';
       definition: ItemDefinition;
+    }
+  | {
+      ok: true;
+      action: 'enter_animal_naming';
+      definition: ItemDefinition;
     };
 
 export type DropSlotResult =
@@ -374,6 +379,14 @@ export class InventoryManager {
       return {
         ok: true,
         action: 'deploy_tether_post',
+        definition: def,
+      };
+    }
+
+    if (def.properties?.animalNameTag) {
+      return {
+        ok: true,
+        action: 'enter_animal_naming',
         definition: def,
       };
     }

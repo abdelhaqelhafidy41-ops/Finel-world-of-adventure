@@ -249,6 +249,18 @@ export const MERCHANT_BUY_CATALOG: ReadonlyArray<BuyOfferDef> = [
     minVillageLevel: 1,
   },
   {
+    id: 'offer-animal-name-tag',
+    kind: 'item',
+    itemId: 'animal-name-tag',
+    count: 1,
+    nameEn: 'Animal Name Tag',
+    nameAr: 'بطاقة تسمية الحيوان',
+    descEn: 'Brass-rimmed collar tag to assign and display custom names on your tamed animals.',
+    descAr: 'بطاقة تسمية نحاسية لمنح الحيوانات المروّضة التي تملكها أسماء مخصصة فوق رؤوسها.',
+    basePriceCoins: 14,
+    minVillageLevel: 1,
+  },
+  {
     id: 'offer-saddle',
     kind: 'item',
     itemId: 'saddle',

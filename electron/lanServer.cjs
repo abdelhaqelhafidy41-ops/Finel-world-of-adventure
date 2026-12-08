@@ -60,6 +60,37 @@ const DISCOVERY_MAGIC = 'WOA_LAN_V1';
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_HTTP_BODY_BYTES = 32_768;
 const MAX_WS_PAYLOAD_BYTES = 65_536;
+const MAX_ANIMAL_NAME_LENGTH = 24;
+const ANIMAL_NAME_CONTROL_OR_INVISIBLE_RE =
+  /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/;
+const ANIMAL_NAME_FORBIDDEN_SYNTAX_RE = /[<>{}[\]`"'\\]/;
+
+function sanitizeAndValidateAnimalNameLan(rawName, maxLength = MAX_ANIMAL_NAME_LENGTH) {
+  if (typeof rawName !== 'string') {
+    return { ok: false, reason: 'empty' };
+  }
+  if (ANIMAL_NAME_CONTROL_OR_INVISIBLE_RE.test(rawName)) {
+    return { ok: false, reason: 'invalid_chars' };
+  }
+  const normalized = rawName.trim().replace(/\s+/g, ' ');
+  if (!normalized) {
+    return { ok: false, reason: 'empty' };
+  }
+  if (ANIMAL_NAME_FORBIDDEN_SYNTAX_RE.test(normalized)) {
+    return { ok: false, reason: 'invalid_chars' };
+  }
+  const codePointLen = Array.from(normalized).length;
+  if (codePointLen > maxLength) {
+    return { ok: false, reason: 'too_long' };
+  }
+  return { ok: true, name: normalized };
+}
+
+function sanitizePersistedAnimalNameLan(rawName) {
+  if (typeof rawName !== 'string') return undefined;
+  const res = sanitizeAndValidateAnimalNameLan(rawName, MAX_ANIMAL_NAME_LENGTH);
+  return res.ok ? res.name : undefined;
+}
 
 const AVATAR_COLORS = ['#6ab06e', '#e5a93c', '#58b4d1', '#d96b6b'];
 const PARTY_MARKER_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ec4899'];
@@ -1669,6 +1700,16 @@ class OfflineLanServer {
     if (typeof data.hasSaddlebags === 'boolean') rec.hasSaddlebags = data.hasSaddlebags;
     if (typeof data.hasHalter === 'boolean') rec.hasHalter = data.hasHalter;
     if (typeof data.hasHarness === 'boolean') rec.hasHarness = data.hasHarness;
+    if (data.customName === null) {
+      delete rec.customName;
+    } else if (typeof data.customName === 'string') {
+      const sanitized = sanitizePersistedAnimalNameLan(data.customName);
+      if (sanitized) {
+        rec.customName = sanitized;
+      } else {
+        delete rec.customName;
+      }
+    }
     this.ensureLanAnimalSeats(rec);
     this.room.tamedAnimals.set(animalId, rec);
     return rec;
@@ -1972,8 +2013,10 @@ class OfflineLanServer {
       if (Array.isArray(savedState.tamedAnimals)) {
         for (const ta of savedState.tamedAnimals) {
           if (ta && typeof ta.id === 'string' && ta.id) {
+            const cleanedCustomName = sanitizePersistedAnimalNameLan(ta.customName);
             tamedAnimals.set(ta.id, {
               ...ta,
+              ...(cleanedCustomName ? { customName: cleanedCustomName } : {}),
               capacity: getLanAnimalSeatCapacity(ta.species || ''),
               driverPlayerId: null,
               riderPlayerId: null,
@@ -4166,6 +4209,87 @@ class OfflineLanServer {
             }, null);
             break;
           }
+        } else if (eventName === 'ANIMAL_RENAME') {
+          const aid = typeof eventData.animalId === 'string' ? eventData.animalId.trim().slice(0, 64) : '';
+          const existingAnimal = aid ? this.room.tamedAnimals?.get(aid) : null;
+          const sendRenameRejected = (reason) => {
+            this.sendTo(playerId, 'GAME_EVENT', {
+              event: 'ANIMAL_RENAME_REJECTED',
+              data: {
+                animalId: aid,
+                reason,
+                restoredName: existingAnimal?.customName ?? null,
+              },
+              actorId: playerId,
+              serverTimestamp: now,
+            });
+          };
+
+          if (player.isDead || !aid) {
+            sendRenameRejected(player.isDead ? 'PLAYER_DEAD' : 'INVALID_ANIMAL');
+            return;
+          }
+          if (existingAnimal) {
+            if (!existingAnimal.ownershipState || existingAnimal.ownershipState === 'wild') {
+              sendRenameRejected('wild');
+              return;
+            }
+            if (existingAnimal.ownerPlayerId !== playerId) {
+              sendRenameRejected('not_owner');
+              return;
+            }
+            const pPos = player.position || { x: 0, y: 0, z: 4 };
+            if (Math.hypot((existingAnimal.x ?? 0) - pPos.x, (existingAnimal.z ?? 0) - pPos.z) > 14) {
+              sendRenameRejected('too_far');
+              return;
+            }
+          } else {
+            const incomingOwnership =
+              typeof eventData.ownershipState === 'string' ? eventData.ownershipState : 'wild';
+            const incomingOwner =
+              typeof eventData.ownerPlayerId === 'string' ? eventData.ownerPlayerId : null;
+            if (incomingOwnership === 'wild' || incomingOwner !== playerId) {
+              sendRenameRejected(incomingOwnership === 'wild' ? 'wild' : 'not_owner');
+              return;
+            }
+          }
+
+          const isClear = eventData.clear === true || eventData.customName === null;
+          let validatedName;
+          if (!isClear) {
+            const validation = sanitizeAndValidateAnimalNameLan(
+              eventData.customName,
+              MAX_ANIMAL_NAME_LENGTH,
+            );
+            if (!validation.ok) {
+              sendRenameRejected(validation.reason);
+              return;
+            }
+            validatedName = validation.name;
+          }
+
+          const rec = existingAnimal || this.upsertLanTamedAnimal(aid, eventData, playerId);
+          if (!rec) {
+            sendRenameRejected('INVALID_ANIMAL');
+            return;
+          }
+          if (isClear) {
+            delete rec.customName;
+          } else {
+            rec.customName = validatedName;
+          }
+          this.broadcast('GAME_EVENT', playerId, {
+            event: 'ANIMAL_RENAME',
+            data: {
+              animalId: rec.id,
+              species: rec.species,
+              customName: rec.customName ?? null,
+              clear: isClear,
+            },
+            actorId: playerId,
+            serverTimestamp: now,
+          }, playerId);
+          break;
         }
 
         this.recordWorldStateGameEvent(eventName, eventData, playerId, now);

@@ -812,6 +812,25 @@ export function renderItemIcon(
           <circle cx="16.5" cy="17" r="2.3" />
         </svg>
       );
+    case 'nametag':
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          className={`${className} text-[#e5a93c]`}
+          fill="currentColor"
+          fillOpacity="0.22"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M5.5 7.5A2.5 2.5 0 0 1 8 5h4.2c.6 0 1.2.25 1.6.7l5.3 5.3a2 2 0 0 1 0 2.8l-4.9 4.9a2 2 0 0 1-2.8 0L6.1 13.4A2 2 0 0 1 5.5 12V7.5Z" />
+          <circle cx="9.2" cy="9.2" r="1.2" fill="currentColor" />
+          <path d="M3.5 4.5 7.5 8.5" strokeWidth="1.5" />
+          <path d="m11.5 14.5 3-3" strokeOpacity="0.85" />
+        </svg>
+      );
     default:
       return <Backpack className={`${className} text-[#d6e3d8]`} />;
   }

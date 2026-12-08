@@ -81,7 +81,8 @@ export type ItemIconKey =
   | 'rope_lead'
   | 'saddle'
   | 'saddlebags'
-  | 'cart';
+  | 'cart'
+  | 'nametag';
 
 export interface ItemEquipStats {
   maxHealthBonus?: number;

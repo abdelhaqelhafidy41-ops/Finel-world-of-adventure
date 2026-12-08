@@ -11,6 +11,7 @@ import {
 } from '../world/WorldPlacementValidator';
 import { sampleWalkableBridgeHeight } from '../world/BridgeSystem';
 import type { WorldEntitySnapshot } from '../../../shared/multiplayerProtocol';
+import { sanitizePersistedAnimalName } from '../../../shared/animalNaming';
 import {
   canAnimalBeFed,
   getAnimalDefinition,
@@ -848,6 +849,9 @@ export abstract class Animal {
     vz?: number;
     animState?: string;
     grounded?: boolean;
+    customName?: string | null;
+    ownershipState?: string;
+    ownerPlayerId?: string | null;
   }): void {
     if (delta.isDead && !this.isDead) {
       this.applyAuthoritativeHealth(0, delta.maxHp ?? this.maxHp, true);
@@ -856,6 +860,28 @@ export abstract class Animal {
         this.locomotionCtrl.hurtTimer = 0.34;
       }
       this.hp = Math.max(0, Math.min(this.maxHp, delta.hp));
+    }
+
+    if (
+      delta.ownershipState === 'wild' ||
+      delta.ownershipState === 'tamed' ||
+      delta.ownershipState === 'owned'
+    ) {
+      this.ownershipState = delta.ownershipState;
+    }
+    if (delta.ownerPlayerId !== undefined) {
+      this.ownerPlayerId =
+        typeof delta.ownerPlayerId === 'string' && delta.ownerPlayerId.length > 0
+          ? delta.ownerPlayerId
+          : null;
+    }
+    if (delta.customName !== undefined) {
+      if (delta.customName === null) {
+        this.customName = undefined;
+      } else {
+        const clean = sanitizePersistedAnimalName(delta.customName);
+        this.customName = clean;
+      }
     }
 
     const groundY = groundHeightAt(delta.x, delta.z);
