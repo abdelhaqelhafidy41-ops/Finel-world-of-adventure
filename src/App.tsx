@@ -88,7 +88,8 @@ import {
 import { UpdateNotificationModal } from './components/menu/UpdateNotificationModal';
 import {
   checkForAppUpdate,
-  suppressUpdateVersion,
+  dismissUpdateVersion,
+  markUpdateDialogShownForVersion,
   type AppUpdateInfo,
 } from './game/settings/AppUpdateService';
 import {
@@ -358,8 +359,9 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    void checkForAppUpdate({ timeoutMs: 4000 }).then((res) => {
+    void checkForAppUpdate({ timeoutMs: 5000 }).then((res) => {
       if (!cancelled && res.hasUpdate && res.updateInfo) {
+        markUpdateDialogShownForVersion(res.updateInfo.latestVersion);
         setAvailableUpdate(res.updateInfo);
       }
     });
@@ -3016,9 +3018,18 @@ export default function App() {
         <UpdateNotificationModal
           lang={language}
           updateInfo={availableUpdate}
-          onClose={() => setAvailableUpdate(null)}
-          onDontShowAgain={(version) => {
-            suppressUpdateVersion(version);
+          onClose={(dontShowAgain) => {
+            if (dontShowAgain) {
+              dismissUpdateVersion(availableUpdate.latestVersion);
+            }
+            markUpdateDialogShownForVersion(availableUpdate.latestVersion);
+            setAvailableUpdate(null);
+          }}
+          onUpdate={(dontShowAgain) => {
+            if (dontShowAgain) {
+              dismissUpdateVersion(availableUpdate.latestVersion);
+            }
+            markUpdateDialogShownForVersion(availableUpdate.latestVersion);
             setAvailableUpdate(null);
           }}
         />

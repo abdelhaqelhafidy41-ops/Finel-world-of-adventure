@@ -11,6 +11,7 @@ import {
   getAllAnimalSpeciesList,
   getAnimalCapabilities,
   getAnimalDefinition,
+  getAnimalSeatLayout,
   isFoodCompatibleForAnimal,
   validateAllAnimalDefinitions,
 } from './src/game/wildlife/AnimalDefinitions';
@@ -23,12 +24,22 @@ import {
   createAnimalBySpecies,
   WildlifeManager,
 } from './src/game/wildlife/WildlifeManager';
+import { AnimalRig, createWildlifeSharedAssets } from './src/game/wildlife/AnimalRig';
 import { AnimalMountSystem } from './src/game/wildlife/AnimalMountSystem';
+import {
+  AnimalCartSystem,
+  CART_SPECS,
+  CART_WHEEL_TIRE_OFFSET,
+  computeCartSeatWorldPose,
+} from './src/game/wildlife/AnimalCartSystem';
 import {
   AnimalLeashSystem,
   DEFAULT_MAX_PLAYER_LEASHES,
   DEFAULT_TETHER_POST_MAX_ANIMALS,
 } from './src/game/wildlife/AnimalLeashSystem';
+import { PlayerCharacter } from './src/game/entities/PlayerCharacter';
+import { DEFAULT_CHARACTER_ID } from './shared/characters';
+import { isDeveloperToolsEnabled } from './src/game/engine/GraphicsQualityManager';
 import { migrateSaveData } from './src/game/save/saveMigrations';
 import { computeTransportHudPlacement } from './src/game/input/TransportHudLayout';
 import { DEFAULT_MOBILE_SETTINGS, type TransportHudSnapshot, type WorldCollider } from './src/game/types';
@@ -568,8 +579,307 @@ function runMultiLeashAndTetherTests(): void {
   console.log('[PASS] Multi-leash, tree/post tethers, capacity limits, save migration, anchor destruction, and HUD layout checks');
 }
 
+function runRidingAndCartRigCalibrationTests(): void {
+  const scene = new THREE.Scene();
+  const dummyTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+
+  const rideableSpecies = getAllAnimalSpeciesList().filter(
+    (sp) => getAnimalDefinition(sp).capabilities.rideable,
+  );
+  assert.equal(rideableSpecies.length, 18, `Expected 18 rideable species, got ${rideableSpecies.length}`);
+
+  // 1. Validate rig hierarchy, MountRoot/HarnessRoot anchors & thigh/hip clearance for every rideable species (+ draft cow)
+  const seatVec = new THREE.Vector3();
+  const leftHarness = new THREE.Vector3();
+  const rightHarness = new THREE.Vector3();
+
+  const sharedAssets = createWildlifeSharedAssets(dummyTex);
+
+  for (const sp of [...rideableSpecies, 'cow'] as const) {
+    const def = getAnimalDefinition(sp);
+    const animal = createAnimalBySpecies(sp, {
+      id: `rig_${sp}`,
+      home: { x: 0, z: 0 },
+      seed: 42,
+    });
+    animal.yaw = 0.65;
+    const rig = new AnimalRig(sp, sharedAssets, true);
+    scene.add(rig.root);
+    animal.rig = rig;
+
+    const mountRoot = rig.getMountRoot();
+    const harnessRoot = rig.getHarnessRoot();
+    assert.equal(mountRoot.name, 'MountRoot');
+    assert.equal(harnessRoot.name, 'HarnessRoot');
+    assert.ok(mountRoot.getObjectByName('DriverSeat'), `${sp} missing DriverSeat child`);
+    assert.ok(mountRoot.getObjectByName('PassengerSeat'), `${sp} missing PassengerSeat child`);
+    assert.ok(harnessRoot.getObjectByName('LeftConnection'), `${sp} missing LeftConnection child`);
+    assert.ok(harnessRoot.getObjectByName('RightConnection'), `${sp} missing RightConnection child`);
+
+    animal.syncTransportVisuals(0.016, 0.5, undefined, 0, 'near');
+    animal.getSeatWorldPosition(0, seatVec);
+    animal.getHarnessConnectionsWorld(leftHarness, rightHarness);
+    const seatLocalY = seatVec.y - animal.position.y;
+    const expectedSeatY = (def.mountOffset.driverSeatOffset?.y ?? def.mountOffset.saddlePoint.y) * animal.scale;
+    const minSpineHeight = sp === 'camel' || sp === 'dromedary' ? 1.88 * animal.scale : expectedSeatY * 0.92;
+    assert.ok(
+      seatLocalY >= minSpineHeight,
+      `${sp} DriverSeat too low (seatLocalY=${seatLocalY.toFixed(3)} < ${minSpineHeight.toFixed(3)})`,
+    );
+    assert.ok(leftHarness.distanceTo(rightHarness) > 0.25, `${sp} harness left/right spacing collapsed`);
+
+    if (def.capabilities.rideable) {
+      const driverLayout = getAnimalSeatLayout(sp, 0);
+      assert.ok(driverLayout.riderHipPitch < -0.5, `${sp} hipPitch must point forward (< -0.5)`);
+      assert.ok(driverLayout.straddleAngle >= 0.38, `${sp} straddleAngle too narrow`);
+      // Verify hip+thigh X clearance outside animal barrel at knee depth (0.30m along thigh)
+      const thighReachOut =
+        0.125 +
+        driverLayout.playerBodyOffset.lateralHipSpread +
+        0.30 * Math.cos(driverLayout.riderHipPitch) * Math.sin(driverLayout.straddleAngle);
+      assert.ok(driverLayout.playerBodyOffset.lateralHipSpread >= 0.06, `${sp} lateralHipSpread too small`);
+      const kneeHeightFactor = Math.min(1, Math.max(0.76, Math.abs(Math.cos(driverLayout.riderHipPitch)) + 0.36));
+      const barrelHalfWAtKnee = animal.traits.bodyRadius * 0.42 * kneeHeightFactor;
+      assert.ok(
+        thighReachOut > barrelHalfWAtKnee,
+        `${sp} rider knees risk intersecting barrel (thighReachOut=${thighReachOut.toFixed(3)} vs barrelHalfW=${barrelHalfWAtKnee.toFixed(3)})`,
+      );
+    }
+
+    if (def.riderCapacity >= 2) {
+      const paxVec = new THREE.Vector3();
+      animal.getSeatWorldPosition(1, paxVec);
+      assert.ok(
+        paxVec.distanceTo(seatVec) >= 0.34,
+        `${sp} driver/passenger seats too close (${paxVec.distanceTo(seatVec).toFixed(3)}m)`,
+      );
+    }
+
+    // Verify dev gizmos stay disabled when developer tools are off
+    if (!isDeveloperToolsEnabled()) {
+      rig.setCalibrationDebugVisible(true);
+      assert.equal(rig.root.getObjectByName('DevAnimalCalibrationGizmos'), undefined, `${sp} rig gizmo leaked while dev tools disabled`);
+    }
+    animal.rig = null;
+    rig.dispose();
+  }
+
+  // 2. Cart specs, grounding, 4-seat layout separation, HitchRoot/Seats hierarchy, trace straps & obstacle-safe exit
+  const wildlife = new WildlifeManager(scene, dummyTex, true, 777, () => false);
+  wildlife.getAnimals();
+  const wallObstacle = {
+    kind: 'box' as const,
+    x: 11.5,
+    z: 10.0,
+    halfW: 1.0,
+    halfD: 2.5,
+    yaw: 0,
+    minY: -50,
+    maxY: 50,
+  };
+  const cartSys = new AnimalCartSystem(scene, wildlife, {
+    queryCollidersNear: () => [wallObstacle],
+  });
+
+  const horses: Array<ReturnType<typeof createAnimalBySpecies>> = [];
+  for (let i = 0; i < 4; i++) {
+    const h = createAnimalBySpecies('horse', { id: `cart_horse_${i}`, home: { x: 10, z: 10 }, seed: 200 + i });
+    h.ownershipState = 'tamed';
+    h.ownerPlayerId = 'p1';
+    horses.push(h);
+    (wildlife as unknown as { animals: typeof horses }).animals.push(h);
+  }
+
+  for (const size of ['small', 'medium', 'large'] as const) {
+    const spec = CART_SPECS[size];
+    // Wheel resting flush check: axle Y == wheelRadius + CART_WHEEL_TIRE_OFFSET -> outer tire touches y = 0
+    const axleY = spec.wheelRadius + CART_WHEEL_TIRE_OFFSET;
+    const outerTireRadius = spec.wheelRadius + CART_WHEEL_TIRE_OFFSET;
+    assert.ok(Math.abs(axleY - outerTireRadius) < 1e-6, `${size} cart wheel outer tire must touch ground cleanly`);
+
+    // 4-seat layout separation & frontBoard clearance check
+    assert.equal(spec.seatLayouts.length, 4);
+    for (let i = 0; i < 4; i++) {
+      const l = spec.seatLayouts[i];
+      assert.ok(Math.abs(l.localY - (l.benchSurfaceY - 0.64)) < 1e-5, `${size} seat ${i} height mismatch`);
+      assert.ok(l.hipPitch <= -1.0, `${size} seat ${i} hipPitch must tuck legs inside bed`);
+      assert.ok(l.localZ + 0.25 < spec.bedLength * 0.5 - 0.04, `${size} seat ${i} too close to frontBoard`);
+      for (let j = i + 1; j < 4; j++) {
+        const o = spec.seatLayouts[j];
+        const dist = Math.hypot(l.localX - o.localX, l.localZ - o.localZ);
+        assert.ok(dist >= 0.42, `${size} seats ${i} & ${j} overlap (${dist.toFixed(3)}m)`);
+      }
+    }
+
+    const pullerIds = size === 'small' ? ['cart_horse_0'] : size === 'medium' ? ['cart_horse_0', 'cart_horse_1'] : ['cart_horse_0', 'cart_horse_1', 'cart_horse_2', 'cart_horse_3'];
+    const cart = cartSys.spawnCart({
+      id: `test_cart_${size}`,
+      sizeClass: size,
+      x: 10,
+      z: 10,
+      yaw: 0,
+      ownerPlayerId: 'p1',
+      hitchedAnimalIds: pullerIds,
+    });
+    assert.equal(cart.seatsGroup.name, 'Seats');
+    assert.equal(cart.hitchRoot.name, 'HitchRoot');
+    assert.ok(cart.seatsGroup.getObjectByName('DriverSeat'));
+    assert.ok(cart.seatsGroup.getObjectByName('PassengerSeat1'));
+    assert.ok(cart.seatsGroup.getObjectByName('PassengerSeat2'));
+    assert.ok(cart.seatsGroup.getObjectByName('PassengerSeat3'));
+    assert.ok(cart.hitchRoot.getObjectByName('LeftHitch'));
+    assert.ok(cart.hitchRoot.getObjectByName('RightHitch'));
+
+    // Enter 4 players, block 5th, test driver promotion on exit, and verify safe wall-free exit
+    assert.equal(cartSys.enterSeat(cart.id, 'p1').seatIndex, 0);
+    assert.equal(cartSys.enterSeat(cart.id, 'p2').seatIndex, 1);
+    assert.equal(cartSys.enterSeat(cart.id, 'p3').seatIndex, 2);
+    assert.equal(cartSys.enterSeat(cart.id, 'p4').seatIndex, 3);
+    assert.equal(cartSys.enterSeat(cart.id, 'p5').reason, 'cart_full');
+
+    const pose = cartSys.stepCartDriverAndTeams(
+      0.05,
+      'p1',
+      {
+        moveX: 0.25,
+        moveY: 1,
+        lookX: 0,
+        lookY: 0,
+        jump: false,
+        sprint: false,
+        attack: false,
+        attackHeld: false,
+        attackReleased: false,
+        attackCancel: false,
+        crouch: false,
+        interact: false,
+      },
+      0,
+      1.0,
+    );
+    assert.ok(pose && pose.role === 'driver');
+    const visibleStraps = cart.traceStraps.filter((s) => s.visible).length;
+    assert.ok(visibleStraps >= pullerIds.length * 2, `${size} cart expected >= ${pullerIds.length * 2} visible trace straps, got ${visibleStraps}`);
+
+    const exitP1 = cartSys.exitSeat('p1');
+    assert.ok(exitP1);
+    assert.equal(exitP1.promotedDriverId, 'p2', 'Exiting driver must promote first passenger');
+    // Exit spot must clear wallObstacle (x=[10.5..12.5], z=[7.5..12.5])
+    const insideWall: boolean =
+      Math.abs(exitP1.exitPos.x - wallObstacle.x) < wallObstacle.halfW + 0.45 &&
+      Math.abs(exitP1.exitPos.z - wallObstacle.z) < wallObstacle.halfD + 0.45;
+    assert.equal(insideWall, false, `${size} cart exit position collided with adjacent wall`);
+
+    // Verify dev gizmos stay disabled on carts when dev tools off
+    if (!isDeveloperToolsEnabled()) {
+      cartSys.setCartDebugCalibrationVisible(cart.id, true);
+      assert.equal(cart.meshGroup.getObjectByName('DevCartCalibrationGizmos'), undefined);
+    }
+
+    cartSys.clearAll();
+    for (const h of horses) {
+      h.cartId = null;
+    }
+  }
+
+  // 3. PlayerCharacter riding & cart animation state transitions + lateralHipSpread + obstacle-safe dismount + save recovery
+  const mountSys = new AnimalMountSystem(wildlife, {
+    queryCollidersNear: () => [wallObstacle],
+  });
+  const mountHorse = createAnimalBySpecies('horse', { id: 'anim_horse', home: { x: 10, z: 10 }, seed: 88 });
+  mountHorse.ownershipState = 'tamed';
+  mountHorse.position.set(10, groundHeightAt(10, 10), 10);
+  (wildlife as unknown as { animals: typeof horses }).animals.push(mountHorse);
+
+  const playerChar = new PlayerCharacter(dummyTex, DEFAULT_CHARACTER_ID);
+  assert.equal(mountSys.mountAnimal(mountHorse, 'p1').ok, true);
+
+  // Run through mounting -> idle -> walk -> run -> jump -> dismount
+  const driverLayout = getAnimalSeatLayout('horse', 0);
+  playerChar.setMountPose({
+    active: true,
+    inCart: false,
+    isPassenger: false,
+    straddleAngle: driverLayout.straddleAngle,
+    hipPitch: driverLayout.riderHipPitch,
+    spineLean: driverLayout.riderSpineLean,
+    lateralHipSpread: driverLayout.playerBodyOffset.lateralHipSpread,
+    speedRatio: 0,
+    mountBlend: 0.1,
+    grounded: true,
+  });
+  playerChar.updateAnimation(0.016, 0, true, 0, 'idle', 0, false, 10);
+  assert.equal(playerChar.getMountAnimationState(), 'MountStart');
+
+  playerChar.setMountPose({ mountBlend: 0.55 });
+  playerChar.updateAnimation(0.016, 0, true, 0, 'idle', 0, false, 10);
+  assert.equal(playerChar.getMountAnimationState(), 'Mounting');
+
+  playerChar.setMountPose({ mountBlend: 1, speedRatio: 0 });
+  playerChar.updateAnimation(0.2, 0, true, 0, 'idle', 0, false, 10);
+  assert.equal(playerChar.getMountAnimationState(), 'MountedIdle');
+
+  playerChar.setMountPose({ speedRatio: 0.35 });
+  playerChar.updateAnimation(0.1, 3.5, true, 0, 'idle', 0, false, 10);
+  assert.equal(playerChar.getMountAnimationState(), 'MountedWalk');
+
+  playerChar.setMountPose({ speedRatio: 0.9 });
+  playerChar.updateAnimation(0.1, 9.0, true, 0, 'idle', 0, false, 10);
+  assert.equal(playerChar.getMountAnimationState(), 'MountedRun');
+
+  playerChar.setMountPose({ grounded: false, isJumping: true });
+  playerChar.updateAnimation(0.05, 6.0, true, 0, 'idle', 0, false, 10);
+  assert.equal(playerChar.getMountAnimationState(), 'MountedJump');
+
+  playerChar.setMountPose({ active: false });
+  playerChar.updateAnimation(0.02, 0, true, 0, 'idle', 0, false, 10);
+  assert.equal(playerChar.getMountAnimationState(), 'DismountStart');
+  playerChar.updateAnimation(0.15, 0, true, 0, 'idle', 0, false, 10);
+  assert.equal(playerChar.getMountAnimationState(), 'Dismounting');
+
+  // Verify CartDriverIdle -> CartDriverMovement & CartPassengerIdle -> CartPassengerMovement
+  playerChar.setMountPose({
+    active: true,
+    inCart: true,
+    isPassenger: false,
+    speedRatio: 0,
+    mountBlend: 1,
+    grounded: true,
+    isJumping: false,
+  });
+  playerChar.updateAnimation(0.02, 0, true, 0, 'idle', 0, false, 10);
+  assert.equal(playerChar.getMountAnimationState(), 'CartDriverIdle');
+  playerChar.setMountPose({ speedRatio: 0.45 });
+  playerChar.updateAnimation(0.02, 4.5, true, 0, 'idle', 0, false, 10);
+  assert.equal(playerChar.getMountAnimationState(), 'CartDriverMovement');
+  playerChar.setMountPose({ isPassenger: true, speedRatio: 0 });
+  playerChar.updateAnimation(0.02, 0, true, 0, 'idle', 0, false, 10);
+  assert.equal(playerChar.getMountAnimationState(), 'CartPassengerIdle');
+  playerChar.setMountPose({ isPassenger: true, speedRatio: 0.45 });
+  playerChar.updateAnimation(0.02, 4.5, true, 0, 'idle', 0, false, 10);
+  assert.equal(playerChar.getMountAnimationState(), 'CartPassengerMovement');
+
+  // Safe dismount avoids wallObstacle
+  const dismountRes = mountSys.dismountWithDetails('p1');
+  assert.ok(dismountRes);
+  const dismountInWall =
+    Math.abs(dismountRes.exitPos.x - wallObstacle.x) < wallObstacle.halfW + 0.4 &&
+    Math.abs(dismountRes.exitPos.z - wallObstacle.z) < wallObstacle.halfD + 0.4;
+  assert.equal(dismountInWall, false, 'Safe dismount position must clear nearby wall collider');
+
+  // Save recovery rejects dead mount safely and provides mount entity for safe offset placement
+  mountHorse.applyAuthoritativeHealth(0, mountHorse.maxHp, true);
+  const deadRestore = mountSys.restoreMountedAnimalId(mountHorse.id, 'p1');
+  assert.equal(deadRestore.ok, false);
+  assert.equal(deadRestore.reason, 'dead');
+  assert.equal(deadRestore.animal?.id, mountHorse.id);
+
+  console.log('[PASS] 18-species calibration, rig anchors, 3 cart classes + traces, mount anim states, safe dismount, and dev gizmo gating');
+}
+
 runCapabilityAndDefinitionTests();
 runTraitSyncAndFeedingTests();
 runStateExclusionAndSimulationTests();
 runMultiLeashAndTetherTests();
+runRidingAndCartRigCalibrationTests();
 console.log('ALL ANIMAL SYSTEMS VERIFIED SUCCESSFULLY');

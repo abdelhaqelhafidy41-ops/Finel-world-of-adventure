@@ -1,0 +1,553 @@
+import assert from 'node:assert/strict';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+
+import {
+  DISMISSED_UPDATE_VERSIONS_KEY,
+  GITHUB_RELEASES_API_URL,
+  LAST_UPDATE_CHECK_TIMESTAMP_KEY,
+  OFFICIAL_RELEASES_URL,
+  UPDATE_CHECK_INTERVAL_MS,
+  checkForAppUpdate,
+  compareSemver,
+  dismissUpdateVersion,
+  formatGitHubReleaseSummary,
+  getDismissedUpdateVersions,
+  getLastUpdateCheckTimestamp,
+  getSessionShownUpdateVersion,
+  markUpdateDialogShownForVersion,
+  normalizeSemver,
+  parseGitHubLatestRelease,
+  resetSessionUpdateDialogState,
+  resolveGitHubReleaseUpdateUrl,
+  sanitizeTrustedGitHubUrl,
+  shouldPerformUpdateCheck,
+  shouldShowUpdateNotification,
+  type UpdateStorageAdapter,
+} from './src/game/settings/AppUpdateService';
+import { UpdateNotificationModal } from './src/components/menu/UpdateNotificationModal';
+
+function createMemoryStorage(initial: Record<string, string> = {}): UpdateStorageAdapter {
+  const map = new Map<string, string>(Object.entries(initial));
+  return {
+    getItem(key: string): string | null {
+      return map.get(key) ?? null;
+    },
+    setItem(key: string, value: string): void {
+      map.set(key, value);
+    },
+  };
+}
+
+function createThrowingStorage(): UpdateStorageAdapter {
+  return {
+    getItem(): string | null {
+      throw new Error('SecurityError: storage access denied');
+    },
+    setItem(): void {
+      throw new Error('QuotaExceededError: storage blocked');
+    },
+  };
+}
+
+function makeGitHubReleaseJson(
+  tagName: string,
+  options?: {
+    draft?: boolean;
+    prerelease?: boolean;
+    htmlUrl?: string;
+    body?: string;
+    assets?: Array<{ name: string; browser_download_url: string }>;
+  },
+) {
+  return {
+    tag_name: tagName,
+    name: `World of Adventure ${tagName}`,
+    draft: options?.draft ?? false,
+    prerelease: options?.prerelease ?? false,
+    html_url:
+      options?.htmlUrl ??
+      `https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/tag/${tagName}`,
+    body:
+      options?.body ??
+      `## New features\n- Improved animal riding & carts\n## Bug fixes\n- Stability fixes`,
+    assets: options?.assets ?? [
+      {
+        name: `World-of-Adventure-${tagName}.apk`,
+        browser_download_url: `https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/download/${tagName}/World-of-Adventure-${tagName}.apk`,
+      },
+      {
+        name: `World-of-Adventure-${tagName}.aab`,
+        browser_download_url: `https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/download/${tagName}/World-of-Adventure-${tagName}.aab`,
+      },
+      {
+        name: `World-of-Adventure-${tagName}-Windows-Setup.exe`,
+        browser_download_url: `https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/download/${tagName}/World-of-Adventure-${tagName}-Windows-Setup.exe`,
+      },
+      {
+        name: `World-of-Adventure-${tagName}-Windows-Portable.exe`,
+        browser_download_url: `https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/download/${tagName}/World-of-Adventure-${tagName}-Windows-Portable.exe`,
+      },
+    ],
+  };
+}
+
+function createMockFetch(
+  handler: (url: string, init?: RequestInit) => Promise<Response> | Response,
+): typeof fetch {
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    return handler(url, init);
+  }) as typeof fetch;
+}
+
+async function run(): Promise<void> {
+  const BASE_TIME = Date.UTC(2026, 11, 1, 12, 0, 0);
+
+  // Test 1: Official GitHub Releases URL verification
+  assert.equal(
+    GITHUB_RELEASES_API_URL,
+    'https://api.github.com/repos/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/latest',
+  );
+
+  // Test 2 & 5: Semver parsing, "v"-prefix normalization, and numeric ordering
+  assert.equal(normalizeSemver('v1.1.34'), '1.1.34');
+  assert.equal(normalizeSemver('1.1.34'), '1.1.34');
+  assert.equal(normalizeSemver('V1.2.0'), '1.2.0');
+  assert.equal(normalizeSemver('invalid'), null);
+  assert.equal(compareSemver('1.1.10', '1.1.9'), 1);
+  assert.equal(compareSemver('1.1.9', '1.1.10'), -1);
+  assert.equal(compareSemver('1.1.34', '1.1.33'), 1);
+  assert.equal(compareSemver('1.2.0', '1.1.34'), 1);
+  assert.equal(compareSemver('v1.1.34', '1.1.34'), 0);
+
+  // Test 1 (Update available when GitHub release is newer)
+  {
+    resetSessionUpdateDialogState();
+    const storage = createMemoryStorage();
+    let fetchedUrl = '';
+    const fetchFn = createMockFetch((url) => {
+      fetchedUrl = url;
+      return new Response(JSON.stringify(makeGitHubReleaseJson('v1.1.34')), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const res = await checkForAppUpdate({
+      installedVersion: '1.1.33',
+      platform: 'web',
+      storage,
+      nowMs: BASE_TIME,
+      fetchFn,
+    });
+
+    assert.equal(fetchedUrl, GITHUB_RELEASES_API_URL);
+    assert.equal(res.status, 'update_available');
+    assert.equal(res.hasUpdate, true);
+    assert.equal(res.updateInfo?.installedVersion, '1.1.33');
+    assert.equal(res.updateInfo?.latestVersion, '1.1.34');
+    assert.equal(getLastUpdateCheckTimestamp(storage), BASE_TIME);
+  }
+
+  // Test 2 & 3 (Up to date when equal or installed is newer)
+  {
+    const fetch134 = createMockFetch(() =>
+      new Response(JSON.stringify(makeGitHubReleaseJson('v1.1.34')), { status: 200 }),
+    );
+
+    const equalRes = await checkForAppUpdate({
+      installedVersion: '1.1.34',
+      platform: 'web',
+      storage: createMemoryStorage(),
+      nowMs: BASE_TIME,
+      fetchFn: fetch134,
+    });
+    assert.equal(equalRes.status, 'up_to_date');
+    assert.equal(equalRes.hasUpdate, false);
+
+    const newerLocalRes = await checkForAppUpdate({
+      installedVersion: '1.1.35',
+      platform: 'web',
+      storage: createMemoryStorage(),
+      nowMs: BASE_TIME,
+      fetchFn: fetch134,
+    });
+    assert.equal(newerLocalRes.status, 'up_to_date');
+    assert.equal(newerLocalRes.hasUpdate, false);
+  }
+
+  // Test 4: Dynamic future releases (v1.1.35, v1.2.0, v2.0.0) detected with zero code changes
+  for (const futureTag of ['v1.1.35', 'v1.2.0', 'v2.0.0']) {
+    const res = await checkForAppUpdate({
+      installedVersion: '1.1.34',
+      platform: 'web',
+      storage: createMemoryStorage(),
+      nowMs: BASE_TIME,
+      fetchFn: createMockFetch(() =>
+        new Response(JSON.stringify(makeGitHubReleaseJson(futureTag)), { status: 200 }),
+      ),
+    });
+    assert.equal(res.status, 'update_available');
+    assert.equal(res.updateInfo?.latestVersion, normalizeSemver(futureTag));
+  }
+
+  // Test 6, 7, 8: 24-hour check throttle persistence across restarts
+  {
+    const storage = createMemoryStorage();
+    let fetchCount = 0;
+    const fetchFn = createMockFetch(() => {
+      fetchCount += 1;
+      return new Response(JSON.stringify(makeGitHubReleaseJson('v1.1.34')), { status: 200 });
+    });
+
+    assert.equal(shouldPerformUpdateCheck(BASE_TIME, storage), true);
+
+    // First launch -> fetches
+    const first = await checkForAppUpdate({
+      installedVersion: '1.1.33',
+      platform: 'web',
+      storage,
+      nowMs: BASE_TIME,
+      fetchFn,
+    });
+    assert.equal(first.status, 'update_available');
+    assert.equal(fetchCount, 1);
+    assert.equal(storage.getItem(LAST_UPDATE_CHECK_TIMESTAMP_KEY), String(BASE_TIME));
+
+    // Relaunch 12 hours later (< 24h) -> throttled, zero network calls
+    const twelveHoursLater = BASE_TIME + 12 * 60 * 60 * 1000;
+    assert.equal(shouldPerformUpdateCheck(twelveHoursLater, storage), false);
+    const throttled = await checkForAppUpdate({
+      installedVersion: '1.1.33',
+      platform: 'web',
+      storage,
+      nowMs: twelveHoursLater,
+      fetchFn,
+    });
+    assert.equal(throttled.status, 'throttled');
+    assert.equal(throttled.hasUpdate, false);
+    assert.equal(fetchCount, 1);
+
+    // Relaunch 23h 59m 59s later -> still throttled
+    const almost24h = BASE_TIME + UPDATE_CHECK_INTERVAL_MS - 1;
+    assert.equal(shouldPerformUpdateCheck(almost24h, storage), false);
+
+    // Relaunch >= 24h -> checks again & updates timestamp
+    const at24h = BASE_TIME + UPDATE_CHECK_INTERVAL_MS;
+    assert.equal(shouldPerformUpdateCheck(at24h, storage), true);
+    const second = await checkForAppUpdate({
+      installedVersion: '1.1.33',
+      platform: 'web',
+      storage,
+      nowMs: at24h,
+      fetchFn,
+    });
+    assert.equal(second.status, 'update_available');
+    assert.equal(fetchCount, 2);
+    assert.equal(getLastUpdateCheckTimestamp(storage), at24h);
+  }
+
+  // Test 9: Offline mode -> does NOT call fetch & does NOT update lastUpdateCheckTimestamp
+  {
+    const storage = createMemoryStorage();
+    let fetchCalled = false;
+    const res = await checkForAppUpdate({
+      installedVersion: '1.1.33',
+      platform: 'web',
+      online: false,
+      storage,
+      nowMs: BASE_TIME,
+      fetchFn: createMockFetch(() => {
+        fetchCalled = true;
+        return new Response('{}', { status: 200 });
+      }),
+    });
+    assert.equal(res.status, 'offline');
+    assert.equal(res.hasUpdate, false);
+    assert.equal(fetchCalled, false);
+    assert.equal(getLastUpdateCheckTimestamp(storage), null);
+  }
+
+  // Test 10: Network timeout / AbortError -> silently unavailable & timestamp NOT updated
+  {
+    const storage = createMemoryStorage();
+    const res = await checkForAppUpdate({
+      installedVersion: '1.1.33',
+      platform: 'web',
+      storage,
+      nowMs: BASE_TIME,
+      timeoutMs: 25,
+      fetchFn: createMockFetch((_url, init) => {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('The operation was aborted.', 'AbortError'));
+          });
+        });
+      }),
+    });
+    assert.equal(res.status, 'unavailable');
+    assert.equal(res.hasUpdate, false);
+    assert.equal(getLastUpdateCheckTimestamp(storage), null);
+  }
+
+  // Test 11: HTTP 403 rate limit & HTTP 500 -> silently unavailable & timestamp NOT updated
+  for (const status of [403, 404, 429, 500]) {
+    const storage = createMemoryStorage();
+    const res = await checkForAppUpdate({
+      installedVersion: '1.1.33',
+      platform: 'web',
+      storage,
+      nowMs: BASE_TIME,
+      fetchFn: createMockFetch(() => new Response('Rate limited or error', { status })),
+    });
+    assert.equal(res.status, 'unavailable');
+    assert.equal(res.hasUpdate, false);
+    assert.equal(getLastUpdateCheckTimestamp(storage), null);
+  }
+
+  // Test 12: Malformed JSON, missing tag_name, draft, prerelease -> ignored safely
+  for (const rawBody of [
+    'not-json{',
+    JSON.stringify([]),
+    JSON.stringify({}),
+    JSON.stringify({ tag_name: 'nightly' }),
+    JSON.stringify(makeGitHubReleaseJson('v1.1.34', { draft: true })),
+    JSON.stringify(makeGitHubReleaseJson('v1.1.34-rc.1', { prerelease: true })),
+  ]) {
+    const storage = createMemoryStorage();
+    const res = await checkForAppUpdate({
+      installedVersion: '1.1.33',
+      platform: 'web',
+      storage,
+      nowMs: BASE_TIME,
+      fetchFn: createMockFetch(() => new Response(rawBody, { status: 200 })),
+    });
+    assert.equal(res.status, 'unavailable');
+    assert.equal(res.hasUpdate, false);
+    assert.equal(getLastUpdateCheckTimestamp(storage), null);
+  }
+
+  // Test 13 & 14: Per-version dismissal ("Don't show this again") vs future release
+  {
+    const storage = createMemoryStorage();
+    dismissUpdateVersion('1.1.34', storage);
+    assert.deepEqual(getDismissedUpdateVersions(storage), ['1.1.34']);
+    assert.equal(
+      storage.getItem(DISMISSED_UPDATE_VERSIONS_KEY),
+      JSON.stringify(['1.1.34']),
+    );
+
+    // Same release v1.1.34 even after 24h -> suppressed
+    const suppressed134 = await checkForAppUpdate({
+      installedVersion: '1.1.33',
+      platform: 'web',
+      storage,
+      nowMs: BASE_TIME,
+      fetchFn: createMockFetch(() =>
+        new Response(JSON.stringify(makeGitHubReleaseJson('v1.1.34')), { status: 200 }),
+      ),
+    });
+    assert.equal(suppressed134.status, 'suppressed');
+    assert.equal(suppressed134.hasUpdate, false);
+
+    // Newer release v1.1.35 after 24h -> MUST notify because only 1.1.34 was dismissed
+    const laterTime = BASE_TIME + UPDATE_CHECK_INTERVAL_MS;
+    const notify135 = await checkForAppUpdate({
+      installedVersion: '1.1.33',
+      platform: 'web',
+      storage,
+      nowMs: laterTime,
+      fetchFn: createMockFetch(() =>
+        new Response(JSON.stringify(makeGitHubReleaseJson('v1.1.35')), { status: 200 }),
+      ),
+    });
+    assert.equal(notify135.status, 'update_available');
+    assert.equal(notify135.hasUpdate, true);
+    assert.equal(notify135.updateInfo?.latestVersion, '1.1.35');
+  }
+
+  // Test 15: Close without checking box -> session suppression only; notifies on next restart
+  {
+    resetSessionUpdateDialogState();
+    const storage = createMemoryStorage();
+    const fetch134 = createMockFetch(() =>
+      new Response(JSON.stringify(makeGitHubReleaseJson('v1.1.34')), { status: 200 }),
+    );
+
+    const first = await checkForAppUpdate({
+      installedVersion: '1.1.33',
+      platform: 'web',
+      storage,
+      nowMs: BASE_TIME,
+      fetchFn: fetch134,
+    });
+    assert.equal(first.status, 'update_available');
+
+    // User clicks Close without checking "Don't show this again"
+    markUpdateDialogShownForVersion('1.1.34');
+    assert.equal(getSessionShownUpdateVersion(), '1.1.34');
+    assert.deepEqual(getDismissedUpdateVersions(storage), []);
+
+    // Same session (even forced check) -> does not reopen
+    const sameSession = await checkForAppUpdate({
+      installedVersion: '1.1.33',
+      platform: 'web',
+      storage,
+      nowMs: BASE_TIME,
+      force: true,
+      fetchFn: fetch134,
+    });
+    assert.equal(sameSession.status, 'suppressed');
+
+    // Simulated app restart (session reset) + 24h elapsed -> notifies again
+    resetSessionUpdateDialogState();
+    const nextRestart = await checkForAppUpdate({
+      installedVersion: '1.1.33',
+      platform: 'web',
+      storage,
+      nowMs: BASE_TIME + UPDATE_CHECK_INTERVAL_MS,
+      fetchFn: fetch134,
+    });
+    assert.equal(nextRestart.status, 'update_available');
+    assert.equal(nextRestart.updateInfo?.latestVersion, '1.1.34');
+  }
+
+  // Test 16, 17, 18, 19, 20: Platform-aware asset selection + fallbacks
+  {
+    const fullRelease = parseGitHubLatestRelease(makeGitHubReleaseJson('v1.1.34'));
+    assert.ok(fullRelease);
+    assert.equal(
+      resolveGitHubReleaseUpdateUrl(fullRelease, 'android'),
+      'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/download/v1.1.34/World-of-Adventure-v1.1.34.apk',
+    );
+    assert.equal(
+      resolveGitHubReleaseUpdateUrl(fullRelease, 'windows'),
+      'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/download/v1.1.34/World-of-Adventure-v1.1.34-Windows-Setup.exe',
+    );
+    assert.equal(
+      resolveGitHubReleaseUpdateUrl(fullRelease, 'web'),
+      'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/tag/v1.1.34',
+    );
+
+    // Windows portable fallback when Setup EXE is missing
+    const portableOnlyRelease = parseGitHubLatestRelease(
+      makeGitHubReleaseJson('v1.1.34', {
+        assets: [
+          {
+            name: 'World-of-Adventure-v1.1.34-Windows-Portable.exe',
+            browser_download_url:
+              'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/download/v1.1.34/World-of-Adventure-v1.1.34-Windows-Portable.exe',
+          },
+        ],
+      }),
+    );
+    assert.ok(portableOnlyRelease);
+    assert.equal(
+      resolveGitHubReleaseUpdateUrl(portableOnlyRelease, 'windows'),
+      'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/download/v1.1.34/World-of-Adventure-v1.1.34-Windows-Portable.exe',
+    );
+
+    // Missing assets -> falls back safely to official release page on both Android & Windows
+    const noAssetRelease = parseGitHubLatestRelease(
+      makeGitHubReleaseJson('v1.1.34', { assets: [] }),
+    );
+    assert.ok(noAssetRelease);
+    assert.equal(
+      resolveGitHubReleaseUpdateUrl(noAssetRelease, 'android'),
+      'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/tag/v1.1.34',
+    );
+    assert.equal(
+      resolveGitHubReleaseUpdateUrl(noAssetRelease, 'windows'),
+      'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/tag/v1.1.34',
+    );
+  }
+
+  // Test 21: Security URL validation & HTML sanitization
+  {
+    assert.equal(sanitizeTrustedGitHubUrl('https://evil.example.com/payload.apk'), null);
+    assert.equal(sanitizeTrustedGitHubUrl('http://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/latest'), null);
+    assert.equal(sanitizeTrustedGitHubUrl('javascript:alert(1)'), null);
+    assert.equal(sanitizeTrustedGitHubUrl('https://github.com/other-user/other-repo/releases/latest'), null);
+    assert.equal(
+      sanitizeTrustedGitHubUrl('https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/tag/v1.1.34'),
+      'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/tag/v1.1.34',
+    );
+    assert.equal(
+      sanitizeTrustedGitHubUrl('https://objects.githubusercontent.com/github-production-release-asset/12345'),
+      'https://objects.githubusercontent.com/github-production-release-asset/12345',
+    );
+
+    const poisonedRelease = parseGitHubLatestRelease(
+      makeGitHubReleaseJson('v1.1.34', {
+        htmlUrl: 'https://evil.example.com/phishing',
+        body: '<script>alert(1)</script>\n## New features\n- Added <b>cozy roofs</b>',
+        assets: [
+          {
+            name: 'World-of-Adventure-v1.1.34.apk',
+            browser_download_url: 'https://evil.example.com/malware.apk',
+          },
+        ],
+      }),
+    );
+    assert.ok(poisonedRelease);
+    assert.equal(poisonedRelease.htmlUrl, OFFICIAL_RELEASES_URL);
+    assert.equal(resolveGitHubReleaseUpdateUrl(poisonedRelease, 'android'), OFFICIAL_RELEASES_URL);
+    assert.ok(!poisonedRelease.releaseNotesSummary?.includes('<script>'));
+    assert.ok(poisonedRelease.releaseNotesSummary?.includes('Added cozy roofs'));
+    assert.equal(formatGitHubReleaseSummary('   '), null);
+  }
+
+  // Test 22: Restricted storage resilience + UI dialog rendering (RTL Arabic & LTR English)
+  {
+    const brokenStorage = createThrowingStorage();
+    const res = await checkForAppUpdate({
+      installedVersion: '1.1.33',
+      platform: 'web',
+      storage: brokenStorage,
+      nowMs: BASE_TIME,
+      fetchFn: createMockFetch(() =>
+        new Response(JSON.stringify(makeGitHubReleaseJson('v1.1.34')), { status: 200 }),
+      ),
+    });
+    assert.equal(res.status, 'update_available');
+    assert.ok(res.updateInfo);
+
+    // Pure helper verification
+    assert.equal(shouldShowUpdateNotification('1.1.33', '1.1.34', ['1.1.34'], null), false);
+    assert.equal(shouldShowUpdateNotification('1.1.33', '1.1.35', ['1.1.34'], null), true);
+    assert.equal(shouldShowUpdateNotification('1.1.33', '1.1.35', [], '1.1.35'), false);
+
+    // Render Arabic (RTL) and English (LTR) modals safely
+    const htmlAr = renderToStaticMarkup(
+      React.createElement(UpdateNotificationModal, {
+        lang: 'ar',
+        updateInfo: res.updateInfo,
+        onClose: () => {},
+      }),
+    );
+    assert.ok(htmlAr.includes('dir="rtl"'));
+    assert.ok(htmlAr.includes('v1.1.33'));
+    assert.ok(htmlAr.includes('v1.1.34'));
+    assert.ok(htmlAr.includes('type="checkbox"'));
+    assert.ok(htmlAr.includes('تحديث جديد متوفر!'));
+
+    const htmlEn = renderToStaticMarkup(
+      React.createElement(UpdateNotificationModal, {
+        lang: 'en',
+        updateInfo: res.updateInfo,
+        onClose: () => {},
+      }),
+    );
+    assert.ok(htmlEn.includes('dir="ltr"'));
+    assert.ok(htmlEn.includes('New update available!'));
+    assert.ok(htmlEn.includes("Don&#x27;t show this again") || htmlEn.includes("Don't show this again"));
+  }
+
+  console.log('ALL 22 UPDATE NOTIFICATION VERIFICATION TESTS PASSED!');
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

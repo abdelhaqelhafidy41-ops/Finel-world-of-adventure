@@ -26,6 +26,7 @@ const OVERRIDE_ITEM_WEIGHT_KG: Record<string, number> = {
   'berries': 0.15,
   'rope-lead': 0.6,
   'tether-post': 3.5,
+  'animal-name-tag': 0.25,
   'saddle': 4.5,
   'saddlebags': 2.8,
   'small-cart': 18.0,

@@ -99,6 +99,7 @@ import type { Animal, AnimalPackSlot } from '../wildlife/Animal';
 import {
   canAnimalBeFed,
   getAnimalDefinition,
+  getAnimalSeatLayout,
   isFoodCompatibleForAnimal,
 } from '../wildlife/AnimalDefinitions';
 import { AnimalMountSystem } from '../wildlife/AnimalMountSystem';
@@ -544,6 +545,7 @@ export class GameEngine {
   private lastSyncedWeatherState = '';
   private transportVehicleSyncTimer = 0;
   private readonly _remoteSeatPosScratch = new THREE.Vector3();
+  private readonly _dismountFromScratch = new THREE.Vector3();
   private worldSettingsPermission: WorldSettingsPermission = 'HOST_ONLY';
   private lastInteractedBed: { id: string; x: number; z: number } | null = null;
   private hasAppliedInitialSpawnSnapshot = false;
@@ -7017,11 +7019,21 @@ export class GameEngine {
                 ? authIdx
                 : 0;
           animal.getSeatWorldPosition(seatIdx, this._remoteSeatPosScratch);
+          const seatLayout = getAnimalSeatLayout(animal.species, seatIdx);
           return {
             x: this._remoteSeatPosScratch.x,
-            y: this._remoteSeatPosScratch.y - 0.62,
+            y: this._remoteSeatPosScratch.y - 0.64,
             z: this._remoteSeatPosScratch.z,
             yaw: animal.yaw,
+            straddleAngle: seatLayout.straddleAngle,
+            hipPitch: seatLayout.riderHipPitch,
+            spineLean: seatLayout.riderSpineLean,
+            lateralHipSpread: seatLayout.playerBodyOffset.lateralHipSpread * animal.scale,
+            seatRotationX: seatLayout.seatRotation.x,
+            mountPitch: animal.locomotionCtrl.terrainPitch,
+            mountRoll: animal.locomotionCtrl.terrainRoll,
+            mountTurnRate: animal.locomotionCtrl.visualTurnRate,
+            landingCompression: animal.locomotionCtrl.landingCompression,
           };
         }
       }
@@ -7041,6 +7053,15 @@ export class GameEngine {
             y: pose.position.y,
             z: pose.position.z,
             yaw: pose.yaw,
+            straddleAngle: pose.layout.straddleAngle,
+            hipPitch: pose.layout.hipPitch,
+            spineLean: pose.layout.spineLean,
+            lateralHipSpread: 0,
+            seatRotationX: 0,
+            mountPitch: cart.pitch,
+            mountRoll: cart.roll,
+            mountTurnRate: 0,
+            landingCompression: 0,
           };
         }
       }
@@ -8978,8 +8999,19 @@ export class GameEngine {
         inventory: sc.inventory,
       });
     }
-    if (data.world.mountedAnimalId) {
-      this.animalMountSystem?.restoreMountedAnimalId(data.world.mountedAnimalId, restorePid);
+    if (data.world.mountedAnimalId && this.animalMountSystem) {
+      const mountRestore = this.animalMountSystem.restoreMountedAnimalId(
+        data.world.mountedAnimalId,
+        restorePid,
+      );
+      if (!mountRestore.ok && mountRestore.animal) {
+        const safePos = this.animalMountSystem.computeSafeDismountPosition(
+          mountRestore.animal,
+          0,
+        );
+        this.controller.position.copy(safePos);
+        this.controller.velocity.set(0, 0, 0);
+      }
     }
     this.animalCartSystem?.resolveSavedEntitiesClearance();
     if (data.world.worldLeashes && data.world.worldLeashes.length > 0) {
@@ -9002,8 +9034,19 @@ export class GameEngine {
     }
     if (data.world.drivenCartId && this.animalCartSystem) {
       const drivenCart = this.animalCartSystem.getCartById(data.world.drivenCartId);
-      if (drivenCart && drivenCart.hitchedAnimalIds.length > 0) {
-        this.animalCartSystem.enterDriverSeat(drivenCart.id, restorePid);
+      if (drivenCart) {
+        let entered = false;
+        if (drivenCart.hitchedAnimalIds.length > 0) {
+          entered = this.animalCartSystem.enterDriverSeat(drivenCart.id, restorePid).ok;
+          if (!entered) {
+            entered = this.animalCartSystem.enterSeat(drivenCart.id, restorePid).ok;
+          }
+        }
+        if (!entered) {
+          const safeExit = this.animalCartSystem.computeSafeExitPosition(drivenCart, 0);
+          this.controller.position.copy(safeExit);
+          this.controller.velocity.set(0, 0, 0);
+        }
       }
     }
     this.world.npcs.restoreSaveNpcStates(data.world.npcStates ?? []);
@@ -10987,6 +11030,9 @@ export class GameEngine {
           straddleAngle: mountPose.straddleAngle,
           hipPitch: mountPose.hipPitch,
           spineLean: mountPose.spineLean,
+          lateralHipSpread: mountPose.lateralHipSpread,
+          seatRotationX: mountPose.seatRotationX,
+          isJumping: !mountPose.grounded,
           cameraEyeLift: mountPose.cameraEyeLift,
           cameraDistanceFactor: mountPose.cameraDistanceFactor,
           mountPitch: mountPose.mountPitch,
@@ -13857,9 +13903,10 @@ export class GameEngine {
     if (seatedCart && this.animalCartSystem) {
       const exitRes = this.animalCartSystem.exitSeat(pid);
       if (exitRes) {
-        this.controller.clearMountedPose();
+        this._dismountFromScratch.copy(this.controller.position);
         this.controller.position.copy(exitRes.exitPos);
         this.controller.velocity.set(0, 0, 0);
+        this.controller.clearMountedPose(this._dismountFromScratch);
         if (this.multiplayerSessionActive && !this.isApplyingRemoteWorldEvent) {
           this.multiplayerService?.sendGameEvent('CART_EXIT_REQUEST', {
             cartId: exitRes.cart.id,
@@ -13881,9 +13928,10 @@ export class GameEngine {
       if (dismountRes) {
         const nextDriver = dismountRes.animal.getDriverPlayerId();
         dismountRes.animal.isRemotelyDrivenMount = Boolean(nextDriver && nextDriver !== pid);
-        this.controller.clearMountedPose();
+        this._dismountFromScratch.copy(this.controller.position);
         this.controller.position.copy(dismountRes.exitPos);
         this.controller.velocity.set(0, 0, 0);
+        this.controller.clearMountedPose(this._dismountFromScratch);
         if (this.multiplayerSessionActive && !this.isApplyingRemoteWorldEvent) {
           this.multiplayerService?.sendGameEvent('DISMOUNT_REQUEST', {
             animalId: dismountRes.animal.id,
@@ -14030,7 +14078,13 @@ export class GameEngine {
       }
       return false;
     }
+    const releasedHeld = this.animalLeashSystem?.releaseAllForPlayer(pid) ?? [];
     if (this.multiplayerSessionActive && !this.isApplyingRemoteWorldEvent) {
+      if (releasedHeld.length > 0) {
+        this.multiplayerService?.sendGameEvent('ANIMAL_RELEASE_ALL', {
+          releasedAnimalIdsJson: JSON.stringify(releasedHeld.map((a) => a.id)),
+        });
+      }
       this.multiplayerService?.sendGameEvent('CART_ENTER_REQUEST', {
         cartId: cart.id,
         x: Math.round(cart.position.x * 1000) / 1000,

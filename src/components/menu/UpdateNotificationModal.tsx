@@ -1,27 +1,41 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ArrowDownToLine, ExternalLink, X } from 'lucide-react';
 import { UI_TEXT, type Language } from '../../game/i18n/translations';
 import type { AppUpdateInfo } from '../../game/settings/AppUpdateService';
+import { openSafeExternalUrl } from '../../utils/platformExit';
 
 interface UpdateNotificationModalProps {
   lang: Language;
   updateInfo: AppUpdateInfo;
-  onClose: () => void;
-  onDontShowAgain: (version: string) => void;
+  onClose: (dontShowAgain: boolean) => void;
+  onUpdate?: (dontShowAgain: boolean) => void;
+  onOpenUrl?: (url: string) => Promise<boolean> | boolean;
 }
 
 export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = ({
   lang,
   updateInfo,
   onClose,
-  onDontShowAgain,
+  onUpdate,
+  onOpenUrl = openSafeExternalUrl,
 }) => {
+  const [dontShowAgain, setDontShowAgain] = useState(false);
   const t = UI_TEXT[lang];
   const isRtl = lang === 'ar';
-  const description =
-    lang === 'ar'
-      ? updateInfo.releaseNotes.ar || t.updateAvailableBody
-      : updateInfo.releaseNotes.en || t.updateAvailableBody;
+  const releaseSummary = updateInfo.releaseNotesSummary?.trim() || '';
+
+  const handleClose = () => {
+    onClose(dontShowAgain);
+  };
+
+  const handleUpdateClick = async () => {
+    await onOpenUrl(updateInfo.updateUrl);
+    if (onUpdate) {
+      onUpdate(dontShowAgain);
+    } else {
+      onClose(dontShowAgain);
+    }
+  };
 
   return (
     <div
@@ -33,7 +47,7 @@ export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = (
     >
       <div
         dir={isRtl ? 'rtl' : 'ltr'}
-        className="woa-surface w-full max-w-sm rounded-2xl bg-[#101c16] border border-[#2d4638] p-4 sm:p-5 text-[#f1f5ee] shadow-2xl"
+        className="woa-surface w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-2xl bg-[#101c16] border border-[#2d4638] p-4 sm:p-5 text-[#f1f5ee] shadow-2xl"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
@@ -49,14 +63,14 @@ export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = (
                 {t.updateAvailableTitle}
               </h2>
               <p className="mt-1 text-xs sm:text-sm text-[#c4d5c4] leading-relaxed">
-                {description}
+                {t.updateAvailableBody}
               </p>
             </div>
           </div>
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             aria-label={t.updateCloseBtn}
             data-testid="update-modal-close-x"
             className="min-w-[36px] min-h-[36px] rounded-lg bg-[#192b22] hover:bg-[#233a2e] border border-[#2f493b] flex items-center justify-center shrink-0 text-[#c9d9ca] cursor-pointer"
@@ -73,6 +87,7 @@ export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = (
             </div>
             <div
               dir="ltr"
+              data-testid="update-current-version"
               className="mt-0.5 font-mono-num text-xs sm:text-sm font-semibold text-[#dce6dc] text-start"
             >
               v{updateInfo.installedVersion}
@@ -84,6 +99,7 @@ export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = (
             </div>
             <div
               dir="ltr"
+              data-testid="update-new-version"
               className="mt-0.5 font-mono-num text-xs sm:text-sm font-bold text-[#f5c76b] text-start"
             >
               v{updateInfo.latestVersion}
@@ -91,36 +107,60 @@ export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = (
           </div>
         </div>
 
-        {/* Primary & Secondary Actions */}
-        <div className="mt-4 flex flex-col gap-2">
-          <div className="flex flex-col sm:flex-row gap-2">
-            <a
-              href={updateInfo.updateUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid="update-now-btn"
-              className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#e5a93c] hover:bg-[#eeb750] active:scale-[0.98] text-[#111914] font-display font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shadow-md transition-colors cursor-pointer"
+        {/* Release Notes Summary (safe plain text only) */}
+        {releaseSummary && (
+          <div
+            data-testid="update-release-notes"
+            className="mt-3 rounded-xl bg-[#14221a] border border-[#253b2e] px-3 py-2.5 text-start"
+          >
+            <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wide text-[#9cb4a2]">
+              {t.updateReleaseNotesLabel}
+            </div>
+            <p
+              dir="auto"
+              className="mt-1 max-h-24 overflow-y-auto text-[11px] sm:text-xs text-[#d5e2d5] leading-relaxed break-words"
             >
-              <span>{t.updateNowBtn}</span>
-              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-            </a>
-            <button
-              type="button"
-              onClick={onClose}
-              data-testid="update-close-btn"
-              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#192b22] hover:bg-[#233a2e] border border-[#2f493b] text-xs sm:text-sm font-medium text-[#e4ece1] transition-colors cursor-pointer"
-            >
-              {t.updateCloseBtn}
-            </button>
+              {releaseSummary}
+            </p>
           </div>
+        )}
 
+        {/* Don't Show Again Checkbox */}
+        <label
+          htmlFor="update-dont-show-again-checkbox"
+          className="mt-3.5 flex items-center gap-2.5 min-h-[36px] px-1 py-1 rounded-lg hover:bg-[#16261d]/70 cursor-pointer select-none"
+        >
+          <input
+            id="update-dont-show-again-checkbox"
+            type="checkbox"
+            checked={dontShowAgain}
+            onChange={(e) => setDontShowAgain(e.target.checked)}
+            data-testid="update-dont-show-again-checkbox"
+            className="w-4 h-4 rounded border-[#3d5e4b] bg-[#15241c] text-[#e5a93c] accent-[#e5a93c] cursor-pointer shrink-0"
+          />
+          <span className="text-xs sm:text-[13px] text-[#b9cbbd]">
+            {t.updateDontShowAgainBtn}
+          </span>
+        </label>
+
+        {/* Primary & Secondary Actions */}
+        <div className="mt-3 flex flex-col sm:flex-row gap-2">
           <button
             type="button"
-            onClick={() => onDontShowAgain(updateInfo.latestVersion)}
-            data-testid="update-dont-show-again-btn"
-            className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-transparent hover:bg-[#16261d] text-[11px] sm:text-xs font-medium text-[#9cb2a0] hover:text-[#dce6dc] transition-colors cursor-pointer"
+            onClick={() => void handleUpdateClick()}
+            data-testid="update-now-btn"
+            className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#e5a93c] hover:bg-[#eeb750] active:scale-[0.98] text-[#111914] font-display font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shadow-md transition-colors cursor-pointer"
           >
-            {t.updateDontShowAgainBtn}
+            <span>{t.updateNowBtn}</span>
+            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+          </button>
+          <button
+            type="button"
+            onClick={handleClose}
+            data-testid="update-close-btn"
+            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#192b22] hover:bg-[#233a2e] border border-[#2f493b] text-xs sm:text-sm font-medium text-[#e4ece1] transition-colors cursor-pointer"
+          >
+            {t.updateCloseBtn}
           </button>
         </div>
       </div>

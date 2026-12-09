@@ -1055,6 +1055,7 @@ export interface UiStrings {
   updateNowBtn: string;
   updateCloseBtn: string;
   updateDontShowAgainBtn: string;
+  updateReleaseNotesLabel: string;
   bedCannotPlaceNotice: string;
   placeBedBtn: string;
   placeStationBtn: string;
@@ -2436,7 +2437,8 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     updateNewVersionLabel: 'New Version',
     updateNowBtn: 'Update Now',
     updateCloseBtn: 'Close',
-    updateDontShowAgainBtn: "Don't show this message again",
+    updateDontShowAgainBtn: "Don't show this again",
+    updateReleaseNotesLabel: "What's new",
     bedCannotPlaceNotice: 'Cannot place bed on water or steep terrain.',
     placeBedBtn: 'Place Bed',
     placeStationBtn: 'Place Station',
@@ -3920,6 +3922,7 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     updateNowBtn: 'تحديث الآن',
     updateCloseBtn: 'إغلاق',
     updateDontShowAgainBtn: 'لا تظهر هذه الرسالة مرة أخرى',
+    updateReleaseNotesLabel: 'ما الجديد',
     bedCannotPlaceNotice: 'لا يمكن وضع السرير فوق الماء أو المنحدرات الحادة.',
     placeBedBtn: 'وضع السرير',
     placeStationBtn: 'وضع المحطة',

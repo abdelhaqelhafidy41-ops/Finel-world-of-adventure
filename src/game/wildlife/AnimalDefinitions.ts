@@ -12,10 +12,19 @@ import type {
 } from './wildlifeTypes';
 import { ANIMAL_SPECIES_INFO } from './wildlifeTypes';
 
+export interface AnimalPlayerBodyOffset {
+  x: number;
+  y: number;
+  z: number;
+  lateralHipSpread: number;
+}
+
 export interface AnimalPassengerSeatOffset {
   seatIndex: number;
   /** Local-space offset relative to animal root (before animal scale) */
   offset: { x: number; y: number; z: number };
+  seatRotation?: { x: number; y: number; z: number };
+  playerBodyOffset?: AnimalPlayerBodyOffset;
   straddleAngle?: number;
   riderHipPitch?: number;
   riderSpineLean?: number;
@@ -30,6 +39,10 @@ export interface AnimalMountOffset {
   driverSeatOffset?: { x: number; y: number; z: number };
   /** Ordered passenger seat offsets relative to animal root (before animal scale) */
   passengerSeatOffsets?: AnimalPassengerSeatOffset[];
+  /** Optional local rotation offset of rider seat anchor */
+  seatRotation?: { x: number; y: number; z: number };
+  /** Optional rider hip/pelvis clearance offsets */
+  playerBodyOffset?: AnimalPlayerBodyOffset;
   /** Hip straddle spread angle in radians (per leg) */
   straddleAngle: number;
   /** Knee/hip forward bend angle in radians while seated */
@@ -123,6 +136,8 @@ export interface AnimalDefinition {
   mountOffset: AnimalMountOffset;
   ropeAttachPoint: AnimalPoint3;
   harnessAttachPoint: AnimalPoint3;
+  harnessLeftOffset?: AnimalPoint3;
+  harnessRightOffset?: AnimalPoint3;
   animationGait: AnimalAnimationGait;
   locomotion?: AnimalLocomotionProfile;
   collisionProfile?: AnimalCollisionProfile;
@@ -326,7 +341,7 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
       passengerSeatOffsets: [
         {
           seatIndex: 1,
-          offset: { x: 0, y: 1.05, z: -0.36 },
+          offset: { x: 0, y: 1.05, z: -0.40 },
           straddleAngle: 0.38,
           riderHipPitch: -0.88,
           riderSpineLean: 0.05,
@@ -334,7 +349,7 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
           cameraDistanceFactor: 1.2,
         },
       ],
-      straddleAngle: 0.36,
+      straddleAngle: 0.4,
       riderHipPitch: -0.9,
       riderSpineLean: 0.08,
       firstPersonEyeLift: 1.7,
@@ -404,7 +419,7 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
       passengerSeatOffsets: [
         {
           seatIndex: 1,
-          offset: { x: 0, y: 1.03, z: -0.38 },
+          offset: { x: 0, y: 1.03, z: -0.40 },
           straddleAngle: 0.38,
           riderHipPitch: -0.88,
           riderSpineLean: 0.04,
@@ -412,7 +427,7 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
           cameraDistanceFactor: 1.2,
         },
       ],
-      straddleAngle: 0.36,
+      straddleAngle: 0.4,
       riderHipPitch: -0.9,
       riderSpineLean: 0.06,
       firstPersonEyeLift: 1.68,
@@ -554,23 +569,23 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     maxLeashDistance: 9.5,
     pullStrength: 1.3,
     mountOffset: {
-      saddlePoint: { x: 0, y: 1.72, z: -0.02 },
-      driverSeatOffset: { x: 0, y: 1.72, z: -0.02 },
+      saddlePoint: { x: 0, y: 1.92, z: -0.02 },
+      driverSeatOffset: { x: 0, y: 1.92, z: -0.02 },
       passengerSeatOffsets: [
         {
           seatIndex: 1,
-          offset: { x: 0, y: 1.70, z: -0.52 },
-          straddleAngle: 0.49,
+          offset: { x: 0, y: 1.88, z: -0.52 },
+          straddleAngle: 0.5,
           riderHipPitch: -0.86,
           riderSpineLean: 0.04,
-          firstPersonEyeLift: 2.35,
+          firstPersonEyeLift: 2.52,
           cameraDistanceFactor: 1.42,
         },
       ],
-      straddleAngle: 0.48,
+      straddleAngle: 0.5,
       riderHipPitch: -0.88,
       riderSpineLean: 0.06,
-      firstPersonEyeLift: 2.38,
+      firstPersonEyeLift: 2.56,
       cameraDistanceFactor: 1.38,
       dismountSideOffset: 1.55,
     },
@@ -631,23 +646,23 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     maxLeashDistance: 9.5,
     pullStrength: 1.25,
     mountOffset: {
-      saddlePoint: { x: 0, y: 1.76, z: 0.02 },
-      driverSeatOffset: { x: 0, y: 1.76, z: 0.02 },
+      saddlePoint: { x: 0, y: 1.94, z: 0.02 },
+      driverSeatOffset: { x: 0, y: 1.94, z: 0.02 },
       passengerSeatOffsets: [
         {
           seatIndex: 1,
-          offset: { x: 0, y: 1.73, z: -0.48 },
-          straddleAngle: 0.47,
+          offset: { x: 0, y: 1.88, z: -0.48 },
+          straddleAngle: 0.48,
           riderHipPitch: -0.86,
           riderSpineLean: 0.04,
-          firstPersonEyeLift: 2.38,
+          firstPersonEyeLift: 2.52,
           cameraDistanceFactor: 1.42,
         },
       ],
-      straddleAngle: 0.46,
+      straddleAngle: 0.48,
       riderHipPitch: -0.88,
       riderSpineLean: 0.05,
-      firstPersonEyeLift: 2.42,
+      firstPersonEyeLift: 2.58,
       cameraDistanceFactor: 1.38,
       dismountSideOffset: 1.55,
     },
@@ -1448,7 +1463,7 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     cartCompatibility: [],
     maxLeashDistance: 8.0,
     pullStrength: 0.45,
-    mountOffset: defaultMountOffset(0.8, 0, 0.34, 1.05),
+    mountOffset: defaultMountOffset(0.8, 0, 0.39, 1.05),
     ropeAttachPoint: { x: 0, y: 0.72, z: 0.5 },
     harnessAttachPoint: { x: 0, y: 0.58, z: 0.35 },
     animationGait: 'quadruped',
@@ -1500,7 +1515,7 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     cartCompatibility: [],
     maxLeashDistance: 8.0,
     pullStrength: 0.5,
-    mountOffset: defaultMountOffset(0.86, 0, 0.35, 1.1),
+    mountOffset: defaultMountOffset(0.86, 0, 0.4, 1.1),
     ropeAttachPoint: { x: 0, y: 0.78, z: 0.54 },
     harnessAttachPoint: { x: 0, y: 0.62, z: 0.38 },
     animationGait: 'quadruped',
@@ -2788,11 +2803,42 @@ export interface ResolvedAnimalSeatLayout {
   seatIndex: number;
   role: 'driver' | 'passenger';
   offset: AnimalPoint3;
+  seatRotation: AnimalPoint3;
+  playerBodyOffset: AnimalPlayerBodyOffset;
   straddleAngle: number;
   riderHipPitch: number;
   riderSpineLean: number;
   firstPersonEyeLift: number;
   cameraDistanceFactor: number;
+}
+
+const SPECIES_LATERAL_HIP_SPREAD: Partial<Record<AnimalSpecies, number>> = {
+  elephant: 0.36,
+  water_buffalo: 0.21,
+  musk_ox: 0.2,
+  moose: 0.2,
+  giraffe: 0.2,
+  ox: 0.19,
+  camel: 0.18,
+  bull: 0.18,
+  dromedary: 0.18,
+  elk: 0.17,
+  horse: 0.16,
+  zebra: 0.15,
+  mule: 0.14,
+  donkey: 0.13,
+  reindeer: 0.12,
+  pony: 0.11,
+  ibex: 0.08,
+  goat: 0.08,
+  cow: 0.16,
+};
+
+function defaultLateralHipSpread(species: AnimalSpecies, straddleAngle: number): number {
+  return (
+    SPECIES_LATERAL_HIP_SPREAD[species] ??
+    Math.max(0.08, Number((straddleAngle * 0.42).toFixed(3)))
+  );
 }
 
 export function getAnimalSeatLayout(
@@ -2802,11 +2848,21 @@ export function getAnimalSeatLayout(
   const def = ANIMAL_DEFINITIONS[species];
   const m = def.mountOffset;
   const driverPt = m.driverSeatOffset ?? m.saddlePoint;
+  const driverRotation = m.seatRotation ?? { x: 0, y: 0, z: 0 };
+  const driverBodyOffset: AnimalPlayerBodyOffset = m.playerBodyOffset ?? {
+    x: 0,
+    y: 0,
+    z: 0,
+    lateralHipSpread: defaultLateralHipSpread(species, m.straddleAngle),
+  };
+
   if (seatIndex <= 0) {
     return {
       seatIndex: 0,
       role: 'driver',
       offset: driverPt,
+      seatRotation: driverRotation,
+      playerBodyOffset: driverBodyOffset,
       straddleAngle: m.straddleAngle,
       riderHipPitch: m.riderHipPitch,
       riderSpineLean: m.riderSpineLean,
@@ -2817,11 +2873,19 @@ export function getAnimalSeatLayout(
   const explicit = m.passengerSeatOffsets?.find((s) => s.seatIndex === seatIndex) ??
     m.passengerSeatOffsets?.[seatIndex - 1];
   if (explicit) {
+    const paxStraddle = explicit.straddleAngle ?? m.straddleAngle;
     return {
       seatIndex,
       role: 'passenger',
       offset: explicit.offset,
-      straddleAngle: explicit.straddleAngle ?? m.straddleAngle,
+      seatRotation: explicit.seatRotation ?? driverRotation,
+      playerBodyOffset: explicit.playerBodyOffset ?? {
+        x: 0,
+        y: 0,
+        z: 0,
+        lateralHipSpread: defaultLateralHipSpread(species, paxStraddle),
+      },
+      straddleAngle: paxStraddle,
       riderHipPitch: explicit.riderHipPitch ?? m.riderHipPitch,
       riderSpineLean: explicit.riderSpineLean ?? Math.max(0.02, m.riderSpineLean * 0.5),
       firstPersonEyeLift: explicit.firstPersonEyeLift ?? m.firstPersonEyeLift,
@@ -2834,6 +2898,8 @@ export function getAnimalSeatLayout(
     seatIndex,
     role: 'passenger',
     offset: { x: driverPt.x, y: driverPt.y - 0.02, z: driverPt.z - stepBack },
+    seatRotation: driverRotation,
+    playerBodyOffset: driverBodyOffset,
     straddleAngle: m.straddleAngle,
     riderHipPitch: m.riderHipPitch,
     riderSpineLean: Math.max(0.02, m.riderSpineLean * 0.5),

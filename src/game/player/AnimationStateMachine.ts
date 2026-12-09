@@ -13,6 +13,21 @@ export interface PlayerRig {
   contactShadow: THREE.Mesh;
 }
 
+export type MountAnimationState =
+  | 'MountStart'
+  | 'Mounting'
+  | 'MountedIdle'
+  | 'MountedWalk'
+  | 'MountedRun'
+  | 'MountedJump'
+  | 'MountedTurn'
+  | 'DismountStart'
+  | 'Dismounting'
+  | 'CartDriverIdle'
+  | 'CartDriverMovement'
+  | 'CartPassengerIdle'
+  | 'CartPassengerMovement';
+
 export interface MountPoseState {
   active: boolean;
   inCart: boolean;
@@ -20,6 +35,8 @@ export interface MountPoseState {
   straddleAngle: number;
   hipPitch: number;
   spineLean: number;
+  lateralHipSpread?: number;
+  seatRotationX?: number;
   speedRatio: number;
   hasLeadRope?: boolean;
   mountPitch?: number;
@@ -27,6 +44,9 @@ export interface MountPoseState {
   mountTurnRate?: number;
   landingCompression?: number;
   mountBlend?: number;
+  grounded?: boolean;
+  verticalVel?: number;
+  isJumping?: boolean;
 }
 
 export interface PlayerAnimationContext {
@@ -102,8 +122,10 @@ export class AnimationStateMachine {
     inCart: false,
     isPassenger: false,
     straddleAngle: 0.42,
-    hipPitch: -0.92,
+    hipPitch: -0.78,
     spineLean: 0.08,
+    lateralHipSpread: 0,
+    seatRotationX: 0,
     speedRatio: 0,
     hasLeadRope: false,
     mountPitch: 0,
@@ -111,7 +133,14 @@ export class AnimationStateMachine {
     mountTurnRate: 0,
     landingCompression: 0,
     mountBlend: 1,
+    grounded: true,
+    verticalVel: 0,
+    isJumping: false,
   };
+  private mountAnimationState: MountAnimationState | null = null;
+  private wasMountedLastFrame = false;
+  private dismountBlendTimer = 0;
+  private readonly dismountBlendDuration = 0.24;
 
   constructor() {
     this.registerBuiltInHandlers();
@@ -119,7 +148,11 @@ export class AnimationStateMachine {
   }
 
   public setMountPose(pose: Partial<MountPoseState>): void {
-    this.mountPose = { ...this.mountPose, ...pose };
+    Object.assign(this.mountPose, pose);
+  }
+
+  public getMountAnimationState(): MountAnimationState | null {
+    return this.mountAnimationState;
   }
 
   public setBowChargeState(active: boolean, progress: number, aimPitch = 0): void {
@@ -374,48 +407,97 @@ export class AnimationStateMachine {
       }
     }
 
-    // Reset leg roll when dismounted; apply riding/cart seat pose when mounted
+    // Reset hip offsets / leg roll when dismounted; apply calibrated riding or cart seat pose when mounted
+    const baseHipX = 0.125;
     if (this.mountPose.active) {
+      this.wasMountedLastFrame = true;
+      this.dismountBlendTimer = 0;
+
       const upperLocked =
         this.isUpperBodyLockedByBow() ||
         this.internal.attackTimer > 0 ||
         this.internal.gatherTimer > 0;
       const mountBlend = THREE.MathUtils.clamp(this.mountPose.mountBlend ?? 1, 0, 1);
       const speedClamped = Math.min(1.4, this.mountPose.speedRatio);
+      const isPassenger = Boolean(this.mountPose.isPassenger);
+
+      if (this.mountPose.inCart) {
+        this.mountAnimationState =
+          speedClamped > 0.04
+            ? isPassenger
+              ? 'CartPassengerMovement'
+              : 'CartDriverMovement'
+            : isPassenger
+              ? 'CartPassengerIdle'
+              : 'CartDriverIdle';
+      } else if (mountBlend < 0.18) {
+        this.mountAnimationState = 'MountStart';
+      } else if (mountBlend < 0.98) {
+        this.mountAnimationState = 'Mounting';
+      } else if (this.mountPose.isJumping || this.mountPose.grounded === false) {
+        this.mountAnimationState = 'MountedJump';
+      } else if (Math.abs(this.mountPose.mountTurnRate ?? 0) > 0.45 && speedClamped < 0.14) {
+        this.mountAnimationState = 'MountedTurn';
+      } else if (speedClamped >= 0.65) {
+        this.mountAnimationState = 'MountedRun';
+      } else if (speedClamped >= 0.04) {
+        this.mountAnimationState = 'MountedWalk';
+      } else {
+        this.mountAnimationState = 'MountedIdle';
+      }
+
       const gaitFreq = 1.0 + speedClamped * 0.45;
       const saddleBounce =
         Math.sin(animPhaseOrWalk(this.internal) * gaitFreq) *
-        (this.mountPose.inCart ? 0.018 : 0.034) *
+        (this.mountPose.inCart ? 0.014 : 0.028) *
         Math.min(1.2, this.mountPose.speedRatio);
-      const landingDrop = (this.mountPose.landingCompression ?? 0) * 0.14;
-      const seatDrop = (this.mountPose.inCart ? -0.22 : -0.14) * mountBlend - landingDrop;
+      const landingDrop = (this.mountPose.landingCompression ?? 0) * 0.13;
+      const vaultSwingLift = !this.mountPose.inCart && mountBlend < 0.99
+        ? Math.sin(mountBlend * Math.PI) * 0.08
+        : 0;
+      // Seat roots are already positioned at surfaceY - 0.64 so bodyPivot y=0 aligns pelvis cleanly ON the saddle/bench
+      const seatOffset = -landingDrop + vaultSwingLift;
       rig.bodyPivot.position.y = THREE.MathUtils.damp(
         rig.bodyPivot.position.y,
-        seatDrop + saddleBounce,
-        16,
+        seatOffset + saddleBounce,
+        18,
         dt,
       );
       const mPitch = THREE.MathUtils.clamp(this.mountPose.mountPitch ?? 0, -0.45, 0.45);
       const mRoll = THREE.MathUtils.clamp(this.mountPose.mountRoll ?? 0, -0.35, 0.35);
-      const mTurn = THREE.MathUtils.clamp(-(this.mountPose.mountTurnRate ?? 0) * 0.038, -0.09, 0.09);
+      const mTurn = THREE.MathUtils.clamp(-(this.mountPose.mountTurnRate ?? 0) * 0.036, -0.09, 0.09);
       rig.bodyPivot.rotation.z = THREE.MathUtils.damp(
         rig.bodyPivot.rotation.z,
-        mTurn + mRoll * 0.25,
+        mTurn + mRoll * 0.24,
         12,
         dt,
       );
       if (!upperLocked) {
-        const isPassenger = Boolean(this.mountPose.isPassenger);
+        const seatRotX = THREE.MathUtils.clamp(this.mountPose.seatRotationX ?? 0, -0.25, 0.25);
         const lean =
+          seatRotX +
           this.mountPose.spineLean +
-          Math.min(isPassenger ? 0.1 : 0.2, this.mountPose.speedRatio * (isPassenger ? 0.08 : 0.13)) -
-          mPitch * 0.28 +
-          landingDrop * 0.55;
+          Math.min(isPassenger ? 0.08 : 0.18, this.mountPose.speedRatio * (isPassenger ? 0.06 : 0.11)) -
+          mPitch * 0.26 +
+          landingDrop * 0.45;
         rig.bodyPivot.rotation.x = THREE.MathUtils.damp(rig.bodyPivot.rotation.x, lean, 14, dt);
+
+        // Hold reins forward & slightly inward when driving/riding; relaxed lap/brace hands for passengers
         const armPitch = isPassenger
-          ? (this.mountPose.inCart ? -0.34 : -0.44)
-          : (this.mountPose.inCart ? -0.58 : -0.72);
-        const armSplay = isPassenger ? 0.18 : 0.14;
+          ? this.mountPose.inCart
+            ? -0.42
+            : -0.46
+          : this.mountPose.inCart
+            ? -0.64
+            : -0.7;
+        const leftArmRoll = isPassenger
+          ? this.mountPose.inCart
+            ? 0.08
+            : -0.14
+          : this.mountPose.inCart
+            ? 0.16
+            : 0.2;
+        const rightArmRoll = -leftArmRoll;
         rig.leftArmPivot.rotation.x = THREE.MathUtils.damp(
           rig.leftArmPivot.rotation.x,
           armPitch,
@@ -424,7 +506,7 @@ export class AnimationStateMachine {
         );
         rig.leftArmPivot.rotation.z = THREE.MathUtils.damp(
           rig.leftArmPivot.rotation.z,
-          -armSplay,
+          leftArmRoll,
           14,
           dt,
         );
@@ -437,39 +519,70 @@ export class AnimationStateMachine {
           );
           rig.rightArmPivot.rotation.z = THREE.MathUtils.damp(
             rig.rightArmPivot.rotation.z,
-            armSplay,
+            rightArmRoll,
             14,
             dt,
           );
         }
       }
-      const targetStraddle = (this.mountPose.inCart ? 0.1 : this.mountPose.straddleAngle) * mountBlend;
-      const targetHipPitch = (this.mountPose.inCart ? -1.32 : this.mountPose.hipPitch) * mountBlend;
+
+      const hipSpread = !this.mountPose.inCart
+        ? Math.max(0, this.mountPose.lateralHipSpread ?? 0) * mountBlend
+        : 0;
+      rig.leftLegPivot.position.x = THREE.MathUtils.damp(
+        rig.leftLegPivot.position.x,
+        -(baseHipX + hipSpread),
+        18,
+        dt,
+      );
+      rig.rightLegPivot.position.x = THREE.MathUtils.damp(
+        rig.rightLegPivot.position.x,
+        baseHipX + hipSpread,
+        18,
+        dt,
+      );
+
+      const targetStraddle = this.mountPose.straddleAngle * mountBlend;
+      const targetHipPitch = this.mountPose.hipPitch * mountBlend;
       rig.leftLegPivot.rotation.x = THREE.MathUtils.damp(
         rig.leftLegPivot.rotation.x,
         targetHipPitch,
-        16,
+        18,
         dt,
       );
       rig.rightLegPivot.rotation.x = THREE.MathUtils.damp(
         rig.rightLegPivot.rotation.x,
         targetHipPitch,
-        16,
+        18,
         dt,
       );
       rig.leftLegPivot.rotation.z = THREE.MathUtils.damp(
         rig.leftLegPivot.rotation.z,
         -targetStraddle,
-        16,
+        18,
         dt,
       );
       rig.rightLegPivot.rotation.z = THREE.MathUtils.damp(
         rig.rightLegPivot.rotation.z,
         targetStraddle,
-        16,
+        18,
         dt,
       );
     } else {
+      if (this.wasMountedLastFrame) {
+        this.wasMountedLastFrame = false;
+        this.dismountBlendTimer = this.dismountBlendDuration;
+      }
+      if (this.dismountBlendTimer > 0) {
+        this.dismountBlendTimer = Math.max(0, this.dismountBlendTimer - dt);
+        const ratio = this.dismountBlendTimer / this.dismountBlendDuration;
+        this.mountAnimationState = ratio > 0.55 ? 'DismountStart' : 'Dismounting';
+      } else {
+        this.mountAnimationState = null;
+      }
+
+      rig.leftLegPivot.position.x = THREE.MathUtils.damp(rig.leftLegPivot.position.x, -baseHipX, 18, dt);
+      rig.rightLegPivot.position.x = THREE.MathUtils.damp(rig.rightLegPivot.position.x, baseHipX, 18, dt);
       rig.bodyPivot.rotation.z = THREE.MathUtils.damp(rig.bodyPivot.rotation.z, 0, 14, dt);
       rig.leftLegPivot.rotation.z = THREE.MathUtils.damp(rig.leftLegPivot.rotation.z, 0, 16, dt);
       rig.rightLegPivot.rotation.z = THREE.MathUtils.damp(rig.rightLegPivot.rotation.z, 0, 16, dt);

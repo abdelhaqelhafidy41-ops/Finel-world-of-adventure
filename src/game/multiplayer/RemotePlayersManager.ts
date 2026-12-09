@@ -491,7 +491,21 @@ export class RemotePlayersManager {
     drivenCartId: string | null;
     mountSeatIndex: number | null;
     mountRole: 'driver' | 'passenger' | null;
-  }) => { x: number; y: number; z: number; yaw: number } | null;
+  }) => {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    straddleAngle?: number;
+    hipPitch?: number;
+    spineLean?: number;
+    lateralHipSpread?: number;
+    seatRotationX?: number;
+    mountPitch?: number;
+    mountRoll?: number;
+    mountTurnRate?: number;
+    landingCompression?: number;
+  } | null;
   private readonly remoteSampleScratch: InterpolatedRemoteSample = {
     x: 0,
     y: 0,
@@ -1051,8 +1065,9 @@ export class RemotePlayersManager {
       const isMountedRiding = !isDead && sample.mountPose === 'riding';
       const isDrivingCart = !isDead && sample.mountPose === 'cart';
 
+      let resolvedPose: ReturnType<NonNullable<typeof this.transportSeatPoseResolver>> = null;
       if ((isMountedRiding || isDrivingCart) && this.transportSeatPoseResolver) {
-        const resolvedPose = this.transportSeatPoseResolver({
+        resolvedPose = this.transportSeatPoseResolver({
           playerId: entity.playerId,
           mountedAnimalId: sample.mountedAnimalId,
           drivenCartId: sample.drivenCartId,
@@ -1089,9 +1104,28 @@ export class RemotePlayersManager {
               active: true,
               inCart: isDrivingCart,
               isPassenger: isPassengerRole,
-              speedRatio: Math.min(1, horizSpeed / 9.5),
+              speedRatio: Math.min(1.4, horizSpeed / 9.5),
+              straddleAngle: resolvedPose?.straddleAngle ?? (isDrivingCart ? 0.08 : 0.52),
+              hipPitch: resolvedPose?.hipPitch ?? (isDrivingCart ? -1.14 : -0.78),
+              spineLean: resolvedPose?.spineLean ?? 0.08,
+              lateralHipSpread: resolvedPose?.lateralHipSpread ?? 0,
+              seatRotationX: resolvedPose?.seatRotationX ?? 0,
+              mountPitch: resolvedPose?.mountPitch ?? 0,
+              mountRoll: resolvedPose?.mountRoll ?? 0,
+              mountTurnRate: resolvedPose?.mountTurnRate ?? 0,
+              landingCompression: resolvedPose?.landingCompression ?? 0,
+              grounded: sample.grounded,
+              isJumping: !sample.grounded && isMountedRiding,
+              mountBlend: 1,
             }
-          : { active: false, inCart: false, isPassenger: false, speedRatio: 0 },
+          : {
+              active: false,
+              inCart: false,
+              isPassenger: false,
+              lateralHipSpread: 0,
+              seatRotationX: 0,
+              speedRatio: 0,
+            },
       );
 
       entity.character.updateAnimation(

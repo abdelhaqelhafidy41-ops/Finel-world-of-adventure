@@ -14,6 +14,7 @@ import { stepAnimalStamina } from './AnimalStaminaSystem';
 import { computeCargoWeightKg } from './AnimalCargoHelper';
 import type { WildlifeManager } from './WildlifeManager';
 import type { AnimalCollisionProfile } from './wildlifeTypes';
+import { isDeveloperToolsEnabled } from '../engine/GraphicsQualityManager';
 import {
   CollisionLayer,
   type DebugContactRecord,
@@ -28,6 +29,8 @@ import {
   resolveRectYawStepWithColliders,
 } from '../physics/CollisionWorld';
 
+export const CART_WHEEL_TIRE_OFFSET = 0.066;
+
 export type CartSeatRole = 'driver' | 'passenger';
 
 export interface CartSeatLayout {
@@ -35,6 +38,7 @@ export interface CartSeatLayout {
   role: CartSeatRole;
   localX: number;
   localY: number;
+  benchSurfaceY: number;
   localZ: number;
   localYaw: number;
   straddleAngle: number;
@@ -73,8 +77,10 @@ function createFourSeatLayouts(
 ): CartSeatLayout[] {
   const bedY = wheelRadius + 0.1;
   const wallH = sizeClass === 'large' ? 0.62 : sizeClass === 'medium' ? 0.52 : 0.42;
-  const frontSeatY = bedY + wallH * 0.72 - 0.58;
-  const rearSeatY = bedY + wallH * 0.48 - 0.58;
+  const frontBenchSurfaceY = bedY + wallH * 0.72 + 0.05;
+  const rearBenchSurfaceY = bedY + wallH * 0.48 + 0.045;
+  const frontSeatY = frontBenchSurfaceY - 0.64;
+  const rearSeatY = rearBenchSurfaceY - 0.64;
   // Positioned cleanly behind the front board and ahead of rear tailgate so knees/limbs never poke through cart walls
   const frontZ = bedLength * 0.22;
   const rearZ = -bedLength * 0.27;
@@ -92,10 +98,11 @@ function createFourSeatLayouts(
       role: 'driver',
       localX: latX,
       localY: frontSeatY,
+      benchSurfaceY: frontBenchSurfaceY,
       localZ: frontZ,
       localYaw: 0,
       straddleAngle: 0.14,
-      hipPitch: 0.92,
+      hipPitch: -1.12,
       spineLean: 0.06,
       cameraEyeLift: 0.55,
       cameraDistanceFactor: distFactor,
@@ -105,10 +112,11 @@ function createFourSeatLayouts(
       role: 'passenger',
       localX: -latX,
       localY: frontSeatY,
+      benchSurfaceY: frontBenchSurfaceY,
       localZ: frontZ,
       localYaw: 0,
       straddleAngle: 0.12,
-      hipPitch: 0.94,
+      hipPitch: -1.1,
       spineLean: 0.02,
       cameraEyeLift: 0.55,
       cameraDistanceFactor: distFactor,
@@ -118,10 +126,11 @@ function createFourSeatLayouts(
       role: 'passenger',
       localX: latX,
       localY: rearSeatY,
+      benchSurfaceY: rearBenchSurfaceY,
       localZ: rearZ,
       localYaw: 0,
       straddleAngle: 0.12,
-      hipPitch: 0.95,
+      hipPitch: -1.08,
       spineLean: 0.0,
       cameraEyeLift: 0.5,
       cameraDistanceFactor: distFactor,
@@ -131,10 +140,11 @@ function createFourSeatLayouts(
       role: 'passenger',
       localX: -latX,
       localY: rearSeatY,
+      benchSurfaceY: rearBenchSurfaceY,
       localZ: rearZ,
       localYaw: 0,
       straddleAngle: 0.12,
-      hipPitch: 0.95,
+      hipPitch: -1.08,
       spineLean: 0.0,
       cameraEyeLift: 0.5,
       cameraDistanceFactor: distFactor,
@@ -225,6 +235,8 @@ export interface WorldCartEntity {
   speed: number;
   inventory: Array<AnimalPackSlot | null>;
   meshGroup: THREE.Group;
+  seatsGroup: THREE.Group;
+  hitchRoot: THREE.Group;
   wheelPivots: THREE.Group[];
   shaftGroup: THREE.Group;
   traceStraps: THREE.Mesh[];
@@ -380,13 +392,13 @@ export function computeCartSeatWorldPose(
   const target = out ?? new THREE.Vector3();
 
   // Rotate bench anchor in cart local frame so pitched and rolled slopes align cleanly
-  _seatVec.set(layout.localX, layout.localY + 0.58, layout.localZ);
+  _seatVec.set(layout.localX, layout.benchSurfaceY, layout.localZ);
   _seatEuler.set(cart.pitch, cart.yaw, cart.roll, 'YXZ');
   _seatVec.applyEuler(_seatEuler);
 
   target.set(
     cart.position.x + _seatVec.x,
-    cart.position.y + _seatVec.y - 0.58,
+    cart.position.y + _seatVec.y - 0.64,
     cart.position.z + _seatVec.z,
   );
   return {
@@ -436,6 +448,8 @@ function buildSpokedWheel(radius: number, woodMat: THREE.Material, ironMat: THRE
 
 function buildCartMesh(sizeClass: CartSizeClass): {
   group: THREE.Group;
+  seatsGroup: THREE.Group;
+  hitchRoot: THREE.Group;
   wheels: THREE.Group[];
   shafts: THREE.Group;
   traceStraps: THREE.Mesh[];
@@ -536,21 +550,22 @@ function buildCartMesh(sizeClass: CartSizeClass): {
     group.add(canopy);
   }
 
-  // Axle(s) & Spoked Wheels
+  // Axle(s) & Spoked Wheels (axle sits at wheelRadius + tire rim offset so outer tire rests flush on ground)
   const wheels: THREE.Group[] = [];
   const zAxles = sizeClass === 'large' ? [-spec.bedLength * 0.3, spec.bedLength * 0.3] : [0];
+  const axleY = spec.wheelRadius + CART_WHEEL_TIRE_OFFSET;
   for (const za of zAxles) {
     const axle = new THREE.Mesh(
       new THREE.CylinderGeometry(0.055, 0.055, spec.axleHalfWidth * 2, 8),
       ironMat,
     );
     axle.rotation.z = Math.PI / 2;
-    axle.position.set(0, spec.wheelRadius, za);
+    axle.position.set(0, axleY, za);
     group.add(axle);
 
     for (const sx of [-1, 1]) {
       const wheel = buildSpokedWheel(spec.wheelRadius, oakMat, ironMat);
-      wheel.position.set(sx * spec.axleHalfWidth, spec.wheelRadius, za);
+      wheel.position.set(sx * spec.axleHalfWidth, axleY, za);
       group.add(wheel);
       wheels.push(wheel);
     }
@@ -577,6 +592,35 @@ function buildCartMesh(sizeClass: CartSizeClass): {
   shafts.add(crossbar);
   group.add(shafts);
 
+  // Hierarchical Seats & HitchRoot anchor groups
+  const seatsGroup = new THREE.Group();
+  seatsGroup.name = 'Seats';
+  const seatNames = ['DriverSeat', 'PassengerSeat1', 'PassengerSeat2', 'PassengerSeat3'];
+  for (let i = 0; i < spec.seatLayouts.length; i++) {
+    const sl = spec.seatLayouts[i];
+    const anchor = new THREE.Object3D();
+    anchor.name = seatNames[i] ?? `PassengerSeat${i}`;
+    anchor.position.set(sl.localX, sl.benchSurfaceY, sl.localZ);
+    seatsGroup.add(anchor);
+  }
+  group.add(seatsGroup);
+
+  const crossbarLocalZ = spec.bedLength * 0.5 + crossbarZ;
+  const crossbarLocalY = bedY + 0.14;
+  const crossbarHalfW = shaftOffset * 0.95;
+
+  const hitchRoot = new THREE.Group();
+  hitchRoot.name = 'HitchRoot';
+  hitchRoot.position.set(0, crossbarLocalY, crossbarLocalZ);
+  const leftHitch = new THREE.Object3D();
+  leftHitch.name = 'LeftHitch';
+  leftHitch.position.set(-crossbarHalfW, 0, 0);
+  const rightHitch = new THREE.Object3D();
+  rightHitch.name = 'RightHitch';
+  rightHitch.position.set(crossbarHalfW, 0, 0);
+  hitchRoot.add(leftHitch, rightHitch);
+  group.add(hitchRoot);
+
   // Pooled dynamic 3D leather trace straps (2 per max puller slot) connecting shaft/crossbar to puller harnesses
   const traceStraps: THREE.Mesh[] = [];
   const strapGeo = new THREE.BoxGeometry(0.028, 0.022, 1.0);
@@ -590,12 +634,14 @@ function buildCartMesh(sizeClass: CartSizeClass): {
 
   return {
     group,
+    seatsGroup,
+    hitchRoot,
     wheels,
     shafts,
     traceStraps,
-    crossbarLocalZ: spec.bedLength * 0.5 + crossbarZ,
-    crossbarLocalY: bedY + 0.14,
-    crossbarHalfW: shaftOffset * 0.95,
+    crossbarLocalZ,
+    crossbarLocalY,
+    crossbarHalfW,
   };
 }
 
@@ -816,6 +862,8 @@ export class AnimalCartSystem {
       speed: 0,
       inventory,
       meshGroup: built.group,
+      seatsGroup: built.seatsGroup,
+      hitchRoot: built.hitchRoot,
       wheelPivots: built.wheels,
       shaftGroup: built.shafts,
       traceStraps: built.traceStraps,
@@ -1084,7 +1132,7 @@ export class AnimalCartSystem {
     }
   }
 
-  private computeSafeExitPosition(cart: WorldCartEntity, prevSeatIndex: number): THREE.Vector3 {
+  public computeSafeExitPosition(cart: WorldCartEntity, prevSeatIndex: number): THREE.Vector3 {
     const preferRight = prevSeatIndex % 2 === 0;
     const spec = CART_SPECS[cart.sizeClass];
     const sideDist = Math.max(1.38, spec.axleHalfWidth + 0.62);
@@ -2039,6 +2087,45 @@ export class AnimalCartSystem {
       this.disposeCartGroup(c.meshGroup);
     }
     this.carts.length = 0;
+  }
+
+  public setCartDebugCalibrationVisible(cartId: string, visible: boolean): void {
+    const cart = this.getCartById(cartId);
+    if (!cart) return;
+    let gizmoGroup = cart.meshGroup.getObjectByName('DevCartCalibrationGizmos') as
+      | THREE.Group
+      | undefined;
+    if (!isDeveloperToolsEnabled()) {
+      if (gizmoGroup) gizmoGroup.visible = false;
+      return;
+    }
+    if (!visible) {
+      if (gizmoGroup) gizmoGroup.visible = false;
+      return;
+    }
+    if (!gizmoGroup) {
+      gizmoGroup = new THREE.Group();
+      gizmoGroup.name = 'DevCartCalibrationGizmos';
+      const spec = CART_SPECS[cart.sizeClass];
+      const mkMarker = (color: number, radius = 0.06): THREE.Mesh =>
+        new THREE.Mesh(
+          new THREE.SphereGeometry(radius, 8, 6),
+          new THREE.MeshBasicMaterial({ color, depthTest: false }),
+        );
+      for (let i = 0; i < spec.seatLayouts.length; i++) {
+        const sl = spec.seatLayouts[i];
+        const m = mkMarker(i === 0 ? 0x22c55e : 0x38bdf8, 0.06);
+        m.position.set(sl.localX, sl.benchSurfaceY, sl.localZ);
+        gizmoGroup.add(m);
+      }
+      const hL = mkMarker(0xf59e0b, 0.05);
+      hL.position.set(-cart.crossbarHalfW, cart.crossbarLocalY, cart.crossbarLocalZ);
+      const hR = mkMarker(0xf59e0b, 0.05);
+      hR.position.set(cart.crossbarHalfW, cart.crossbarLocalY, cart.crossbarLocalZ);
+      gizmoGroup.add(hL, hR);
+      cart.meshGroup.add(gizmoGroup);
+    }
+    gizmoGroup.visible = true;
   }
 
   public dispose(): void {

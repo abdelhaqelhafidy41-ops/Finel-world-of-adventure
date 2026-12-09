@@ -8,8 +8,10 @@ import type { PlayerMovementState } from '../types';
 import {
   AnimationStateMachine,
   type GatherAnimKind,
+  type MountAnimationState,
   type MountPoseState,
 } from '../player/AnimationStateMachine';
+export type { MountAnimationState, MountPoseState };
 import { releaseCharacterMaterials } from '../characters/CharacterAssetCache';
 import {
   buildCharacterRig,
@@ -159,6 +161,10 @@ export class PlayerCharacter {
 
   public setMountPose(pose: Partial<MountPoseState>): void {
     this.anim.setMountPose(pose);
+  }
+
+  public getMountAnimationState(): MountAnimationState | null {
+    return this.anim.getMountAnimationState();
   }
 
   public getRightHandWorldPosition(out: THREE.Vector3): THREE.Vector3 {

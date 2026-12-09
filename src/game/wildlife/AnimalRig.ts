@@ -89,7 +89,12 @@ import {
   type TransportGearGeometries,
   type WaterfowlGeometries,
 } from './TransportAnimalSculptor';
-import { getAnimalDefinition, getAnimalLocomotionProfile } from './AnimalDefinitions';
+import {
+  getAnimalDefinition,
+  getAnimalLocomotionProfile,
+  getAnimalSeatLayout,
+} from './AnimalDefinitions';
+import { isDeveloperToolsEnabled } from '../engine/GraphicsQualityManager';
 import type {
   AnimalBehaviorState,
   AnimalMotionTelemetry,
@@ -1151,13 +1156,20 @@ export class AnimalRig {
   private readonly extraGroups: THREE.Group[] = [];
   private readonly shadowMesh: THREE.Mesh;
 
-  private readonly mountAnchor = new THREE.Object3D();
+  private readonly mountRoot = new THREE.Group();
+  private readonly driverSeatAnchor = new THREE.Object3D();
+  private readonly passengerSeatAnchor = new THREE.Object3D();
+  private readonly mountAnchor = this.driverSeatAnchor;
   private readonly ropeAttachAnchor = new THREE.Object3D();
-  private readonly harnessAttachAnchor = new THREE.Object3D();
+  private readonly harnessRoot = new THREE.Group();
+  private readonly harnessLeftAnchor = new THREE.Object3D();
+  private readonly harnessRightAnchor = new THREE.Object3D();
+  private readonly harnessAttachAnchor = this.harnessRoot;
   private readonly saddleGroup = new THREE.Group();
   private readonly saddlebagsGroup = new THREE.Group();
   private readonly halterGroup = new THREE.Group();
   private readonly harnessGroup = new THREE.Group();
+  private debugGizmoGroup: THREE.Group | null = null;
 
   private readonly primaryCoatMeshes: THREE.Mesh[] = [];
   private readonly accentCoatMeshes: THREE.Mesh[] = [];
@@ -1267,13 +1279,39 @@ export class AnimalRig {
 
   private setupTransportGearAndAnchors(assets: WildlifeSharedAssets, cast: boolean): void {
     const def = getAnimalDefinition(this.species);
-    this.mountAnchor.position.set(
-      def.mountOffset.saddlePoint.x,
-      def.mountOffset.saddlePoint.y,
-      def.mountOffset.saddlePoint.z,
-    );
-    this.bodyPivot.add(this.mountAnchor);
+    const driverSeat = getAnimalSeatLayout(this.species, 0);
+    const passengerSeat = getAnimalSeatLayout(this.species, 1);
 
+    this.mountRoot.name = 'MountRoot';
+    this.mountRoot.position.set(0, 0, 0);
+    this.driverSeatAnchor.name = 'DriverSeat';
+    this.driverSeatAnchor.position.set(
+      driverSeat.offset.x,
+      driverSeat.offset.y,
+      driverSeat.offset.z,
+    );
+    this.driverSeatAnchor.rotation.set(
+      driverSeat.seatRotation.x,
+      driverSeat.seatRotation.y,
+      driverSeat.seatRotation.z,
+    );
+    this.mountRoot.add(this.driverSeatAnchor);
+
+    this.passengerSeatAnchor.name = 'PassengerSeat';
+    this.passengerSeatAnchor.position.set(
+      passengerSeat.offset.x,
+      passengerSeat.offset.y,
+      passengerSeat.offset.z,
+    );
+    this.passengerSeatAnchor.rotation.set(
+      passengerSeat.seatRotation.x,
+      passengerSeat.seatRotation.y,
+      passengerSeat.seatRotation.z,
+    );
+    this.mountRoot.add(this.passengerSeatAnchor);
+    this.bodyPivot.add(this.mountRoot);
+
+    this.ropeAttachAnchor.name = 'RopeAttachAnchor';
     this.ropeAttachAnchor.position.set(
       def.ropeAttachPoint.x,
       def.ropeAttachPoint.y,
@@ -1281,12 +1319,37 @@ export class AnimalRig {
     );
     this.bodyPivot.add(this.ropeAttachAnchor);
 
-    this.harnessAttachAnchor.position.set(
+    this.harnessRoot.name = 'HarnessRoot';
+    this.harnessRoot.position.set(
       def.harnessAttachPoint.x,
       def.harnessAttachPoint.y,
       def.harnessAttachPoint.z,
     );
-    this.bodyPivot.add(this.harnessAttachAnchor);
+    const defaultLat = Math.max(0.2, Math.abs(def.harnessLeftOffset?.x ?? 0.25));
+    const leftPt = def.harnessLeftOffset ?? {
+      x: -defaultLat,
+      y: def.harnessAttachPoint.y,
+      z: def.harnessAttachPoint.z - 0.08,
+    };
+    const rightPt = def.harnessRightOffset ?? {
+      x: defaultLat,
+      y: def.harnessAttachPoint.y,
+      z: def.harnessAttachPoint.z - 0.08,
+    };
+    this.harnessLeftAnchor.name = 'LeftConnection';
+    this.harnessLeftAnchor.position.set(
+      leftPt.x - def.harnessAttachPoint.x,
+      leftPt.y - def.harnessAttachPoint.y,
+      leftPt.z - def.harnessAttachPoint.z,
+    );
+    this.harnessRightAnchor.name = 'RightConnection';
+    this.harnessRightAnchor.position.set(
+      rightPt.x - def.harnessAttachPoint.x,
+      rightPt.y - def.harnessAttachPoint.y,
+      rightPt.z - def.harnessAttachPoint.z,
+    );
+    this.harnessRoot.add(this.harnessLeftAnchor, this.harnessRightAnchor);
+    this.bodyPivot.add(this.harnessRoot);
 
     const gearScale =
       this.species === 'elephant'
@@ -1390,9 +1453,25 @@ export class AnimalRig {
     }
   }
 
+  public getMountRoot(): THREE.Group {
+    return this.mountRoot;
+  }
+
+  public getHarnessRoot(): THREE.Group {
+    return this.harnessRoot;
+  }
+
   public getWorldSaddlePoint(out: THREE.Vector3): THREE.Vector3 {
     this.root.updateMatrixWorld(true);
-    return this.mountAnchor.getWorldPosition(out);
+    return this.driverSeatAnchor.getWorldPosition(out);
+  }
+
+  public getWorldSeatPosition(seatIndex: number, out: THREE.Vector3): THREE.Vector3 {
+    this.root.updateMatrixWorld(true);
+    if (seatIndex > 0) {
+      return this.passengerSeatAnchor.getWorldPosition(out);
+    }
+    return this.driverSeatAnchor.getWorldPosition(out);
   }
 
   public getWorldRopeAttachPoint(out: THREE.Vector3): THREE.Vector3 {
@@ -1402,7 +1481,49 @@ export class AnimalRig {
 
   public getWorldHarnessAttachPoint(out: THREE.Vector3): THREE.Vector3 {
     this.root.updateMatrixWorld(true);
-    return this.harnessAttachAnchor.getWorldPosition(out);
+    return this.harnessRoot.getWorldPosition(out);
+  }
+
+  public getWorldHarnessConnections(outLeft: THREE.Vector3, outRight: THREE.Vector3): void {
+    this.root.updateMatrixWorld(true);
+    this.harnessLeftAnchor.getWorldPosition(outLeft);
+    this.harnessRightAnchor.getWorldPosition(outRight);
+  }
+
+  public setCalibrationDebugVisible(visible: boolean): void {
+    if (!isDeveloperToolsEnabled()) {
+      if (this.debugGizmoGroup) {
+        this.debugGizmoGroup.visible = false;
+      }
+      return;
+    }
+    if (!visible) {
+      if (this.debugGizmoGroup) {
+        this.debugGizmoGroup.visible = false;
+      }
+      return;
+    }
+    if (!this.debugGizmoGroup) {
+      const grp = new THREE.Group();
+      grp.name = 'DevAnimalCalibrationGizmos';
+      const mkMarker = (color: number, radius = 0.055): THREE.Mesh =>
+        new THREE.Mesh(
+          new THREE.SphereGeometry(radius, 8, 6),
+          new THREE.MeshBasicMaterial({ color, wireframe: false, depthTest: false }),
+        );
+      const drv = mkMarker(0x22c55e, 0.065);
+      drv.position.copy(this.driverSeatAnchor.position);
+      const pax = mkMarker(0x38bdf8, 0.055);
+      pax.position.copy(this.passengerSeatAnchor.position);
+      const hL = mkMarker(0xf59e0b, 0.045);
+      hL.position.copy(this.harnessRoot.position).add(this.harnessLeftAnchor.position);
+      const hR = mkMarker(0xf59e0b, 0.045);
+      hR.position.copy(this.harnessRoot.position).add(this.harnessRightAnchor.position);
+      grp.add(drv, pax, hL, hR);
+      this.bodyPivot.add(grp);
+      this.debugGizmoGroup = grp;
+    }
+    this.debugGizmoGroup.visible = true;
   }
 
   public resetPose(): void {

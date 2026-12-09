@@ -597,18 +597,19 @@ export abstract class Animal {
       this.rig.root.position.set(this.position.x, this.position.y, this.position.z);
       this.rig.root.rotation.y = this.yaw;
       this.rig.root.scale.setScalar(this.scale);
-      this.rig.getWorldSaddlePoint(out);
-      if (seatIndex > 0) {
-        const driverLayout = getAnimalSeatLayout(this.species, 0);
-        const dx = layout.offset.x - driverLayout.offset.x;
-        const dy = layout.offset.y - driverLayout.offset.y;
-        const dz = layout.offset.z - driverLayout.offset.z;
-        const sinY = Math.sin(this.yaw);
-        const cosY = Math.cos(this.yaw);
-        out.x += (dx * cosY + dz * sinY) * this.scale;
-        out.y += dy * this.scale;
-        out.z += (-dx * sinY + dz * cosY) * this.scale;
+      if (seatIndex <= 1) {
+        return this.rig.getWorldSeatPosition(seatIndex, out);
       }
+      this.rig.getWorldSeatPosition(0, out);
+      const driverLayout = getAnimalSeatLayout(this.species, 0);
+      const dx = layout.offset.x - driverLayout.offset.x;
+      const dy = layout.offset.y - driverLayout.offset.y;
+      const dz = layout.offset.z - driverLayout.offset.z;
+      const sinY = Math.sin(this.yaw);
+      const cosY = Math.cos(this.yaw);
+      out.x += (dx * cosY + dz * sinY) * this.scale;
+      out.y += dy * this.scale;
+      out.z += (-dx * sinY + dz * cosY) * this.scale;
       return out;
     }
     const sinY = Math.sin(this.yaw);
@@ -619,6 +620,39 @@ export abstract class Animal {
       this.position.z + (-layout.offset.x * sinY + layout.offset.z * cosY) * this.scale,
     );
     return out;
+  }
+
+  public getHarnessConnectionsWorld(outLeft: THREE.Vector3, outRight: THREE.Vector3): void {
+    if (this.rig) {
+      this.rig.root.position.set(this.position.x, this.position.y, this.position.z);
+      this.rig.root.rotation.y = this.yaw;
+      this.rig.root.scale.setScalar(this.scale);
+      this.rig.getWorldHarnessConnections(outLeft, outRight);
+      return;
+    }
+    const def = getAnimalDefinition(this.species);
+    const leftPt = def.harnessLeftOffset ?? {
+      x: -Math.max(0.2, Math.abs(this.traits.bodyRadius * 0.45)),
+      y: def.harnessAttachPoint.y,
+      z: def.harnessAttachPoint.z - 0.08,
+    };
+    const rightPt = def.harnessRightOffset ?? {
+      x: Math.max(0.2, Math.abs(this.traits.bodyRadius * 0.45)),
+      y: def.harnessAttachPoint.y,
+      z: def.harnessAttachPoint.z - 0.08,
+    };
+    const sinY = Math.sin(this.yaw);
+    const cosY = Math.cos(this.yaw);
+    outLeft.set(
+      this.position.x + (leftPt.x * cosY + leftPt.z * sinY) * this.scale,
+      this.position.y + leftPt.y * this.scale,
+      this.position.z + (-leftPt.x * sinY + leftPt.z * cosY) * this.scale,
+    );
+    outRight.set(
+      this.position.x + (rightPt.x * cosY + rightPt.z * sinY) * this.scale,
+      this.position.y + rightPt.y * this.scale,
+      this.position.z + (-rightPt.x * sinY + rightPt.z * cosY) * this.scale,
+    );
   }
 
   public isMature(): boolean {

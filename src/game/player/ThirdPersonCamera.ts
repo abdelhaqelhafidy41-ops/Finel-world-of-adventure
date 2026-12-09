@@ -431,7 +431,9 @@ export class ThirdPersonCamera {
 
     if (this.perspective === 'first-person') {
       const eyeHeight =
-        1.56 + (this.config.shoulderHeight - 1.55) * 0.45 + this.mountEyeLift * 0.18;
+        1.56 +
+        (this.config.shoulderHeight - 1.55) * 0.45 +
+        Math.max(0, this.mountEyeLift - 0.1) * 0.16;
       const forwardX = -Math.sin(this.yaw);
       const forwardZ = -Math.cos(this.yaw);
       const cosP = Math.cos(this.pitch);
@@ -456,7 +458,7 @@ export class ThirdPersonCamera {
     } else {
       const effectiveShoulderHeight =
         this.config.shoulderHeight +
-        this.mountEyeLift * 0.32 +
+        this.mountEyeLift * 0.34 +
         this.portraitConfig.shoulderOffsetY * portraitFactor +
         (aimingBow ? 0.08 : 0);
 

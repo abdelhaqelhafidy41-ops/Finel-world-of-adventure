@@ -168,6 +168,7 @@ export class PlayerController {
   private crouching = false;
   private sprintExhausted = false;
   private movementState: PlayerMovementState = 'idle';
+  private readonly dismountVisualOffset = new THREE.Vector3();
 
   private coyoteTimer = 0;
   private jumpBufferTimer = 0;
@@ -603,6 +604,9 @@ export class PlayerController {
       straddleAngle?: number;
       hipPitch?: number;
       spineLean?: number;
+      lateralHipSpread?: number;
+      seatRotationX?: number;
+      isJumping?: boolean;
       cameraEyeLift?: number;
       cameraDistanceFactor?: number;
       mountPitch?: number;
@@ -682,15 +686,21 @@ export class PlayerController {
     this.crouching = false;
     this.movementState = opts.speed > 0.35 ? 'walking' : 'idle';
 
+    this.dismountVisualOffset.set(0, 0, 0);
     this.character.root.position.copy(this.position);
     this.character.root.rotation.y = this.yaw;
     this.character.setMountPose({
       active: true,
       inCart: Boolean(opts.inCart),
       isPassenger: Boolean(opts.isPassenger),
-      straddleAngle: opts.straddleAngle ?? 0.42,
-      hipPitch: opts.hipPitch ?? -0.92,
+      straddleAngle: opts.straddleAngle ?? (opts.inCart ? 0.08 : 0.42),
+      hipPitch: opts.hipPitch ?? (opts.inCart ? -1.14 : -0.78),
       spineLean: opts.spineLean ?? 0.08,
+      lateralHipSpread: opts.lateralHipSpread ?? 0,
+      seatRotationX: opts.seatRotationX ?? 0,
+      grounded: opts.grounded,
+      verticalVel: opts.verticalVel ?? 0,
+      isJumping: Boolean(opts.isJumping ?? (!opts.grounded && !opts.inCart)),
       speedRatio: THREE.MathUtils.clamp(opts.speed / 10, 0, 1.5),
       hasLeadRope: Boolean(opts.hasLeadRope),
       mountPitch: opts.mountPitch ?? 0,
@@ -720,9 +730,17 @@ export class PlayerController {
     );
   }
 
-  public clearMountedPose(): void {
+  public clearMountedPose(smoothFromWorldPos?: THREE.Vector3): void {
     this.character.setMountPose({ active: false });
     this.cameraRig.setMountCameraAdjustment(0, 1);
+    if (smoothFromWorldPos) {
+      this.dismountVisualOffset.subVectors(smoothFromWorldPos, this.position);
+      if (this.dismountVisualOffset.lengthSq() > 16) {
+        this.dismountVisualOffset.set(0, 0, 0);
+      }
+    } else {
+      this.dismountVisualOffset.set(0, 0, 0);
+    }
   }
 
   public update(dt: number, input: UnifiedPlayerInput): void {
@@ -1216,7 +1234,14 @@ export class PlayerController {
     }
 
     // 12. Sync 3D Character rig, modular animation state machine, footsteps & camera
-    this.character.root.position.copy(this.position);
+    if (this.dismountVisualOffset.lengthSq() > 1e-6) {
+      const decay = Math.exp(-16 * dt);
+      this.dismountVisualOffset.multiplyScalar(decay);
+      if (this.dismountVisualOffset.lengthSq() < 1e-5) {
+        this.dismountVisualOffset.set(0, 0, 0);
+      }
+    }
+    this.character.root.position.copy(this.position).add(this.dismountVisualOffset);
     this.character.root.rotation.y = this.yaw;
 
     this.character.updateAnimation(
