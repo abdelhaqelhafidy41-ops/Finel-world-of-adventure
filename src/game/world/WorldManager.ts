@@ -597,6 +597,7 @@ export class WorldManager {
       seed,
       this.isVillageClearanceCb,
     );
+    this.wildlife.setColliderQuery(this.queryCollidersCb);
 
     onStep?.(91, 'Preparing structures...');
     this.buildings = new BuildingManager({

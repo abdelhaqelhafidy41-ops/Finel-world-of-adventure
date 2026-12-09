@@ -12,6 +12,11 @@ import {
 } from '../world/WorldPlacementValidator';
 import { resolveChunkIdAt } from '../world/WorldEntityRegistry';
 import type { WorldCollider } from '../types';
+import {
+  CollisionLayer,
+  type DynamicBoxObstacle,
+  type DynamicCircleObstacle,
+} from '../physics/CollisionWorld';
 import type { ResolvedGraphicsProfile } from '../engine/GraphicsQualityManager';
 import type {
   SyncedEntityDelta,
@@ -545,6 +550,10 @@ export class WildlifeManager {
 
   private readonly nearCandidates: Animal[] = [];
   private readonly nearbyEntryPool: NearbyAnimalEntry[] = [];
+  private readonly dynamicAnimalPool: DynamicCircleObstacle[] = [];
+  private readonly dynamicAnimalActive: DynamicCircleObstacle[] = [];
+  private queryCollidersFn: ((x: number, z: number) => WorldCollider[]) | null = null;
+  private getDynamicCartObstaclesFn: (() => readonly DynamicBoxObstacle[]) | null = null;
   private readonly animalsByChunk = new Map<string, Animal[]>();
   private readonly killedAnimalIds = new Set<string>();
   private readonly isSoftwareGl: boolean;
@@ -610,8 +619,11 @@ export class WildlifeManager {
       worldHours: 8.5,
       playerPos: new THREE.Vector3(),
       isNearPlayer: false,
-      queryCollidersNear: () => [],
+      queryCollidersNear: (x, z) => (this.queryCollidersFn ? this.queryCollidersFn(x, z) : []),
       queryNearbyAnimals: this.queryNearbyAnimals,
+      getDynamicCartObstacles: () =>
+        this.getDynamicCartObstaclesFn ? this.getDynamicCartObstaclesFn() : [],
+      getDynamicAnimalObstacles: this.getDynamicAnimalObstacles,
       isVillageClearance,
       onPredatorHitPlayer: (animalId, species, damage) => {
         this.callbacks.onPredatorHitPlayer?.(animalId, species, damage);
@@ -628,6 +640,18 @@ export class WildlifeManager {
 
     scene.add(this.rootGroup);
   }
+
+  public setColliderQuery(fn: (x: number, z: number) => WorldCollider[]): void {
+    this.queryCollidersFn = fn;
+  }
+
+  public setDynamicCartObstacleProvider(fn: () => readonly DynamicBoxObstacle[]): void {
+    this.getDynamicCartObstaclesFn = fn;
+  }
+
+  public getDynamicAnimalObstacles = (): readonly DynamicCircleObstacle[] => {
+    return this.dynamicAnimalActive;
+  };
 
   public setCallbacks(callbacks: WildlifeCallbacks): void {
     this.callbacks = callbacks;
@@ -741,6 +765,12 @@ export class WildlifeManager {
     const addAnimal = (animal: Animal) => {
       if (this.killedAnimalIds.has(animal.id)) return;
       animal.setNetworkRemoteControlled(this.networkRemoteControlled);
+      if (this.queryCollidersFn) {
+        animal.ensureSpawnClearance(
+          this.queryCollidersFn,
+          this.getDynamicCartObstaclesFn?.(),
+        );
+      }
       spawned.push(animal);
       this.animals.push(animal);
     };
@@ -1614,6 +1644,12 @@ export class WildlifeManager {
       const a = this.animals.find((item) => item.id === s.id);
       if (a) {
         a.applyPersistedSnapshot(s);
+        if (!a.isDead && this.queryCollidersFn) {
+          a.ensureSpawnClearance(
+            this.queryCollidersFn,
+            this.getDynamicCartObstaclesFn?.(),
+          );
+        }
       }
     }
   }
@@ -1892,6 +1928,12 @@ export class WildlifeManager {
       }
     }
 
+    if (this.queryCollidersFn) {
+      animal.ensureSpawnClearance(
+        this.queryCollidersFn,
+        this.getDynamicCartObstaclesFn?.(),
+      );
+    }
     animal.syncEquipmentToRig();
     return animal;
   }
@@ -1938,6 +1980,7 @@ export class WildlifeManager {
     }
 
     const ctx = this.tickCtx;
+    this.queryCollidersFn = queryCollidersNear;
     ctx.dt = clampedDt;
     ctx.elapsed = elapsed;
     ctx.worldHours = worldHours;
@@ -1946,6 +1989,47 @@ export class WildlifeManager {
     ctx.isNearPlayer = false;
     ctx.queryCollidersNear = queryCollidersNear;
     ctx.isVillageClearance = isVillageClearance;
+
+    // Refresh zero-GC dynamic animal obstacle buffer for near-player non-flying entities
+    this.dynamicAnimalActive.length = 0;
+    const dynLimitSq = 72 * 72;
+    for (let i = 0; i < this.animals.length; i++) {
+      const a = this.animals[i];
+      if (a.isDead || a.traits.canFly || a.traits.aquaticOnly) continue;
+      const adx = a.position.x - playerPos.x;
+      const adz = a.position.z - playerPos.z;
+      if (adx * adx + adz * adz > dynLimitSq) continue;
+      const prof = a.getCollisionProfile();
+      const idx = this.dynamicAnimalActive.length;
+      let entry = this.dynamicAnimalPool[idx];
+      if (!entry) {
+        entry = {
+          id: a.id,
+          layer: a.hasCapability('canRide')
+            ? CollisionLayer.RIDEABLE_ANIMAL
+            : CollisionLayer.ANIMAL,
+          x: a.position.x,
+          y: a.position.y,
+          z: a.position.z,
+          radius: prof.bodyRadius,
+          height: prof.bodyHeight,
+          compliance: 0.42,
+        };
+        this.dynamicAnimalPool[idx] = entry;
+      } else {
+        entry.id = a.id;
+        entry.layer = a.hasCapability('canRide')
+          ? CollisionLayer.RIDEABLE_ANIMAL
+          : CollisionLayer.ANIMAL;
+        entry.x = a.position.x;
+        entry.y = a.position.y;
+        entry.z = a.position.z;
+        entry.radius = prof.bodyRadius;
+        entry.height = prof.bodyHeight;
+        entry.compliance = 0.42;
+      }
+      this.dynamicAnimalActive.push(entry);
+    }
 
     // Pass 1: Compute player distances & collect near-rig candidates (prioritizing active transport/tamed animals)
     this.nearCandidates.length = 0;

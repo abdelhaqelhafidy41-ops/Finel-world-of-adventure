@@ -2965,6 +2965,44 @@ export class VillageManager {
         maxY: py + 1.25,
       });
     }
+
+    // Add continuous OBB rail colliders along every fence span so horses/carts cannot slip between posts
+    for (let i = 0; i < points.length - 1; i++) {
+      const [x1, z1] = points[i];
+      const [x2, z2] = points[i + 1];
+      const dist = Math.hypot(x2 - x1, z2 - z1);
+      if (dist < 0.15) continue;
+      const spans = Math.max(1, Math.round(dist / Math.max(0.5, postStep)));
+      const yaw = Math.atan2(x2 - x1, z2 - z1);
+      for (let s = 0; s < spans; s++) {
+        const t0 = s / spans;
+        const t1 = (s + 1) / spans;
+        const px0 = x1 + (x2 - x1) * t0;
+        const pz0 = z1 + (z2 - z1) * t0;
+        const px1 = x1 + (x2 - x1) * t1;
+        const pz1 = z1 + (z2 - z1) * t1;
+        const spanLen = Math.hypot(px1 - px0, pz1 - pz0);
+        if (spanLen < 0.1) continue;
+        const mx = (px0 + px1) * 0.5;
+        const mz = (pz0 + pz1) * 0.5;
+        const py0 = groundHeightAt(px0, pz0);
+        const py1 = groundHeightAt(px1, pz1);
+        const pmy = groundHeightAt(mx, mz);
+        const minY = Math.min(py0, py1, pmy) - 0.45;
+        const maxY = Math.max(py0, py1, pmy) + 1.28;
+        this.registerCollider({
+          kind: 'box',
+          x: mx,
+          z: mz,
+          halfW: 0.14,
+          halfD: spanLen * 0.5 + 0.06,
+          minY,
+          maxY,
+          yaw,
+          tag: 'wall',
+        });
+      }
+    }
   }
 
   private placeBuildingAt(
@@ -3001,28 +3039,18 @@ export class VillageManager {
     building.position.set(cx, anchorY, cz);
     building.rotation.y = yaw;
 
-    const stepX = 1.65;
-    const stepZ = 1.65;
-    const cols = Math.max(2, Math.round(width / stepX));
-    const rows = Math.max(2, Math.round(depth / stepZ));
-    const colRadius = Math.max(1.05, Math.min(width, depth) * 0.26);
-
-    for (let r = 0; r < rows; r++) {
-      const lz = -hd * 0.72 + (r / Math.max(1, rows - 1)) * (depth * 0.72);
-      for (let c = 0; c < cols; c++) {
-        const lx = -hw * 0.72 + (c / Math.max(1, cols - 1)) * (width * 0.72);
-        const wx = cx + lx * cos + lz * sin;
-        const wz = cz - lx * sin + lz * cos;
-        this.registerCollider({
-          kind: 'cylinder',
-          x: wx,
-          z: wz,
-          radius: colRadius,
-          minY: minY - 0.8,
-          maxY: anchorY + 6.5,
-        });
-      }
-    }
+    // Register exact oriented bounding box perimeter so mounts, carts, and animals slide cleanly without corner gaps
+    this.registerCollider({
+      kind: 'box',
+      x: cx,
+      z: cz,
+      halfW: hw,
+      halfD: hd,
+      minY: minY - 0.8,
+      maxY: anchorY + 6.5,
+      yaw,
+      tag: 'wall',
+    });
 
     return anchorY;
   }

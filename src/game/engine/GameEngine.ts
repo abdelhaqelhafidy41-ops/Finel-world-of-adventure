@@ -67,6 +67,8 @@ import {
   isWater,
 } from '../world/WorldPlacementValidator';
 import { WorldGenDebugRenderer } from '../world/WorldGenDebugRenderer';
+import { ColliderDebugRenderer } from '../physics/ColliderDebugRenderer';
+import type { DebugContactRecord } from '../physics/CollisionWorld';
 import { createProceduralTextures, type ProceduralTextureSet } from '../world/textures';
 import { createSkyAndLighting, type SkyLightingRig } from '../world/SkyAndLighting';
 import { WorldManager, type WorldInteractable } from '../world/WorldManager';
@@ -595,6 +597,9 @@ export class GameEngine {
   private showBowTrajectory = true;
   private worldGenDebugEnabled = false;
   private worldGenDebugRenderer: WorldGenDebugRenderer | null = null;
+  private colliderDebugEnabled = false;
+  private colliderDebugRenderer: ColliderDebugRenderer | null = null;
+  private readonly colliderDebugContacts: DebugContactRecord[] = [];
   private lastDebugLoadedVillagesKey = '';
   private readonly tapRaycaster = new THREE.Raycaster();
   private readonly tapNdc = new THREE.Vector2();
@@ -1759,14 +1764,16 @@ export class GameEngine {
     const initialProfile = this.graphicsManager.getProfile();
     this.callbacks.onGraphicsProfileChange?.(initialProfile);
 
-    // Respect optional dev-only renderDiag URL param (?renderDiag=B|C|D)
+    // Respect optional dev-only renderDiag / colliderDebug URL params (?renderDiag=B|C|D, ?colliderDebug=1)
     if (isDeveloperToolsEnabled() && typeof window !== 'undefined') {
       try {
-        const param = new URLSearchParams(window.location.search)
-          .get('renderDiag')
-          ?.toUpperCase();
+        const sp = new URLSearchParams(window.location.search);
+        const param = sp.get('renderDiag')?.toUpperCase();
         if (param === 'A' || param === 'B' || param === 'C' || param === 'D') {
           this.renderDiagnosticMode = param;
+        }
+        if (sp.get('colliderDebug') === '1') {
+          this.colliderDebugEnabled = true;
         }
       } catch {
         // Ignore restricted URL access
@@ -2794,6 +2801,8 @@ export class GameEngine {
 
         this.controller = new PlayerController(this.player, this.cameraRig, {
           queryCollidersNear: (x, z) => (this.world ? this.world.queryCollidersNear(x, z) : []),
+          getDynamicCartObstacles: () => this.animalCartSystem?.exportDynamicBoxObstacles() ?? [],
+          getDynamicAnimalObstacles: () => this.world?.wildlife.getDynamicAnimalObstacles() ?? [],
           canAttack: () => (this.combat ? this.combat.canPlayerAttack() : true),
           isRangedWeaponEquipped: () =>
             this.combat ? this.combat.isRangedWeaponEquipped() : false,
@@ -3329,6 +3338,9 @@ export class GameEngine {
     this.player?.dispose();
     this.worldGenDebugRenderer?.dispose();
     this.worldGenDebugRenderer = null;
+    this.colliderDebugRenderer?.dispose();
+    this.colliderDebugRenderer = null;
+    this.colliderDebugContacts.length = 0;
     this.world?.dispose();
     this.atmosphericParticles?.dispose();
     this.weatherEffects?.dispose();
@@ -8969,6 +8981,7 @@ export class GameEngine {
     if (data.world.mountedAnimalId) {
       this.animalMountSystem?.restoreMountedAnimalId(data.world.mountedAnimalId, restorePid);
     }
+    this.animalCartSystem?.resolveSavedEntitiesClearance();
     if (data.world.worldLeashes && data.world.worldLeashes.length > 0) {
       this.animalLeashSystem?.restoreSavedWorldLeashes(
         data.world.worldLeashes,
@@ -10165,6 +10178,24 @@ export class GameEngine {
     this.refreshWorldGenDebugRenderer();
   }
 
+  public isColliderDebugEnabled(): boolean {
+    return isDeveloperToolsEnabled() && this.colliderDebugEnabled;
+  }
+
+  public setColliderDebugEnabled(enabled: boolean): void {
+    const effective = isDeveloperToolsEnabled() && Boolean(enabled);
+    this.colliderDebugEnabled = effective;
+    if (!effective) {
+      this.colliderDebugRenderer?.setVisible(false);
+      this.colliderDebugContacts.length = 0;
+      return;
+    }
+    if (!this.colliderDebugRenderer && this.scene) {
+      this.colliderDebugRenderer = new ColliderDebugRenderer(this.scene);
+    }
+    this.colliderDebugRenderer?.setVisible(true);
+  }
+
   private refreshWorldGenDebugRenderer(): void {
     if (!import.meta.env?.DEV || !this.scene || !this.world) return;
     if (!this.worldGenDebugRenderer) {
@@ -10742,6 +10773,23 @@ export class GameEngine {
       if (!this.mapManager.isTerrainPrewarmComplete()) {
         this.mapManager.stepTerrainPrewarm(12);
       }
+      if (this.colliderDebugEnabled && isDeveloperToolsEnabled() && this.scene && this.controller) {
+        if (!this.colliderDebugRenderer) {
+          this.colliderDebugRenderer = new ColliderDebugRenderer(this.scene);
+        }
+        this.colliderDebugRenderer.update({
+          playerPos: this.controller.position,
+          playerRadius: this.controller.config.radius,
+          playerHeight: this.controller.config.height,
+          colliders: this.queryCollidersCb(this.controller.position.x, this.controller.position.z),
+          animals: this.world.wildlife.getAnimals(),
+          carts: this.animalCartSystem?.getCarts() ?? [],
+          contacts: this.colliderDebugContacts,
+        });
+      } else if (this.colliderDebugRenderer) {
+        this.colliderDebugRenderer.setVisible(false);
+      }
+      this.colliderDebugContacts.length = 0;
       this.ensureFinitePlayerAndCamera();
       this.renderSingleFrame(true);
       if (this.startupDiagnostics.webglContextValid) {
@@ -13699,8 +13747,18 @@ export class GameEngine {
     this.disposeTransportSystems();
     if (!this.world || !this.scene) return;
     const getCategory = (itemId: string) => this.itemManager.getItem(itemId)?.category;
+    const getDynamicAnimals = () => this.world?.wildlife.getDynamicAnimalObstacles() ?? [];
+    const getDynamicCarts = () => this.animalCartSystem?.exportDynamicBoxObstacles() ?? [];
+    const debugContacts = this.colliderDebugContacts;
+
+    this.world.wildlife.setColliderQuery(this.queryCollidersCb);
+    this.world.wildlife.setDynamicCartObstacleProvider(getDynamicCarts);
+
     this.animalMountSystem = new AnimalMountSystem(this.world.wildlife, {
       queryCollidersNear: this.queryCollidersCb,
+      getDynamicCartObstacles: getDynamicCarts,
+      getDynamicAnimalObstacles: getDynamicAnimals,
+      debugContactOut: debugContacts,
       getCategory,
       onMountStep: (animal, sprinting, inWater) => {
         this.sound.playAnimalHoofStep(animal.position, sprinting, inWater);
@@ -13722,6 +13780,8 @@ export class GameEngine {
     );
     this.animalCartSystem = new AnimalCartSystem(this.scene, this.world.wildlife, {
       queryCollidersNear: this.queryCollidersCb,
+      getDynamicAnimalObstacles: getDynamicAnimals,
+      debugContactOut: debugContacts,
       getCategory,
       onCartRollStep: (cart, sprinting) => {
         this.sound.playCartRoll(cart.position, sprinting);
@@ -16186,7 +16246,8 @@ export class GameEngine {
     senderPlayerId: string,
     data: Record<string, string | number | boolean | null>,
   ): void {
-    if (senderPlayerId === this.localMultiplayerPlayerId) return;
+    const isAuthCorrection = Boolean(data.authoritativeCorrection);
+    if (senderPlayerId === this.localMultiplayerPlayerId && !isAuthCorrection) return;
     const targetKind = data.targetKind === 'cart' ? 'cart' : 'animal';
     const targetId = typeof data.targetId === 'string' ? data.targetId : '';
     const x = typeof data.x === 'number' ? data.x : null;
@@ -16198,7 +16259,14 @@ export class GameEngine {
     const localPid = this.getTransportPlayerId();
     if (targetKind === 'animal') {
       const animal = this.world?.wildlife.getAnimalById(targetId);
-      if (!animal || animal.getDriverPlayerId() === localPid) return;
+      if (!animal) return;
+      if (animal.getDriverPlayerId() === localPid) {
+        if (isAuthCorrection) {
+          animal.position.set(x, y, z);
+          animal.velocity.set(0, 0, 0);
+        }
+        return;
+      }
       animal.isRemotelyDrivenMount = true;
       animal.applyRemoteSync({
         x,
@@ -16212,7 +16280,15 @@ export class GameEngine {
         animState: typeof data.animState === 'string' ? data.animState : undefined,
       });
     } else {
-      if (this.animalCartSystem?.getActiveDrivenCart(localPid)?.id === targetId) return;
+      const localCart = this.animalCartSystem?.getActiveDrivenCart(localPid);
+      if (localCart?.id === targetId) {
+        if (isAuthCorrection) {
+          localCart.position.set(x, y, z);
+          localCart.speed = 0;
+          localCart.meshGroup.position.copy(localCart.position);
+        }
+        return;
+      }
       this.animalCartSystem?.applyRemoteCartSync(targetId, {
         x,
         y,

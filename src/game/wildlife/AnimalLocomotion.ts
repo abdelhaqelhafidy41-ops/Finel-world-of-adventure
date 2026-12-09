@@ -7,6 +7,12 @@ import {
 import type { WorldCollider } from '../types';
 import { sampleWalkableBridgeHeight } from '../world/BridgeSystem';
 import { isWater } from '../world/WorldPlacementValidator';
+import {
+  type ColliderContact,
+  type DynamicBoxObstacle,
+  resolveCircleVsDynamicBox,
+  resolveCircleVsWorldCollider,
+} from '../physics/CollisionWorld';
 import type {
   AnimalAnimationLodTier,
   AnimalAnimationState,
@@ -473,6 +479,17 @@ export function stepJumpStateMachine(
 }
 
 const RAY_ANGLES = [0, 0.48, -0.48, 0.96, -0.96, 1.5, -1.5, 2.25, -2.25];
+const _locoContactScratch: ColliderContact = {
+  hit: false,
+  pushX: 0,
+  pushZ: 0,
+  normalX: 0,
+  normalZ: 0,
+  penetration: 0,
+  contactX: 0,
+  contactY: 0,
+  contactZ: 0,
+};
 
 function isPointBlockedForAnimal(
   px: number,
@@ -486,6 +503,8 @@ function isPointBlockedForAnimal(
   maxSlope: number,
   isVillageClearance: (x: number, z: number) => boolean,
   colliders?: readonly WorldCollider[],
+  dynamicBoxes?: readonly DynamicBoxObstacle[],
+  bodyHeight = 1.4,
 ): boolean {
   if (px * px + pz * pz > (PLAYABLE_RADIUS - 14) * (PLAYABLE_RADIUS - 14)) {
     return true;
@@ -516,27 +535,42 @@ function isPointBlockedForAnimal(
     }
   }
 
-  if (!canFly && !aquaticOnly && colliders && colliders.length > 0) {
-    const r = bodyRadius + 0.12;
-    for (let i = 0; i < colliders.length; i++) {
-      const c = colliders[i];
-      if (c.kind === 'box') {
-        if (c.walkableTop || c.tag === 'roof') continue;
-        if (currentY >= c.maxY - 0.1 || currentY + 1.4 <= c.minY + 0.05) continue;
-        const dx = px - c.x;
-        const dz = pz - c.z;
-        const cos = Math.cos(c.yaw);
-        const sin = Math.sin(c.yaw);
-        const lx = dx * cos - dz * sin;
-        const lz = dx * sin + dz * cos;
-        if (Math.abs(lx) < c.halfW + r && Math.abs(lz) < c.halfD + r) {
+  if (!canFly && !aquaticOnly) {
+    const r = bodyRadius + 0.14;
+    if (colliders && colliders.length > 0) {
+      for (let i = 0; i < colliders.length; i++) {
+        if (
+          resolveCircleVsWorldCollider(
+            px,
+            pz,
+            currentY,
+            bodyHeight,
+            r,
+            colliders[i],
+            _locoContactScratch,
+            0,
+          )
+        ) {
           return true;
         }
-      } else {
-        const minR = c.radius + r;
-        const dx = px - c.x;
-        const dz = pz - c.z;
-        if (dx * dx + dz * dz < minR * minR) return true;
+      }
+    }
+    if (dynamicBoxes && dynamicBoxes.length > 0) {
+      for (let b = 0; b < dynamicBoxes.length; b++) {
+        if (
+          resolveCircleVsDynamicBox(
+            px,
+            pz,
+            currentY,
+            bodyHeight,
+            r,
+            dynamicBoxes[b],
+            _locoContactScratch,
+            0,
+          )
+        ) {
+          return true;
+        }
       }
     }
   }
@@ -566,6 +600,8 @@ export function computeSteeredDirection(
   isVillageClearance: (x: number, z: number) => boolean,
   colliders: readonly WorldCollider[] | undefined,
   out: SteeredDirectionResult,
+  dynamicBoxes?: readonly DynamicBoxObstacle[],
+  bodyHeight = 1.4,
 ): void {
   const desiredYaw = Math.atan2(desiredDirX, desiredDirZ);
   const lookAhead = Math.max(1.4, bodyRadius * 2.4 + speed * 0.45);
@@ -594,6 +630,8 @@ export function computeSteeredDirection(
       maxSlope,
       isVillageClearance,
       colliders,
+      dynamicBoxes,
+      bodyHeight,
     );
     if (midBlocked) continue;
 
@@ -609,6 +647,8 @@ export function computeSteeredDirection(
       maxSlope,
       isVillageClearance,
       colliders,
+      dynamicBoxes,
+      bodyHeight,
     );
     if (farBlocked) continue;
 

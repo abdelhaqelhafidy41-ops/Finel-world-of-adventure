@@ -58,6 +58,8 @@ import {
   sanitizeDisplayName,
   sanitizeRoomName,
   serverEnemyTypeMatches,
+  validateAuthoritativeExitPosition,
+  validateAuthoritativeTransportSync,
   type AuthoritativePlayerVitals,
   type AuthoritativeProgressionState,
   type AuthoritativeRoomSnapshot,
@@ -601,6 +603,7 @@ export class MultiplayerRoomDO {
   private readonly lastCoopProgressAtByPlayer = new Map<string, number>();
   private readonly lastDistantPlayerRelayAt = new Map<string, number>();
   private readonly lastEntityTimeHeartbeatAt = new Map<string, number>();
+  private readonly lastTransportSyncAt = new Map<string, number>();
   private readonly securityLogger = new SecurityAuditLogger();
 
   constructor(ctx: CfDurableObjectState, env: CfEnv) {
@@ -9313,6 +9316,31 @@ export class MultiplayerRoomDO {
             typeof eventData.animalId === 'string' ? eventData.animalId.trim().slice(0, 64) : '';
           if (isUnlock) {
             const changed = this.releasePlayerTransportLocks(session.playerId, true);
+            if (changed) {
+              const shared = this.ensureSharedObjectsLayer();
+              const exitCorrected = validateAuthoritativeExitPosition(
+                pData.position,
+                shared.playerBuildings,
+                shared.carts,
+                shared.tetherPosts,
+              );
+              if (exitCorrected) {
+                this.dirtyPlayerKeys.add(pData.persistentKey);
+                this.sendToSocket<PositionCorrectionPayload>(
+                  session.ws,
+                  'POSITION_CORRECTION',
+                  session.playerId,
+                  {
+                    x: pData.position.x,
+                    y: pData.position.y,
+                    z: pData.position.z,
+                    yaw: player.state?.yaw ?? 0,
+                    seq: player.state?.seq ?? 0,
+                    reason: 'EXIT_CLEARANCE',
+                  },
+                );
+              }
+            }
             this.touchRoomActivity(now);
             if (changed) {
               await this.flushDirtyLayers({ room: true, shared: true });
@@ -9963,6 +9991,31 @@ export class MultiplayerRoomDO {
             typeof eventData.cartId === 'string' ? eventData.cartId.trim().slice(0, 64) : '';
           if (isExit) {
             const changed = this.releasePlayerTransportLocks(session.playerId, true);
+            if (changed) {
+              const shared = this.ensureSharedObjectsLayer();
+              const exitCorrected = validateAuthoritativeExitPosition(
+                pData.position,
+                shared.playerBuildings,
+                shared.carts,
+                shared.tetherPosts,
+              );
+              if (exitCorrected) {
+                this.dirtyPlayerKeys.add(pData.persistentKey);
+                this.sendToSocket<PositionCorrectionPayload>(
+                  session.ws,
+                  'POSITION_CORRECTION',
+                  session.playerId,
+                  {
+                    x: pData.position.x,
+                    y: pData.position.y,
+                    z: pData.position.z,
+                    yaw: player.state?.yaw ?? 0,
+                    seq: player.state?.seq ?? 0,
+                    reason: 'EXIT_CLEARANCE',
+                  },
+                );
+              }
+            }
             this.touchRoomActivity(now);
             if (changed) {
               await this.flushDirtyLayers({ room: true, shared: true });
@@ -10091,6 +10144,13 @@ export class MultiplayerRoomDO {
           }
 
           const shared = this.ensureSharedObjectsLayer();
+          const syncKey = `${targetKind}:${targetId}`;
+          const prevSyncAtMs = this.lastTransportSyncAt.get(syncKey) ?? 0;
+          let validatedX = vx;
+          let validatedY = vy;
+          let validatedZ = vz;
+          let corrected = false;
+
           if (targetKind === 'animal') {
             const animal = shared.tamedAnimals?.[targetId];
             if (!animal) return;
@@ -10098,15 +10158,36 @@ export class MultiplayerRoomDO {
             if (animal.driverPlayerId !== session.playerId) {
               return;
             }
-            animal.x = vx;
-            animal.y = vy;
-            animal.z = vz;
+            const validated = validateAuthoritativeTransportSync({
+              targetKind: 'animal',
+              targetId,
+              prevX: animal.x,
+              prevY: animal.y,
+              prevZ: animal.z,
+              prevSyncAtMs,
+              nextX: vx,
+              nextY: vy,
+              nextZ: vz,
+              nowMs: now,
+              playerBuildings: shared.playerBuildings,
+              placedBeds: shared.placedBeds,
+              tetherPosts: shared.tetherPosts,
+              otherCarts: shared.carts,
+            });
+            validatedX = validated.x;
+            validatedY = validated.y;
+            validatedZ = validated.z;
+            corrected = validated.corrected;
+
+            animal.x = validatedX;
+            animal.y = validatedY;
+            animal.z = validatedZ;
             animal.yaw = vyaw;
             const world = this.ensureWorldLayer();
             if (world.animalStates[targetId]) {
-              world.animalStates[targetId].x = vx;
-              world.animalStates[targetId].y = vy;
-              world.animalStates[targetId].z = vz;
+              world.animalStates[targetId].x = validatedX;
+              world.animalStates[targetId].y = validatedY;
+              world.animalStates[targetId].z = validatedZ;
               world.animalStates[targetId].yaw = vyaw;
               world.animalStates[targetId].lastUpdatedAtMs = now;
             }
@@ -10117,17 +10198,60 @@ export class MultiplayerRoomDO {
             if (cart.driverPlayerId !== session.playerId) {
               return;
             }
-            cart.x = vx;
-            cart.y = vy;
-            cart.z = vz;
+            const validated = validateAuthoritativeTransportSync({
+              targetKind: 'cart',
+              targetId,
+              sizeClass: cart.sizeClass,
+              prevX: cart.x,
+              prevY: cart.y,
+              prevZ: cart.z,
+              prevSyncAtMs,
+              nextX: vx,
+              nextY: vy,
+              nextZ: vz,
+              nowMs: now,
+              playerBuildings: shared.playerBuildings,
+              placedBeds: shared.placedBeds,
+              tetherPosts: shared.tetherPosts,
+              otherCarts: shared.carts,
+            });
+            validatedX = validated.x;
+            validatedY = validated.y;
+            validatedZ = validated.z;
+            corrected = validated.corrected;
+
+            cart.x = validatedX;
+            cart.y = validatedY;
+            cart.z = validatedZ;
             cart.yaw = vyaw;
           }
 
+          this.lastTransportSyncAt.set(syncKey, now);
           this.dirtyShared = true;
           this.touchRoomActivity(now);
+          const sanitizedData = {
+            ...eventData,
+            x: validatedX,
+            y: validatedY,
+            z: validatedZ,
+            yaw: vyaw,
+          };
+          const relayedEvent = {
+            event: eventName,
+            data: sanitizedData,
+          };
           for (const [sock] of this.sessions) {
             if (sock === session.ws) continue;
-            this.sendToSocket(sock, 'GAME_EVENT', session.playerId, msg.gameEvent);
+            this.sendToSocket(sock, 'GAME_EVENT', session.playerId, relayedEvent);
+          }
+          if (corrected && Math.hypot(validatedX - vx, validatedZ - vz) > 0.15) {
+            this.sendToSocket(session.ws, 'GAME_EVENT', session.playerId, {
+              event: 'TRANSPORT_VEHICLE_SYNC',
+              data: {
+                ...sanitizedData,
+                authoritativeCorrection: true,
+              },
+            });
           }
           break;
         }

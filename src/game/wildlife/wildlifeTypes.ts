@@ -1,5 +1,10 @@
 import type * as THREE from 'three';
 import type { WorldCollider } from '../types';
+import type {
+  BodyFootprintProfile,
+  DynamicBoxObstacle,
+  DynamicCircleObstacle,
+} from '../physics/CollisionWorld';
 
 export type AnimalSpecies =
   | 'deer'
@@ -623,6 +628,11 @@ export interface RemoteWildlifePlayerTarget {
   isAlive: boolean;
 }
 
+export interface AnimalCollisionProfile extends BodyFootprintProfile {
+  /** Longitudinal distance from animal origin to hindquarters/tail tip for cart hitch clearance */
+  harnessClearanceZ: number;
+}
+
 export interface WildlifeTickContext {
   dt: number;
   elapsed: number;
@@ -639,6 +649,8 @@ export interface WildlifeTickContext {
     radius: number,
     out: NearbyAnimalEntry[],
   ) => NearbyAnimalEntry[];
+  getDynamicCartObstacles?: () => readonly DynamicBoxObstacle[];
+  getDynamicAnimalObstacles?: () => readonly DynamicCircleObstacle[];
   isVillageClearance: (x: number, z: number) => boolean;
   onPredatorHitPlayer?: (animalId: string, species: AnimalSpecies, damage: number) => void;
   onPredatorHitRemotePlayer?: (

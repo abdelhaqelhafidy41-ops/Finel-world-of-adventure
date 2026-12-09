@@ -212,6 +212,270 @@ public class LanMultiplayerServer {
         return "large".equals(sizeClass) ? 4 : ("medium".equals(sizeClass) ? 2 : 1);
     }
 
+    private static final double LAN_PLAYABLE_RADIUS = 3350.0;
+
+    private static final class LanBuildingFootprintSpec {
+        final double width;
+        final double depth;
+        final double height;
+        final boolean hasDoor;
+        LanBuildingFootprintSpec(double width, double depth, double height, boolean hasDoor) {
+            this.width = width;
+            this.depth = depth;
+            this.height = height;
+            this.hasDoor = hasDoor;
+        }
+    }
+
+    private static final Map<String, LanBuildingFootprintSpec> LAN_SOLID_BUILDING_SPECS = new HashMap<>();
+
+    static {
+        LAN_SOLID_BUILDING_SPECS.put("wood-wall", new LanBuildingFootprintSpec(3.6, 0.34, 3.0, false));
+        LAN_SOLID_BUILDING_SPECS.put("stone-wall", new LanBuildingFootprintSpec(3.6, 0.42, 3.0, false));
+        LAN_SOLID_BUILDING_SPECS.put("reinforced-wall", new LanBuildingFootprintSpec(3.6, 0.46, 3.0, false));
+        LAN_SOLID_BUILDING_SPECS.put("wood-half-wall", new LanBuildingFootprintSpec(3.6, 0.3, 1.5, false));
+        LAN_SOLID_BUILDING_SPECS.put("timber-pillar", new LanBuildingFootprintSpec(0.45, 0.45, 3.0, false));
+        LAN_SOLID_BUILDING_SPECS.put("stair-railing", new LanBuildingFootprintSpec(0.25, 3.6, 1.15, false));
+        LAN_SOLID_BUILDING_SPECS.put("defensive-wall", new LanBuildingFootprintSpec(4.4, 1.1, 3.6, false));
+        LAN_SOLID_BUILDING_SPECS.put("watchtower", new LanBuildingFootprintSpec(4.2, 4.2, 7.4, false));
+        LAN_SOLID_BUILDING_SPECS.put("wooden-door", new LanBuildingFootprintSpec(3.6, 0.36, 3.0, true));
+        LAN_SOLID_BUILDING_SPECS.put("reinforced-door", new LanBuildingFootprintSpec(3.6, 0.44, 3.0, true));
+        LAN_SOLID_BUILDING_SPECS.put("framed-window", new LanBuildingFootprintSpec(3.6, 0.36, 3.0, false));
+        LAN_SOLID_BUILDING_SPECS.put("timber-gate", new LanBuildingFootprintSpec(4.2, 0.5, 2.9, true));
+        LAN_SOLID_BUILDING_SPECS.put("wooden-chest", new LanBuildingFootprintSpec(1.35, 0.85, 0.85, false));
+        LAN_SOLID_BUILDING_SPECS.put("reinforced-storage-box", new LanBuildingFootprintSpec(1.45, 0.9, 0.92, false));
+        LAN_SOLID_BUILDING_SPECS.put("build-workbench", new LanBuildingFootprintSpec(2.0, 1.0, 1.05, false));
+        LAN_SOLID_BUILDING_SPECS.put("build-crafting-table", new LanBuildingFootprintSpec(1.7, 0.95, 1.05, false));
+        LAN_SOLID_BUILDING_SPECS.put("build-forge", new LanBuildingFootprintSpec(2.4, 1.7, 2.0, false));
+        LAN_SOLID_BUILDING_SPECS.put("build-furnace", new LanBuildingFootprintSpec(1.8, 1.8, 2.4, false));
+        LAN_SOLID_BUILDING_SPECS.put("farm-water-trough", new LanBuildingFootprintSpec(2.0, 1.3, 1.25, false));
+        LAN_SOLID_BUILDING_SPECS.put("wooden-fence", new LanBuildingFootprintSpec(3.4, 0.34, 1.18, false));
+        LAN_SOLID_BUILDING_SPECS.put("oak-bed", new LanBuildingFootprintSpec(1.3, 2.1, 0.9, false));
+        LAN_SOLID_BUILDING_SPECS.put("dining-table", new LanBuildingFootprintSpec(1.9, 1.05, 0.85, false));
+        LAN_SOLID_BUILDING_SPECS.put("wooden-chair", new LanBuildingFootprintSpec(0.65, 0.65, 1.0, false));
+        LAN_SOLID_BUILDING_SPECS.put("lantern-post", new LanBuildingFootprintSpec(0.65, 0.65, 2.9, false));
+        LAN_SOLID_BUILDING_SPECS.put("storage-shelf", new LanBuildingFootprintSpec(1.6, 0.6, 2.05, false));
+        LAN_SOLID_BUILDING_SPECS.put("stone-fireplace", new LanBuildingFootprintSpec(2.1, 1.15, 2.9, false));
+    }
+
+    private static boolean pushCircleOutOfObb2D(double[] xz, double rad, double bx, double bz, double halfW, double halfD, double yaw) {
+        double dx = xz[0] - bx;
+        double dz = xz[1] - bz;
+        double cos = Math.cos(yaw);
+        double sin = Math.sin(yaw);
+        double lx = dx * cos - dz * sin;
+        double lz = dx * sin + dz * cos;
+        if (Math.abs(lx) >= halfW + rad || Math.abs(lz) >= halfD + rad) {
+            return false;
+        }
+        double cx = Math.max(-halfW, Math.min(halfW, lx));
+        double cz = Math.max(-halfD, Math.min(halfD, lz));
+        double ox = lx - cx;
+        double oz = lz - cz;
+        double dSq = ox * ox + oz * oz;
+        if (dSq >= rad * rad) return false;
+
+        double plx = 0.0;
+        double plz = 0.0;
+        if (dSq > 1e-8) {
+            double d = Math.sqrt(dSq);
+            double push = rad - d + 0.02;
+            plx = (ox / d) * push;
+            plz = (oz / d) * push;
+        } else {
+            double gapX = halfW - Math.abs(lx);
+            double gapZ = halfD - Math.abs(lz);
+            if (gapX < gapZ) {
+                plx = (lx >= 0.0 ? 1.0 : -1.0) * (gapX + rad + 0.02);
+            } else {
+                plz = (lz >= 0.0 ? 1.0 : -1.0) * (gapZ + rad + 0.02);
+            }
+        }
+        xz[0] += plx * cos + plz * sin;
+        xz[1] += -plx * sin + plz * cos;
+        return true;
+    }
+
+    private static boolean pushCircleOutOfCircle2D(double[] xz, double rad, double cx, double cz, double cRad) {
+        double dx = xz[0] - cx;
+        double dz = xz[1] - cz;
+        double minSep = rad + cRad;
+        double dSq = dx * dx + dz * dz;
+        if (dSq >= minSep * minSep) return false;
+        double nx = 0.0;
+        double nz = 1.0;
+        double d = 0.0;
+        if (dSq > 1e-8) {
+            d = Math.sqrt(dSq);
+            nx = dx / d;
+            nz = dz / d;
+        }
+        double push = minSep - d + 0.02;
+        xz[0] += nx * push;
+        xz[1] += nz * push;
+        return true;
+    }
+
+    private static double[] validateLanTransportSync(
+            LanRoom room,
+            String targetKind,
+            String targetId,
+            String sizeClass,
+            double prevX,
+            double prevY,
+            double prevZ,
+            long prevSyncAtMs,
+            double nextX,
+            double nextY,
+            double nextZ,
+            long nowMs) {
+        double[] xz = new double[]{nextX, nextZ};
+        double y = Math.max(-40.0, Math.min(260.0, nextY));
+        boolean corrected = y != nextY;
+
+        double maxR = LAN_PLAYABLE_RADIUS - 2.0;
+        double distOrig = Math.hypot(xz[0], xz[1]);
+        if (distOrig > maxR) {
+            double sc = maxR / distOrig;
+            xz[0] *= sc;
+            xz[1] *= sc;
+            corrected = true;
+        }
+
+        if (prevSyncAtMs > 0L) {
+            double dtSec = Math.max(0.05, Math.min(2.5, (nowMs - prevSyncAtMs) / 1000.0));
+            double maxSpeed = "cart".equals(targetKind) ? 16.5 : 19.5;
+            double maxStep = Math.max(4.5, maxSpeed * dtSec + 3.0);
+            double stepDist = Math.hypot(xz[0] - prevX, xz[1] - prevZ);
+            if (stepDist > maxStep) {
+                double ratio = maxStep / stepDist;
+                xz[0] = prevX + (xz[0] - prevX) * ratio;
+                xz[1] = prevZ + (xz[1] - prevZ) * ratio;
+                y = prevY + (y - prevY) * ratio;
+                corrected = true;
+            }
+        }
+
+        double rad = "cart".equals(targetKind)
+                ? ("large".equals(sizeClass) ? 0.95 : ("medium".equals(sizeClass) ? 0.8 : 0.64))
+                : 0.54;
+        double entityHeight = 1.65;
+
+        for (int pass = 0; pass < 2; pass++) {
+            boolean hitAny = false;
+            for (JSONObject b : room.playerBuildings.values()) {
+                if (b == null) continue;
+                String bid = b.optString("blueprintId", "");
+                LanBuildingFootprintSpec spec = LAN_SOLID_BUILDING_SPECS.get(bid);
+                if (spec == null) continue;
+                String sid = b.optString("id", "");
+                boolean doorOpen = b.optBoolean("doorOpen", false)
+                        || Boolean.TRUE.equals(room.doors.get("pdoor_" + sid));
+                if (spec.hasDoor && doorOpen) continue;
+                JSONObject sc = b.optJSONObject("scale");
+                double sx = sc != null ? sc.optDouble("x", 1.0) : 1.0;
+                double sy = sc != null ? sc.optDouble("y", 1.0) : 1.0;
+                double sz = sc != null ? sc.optDouble("z", 1.0) : 1.0;
+                double by = b.optDouble("y", 0.0);
+                double bMaxY = by + spec.height * sy;
+                if (y >= bMaxY - 0.1 || y + entityHeight <= by + 0.05) continue;
+                if (pushCircleOutOfObb2D(xz, rad, b.optDouble("x", 0.0), b.optDouble("z", 0.0),
+                        spec.width * 0.5 * sx, spec.depth * 0.5 * sz, b.optDouble("yaw", 0.0))) {
+                    hitAny = true;
+                    corrected = true;
+                }
+            }
+
+            for (JSONObject tp : room.tetherPosts.values()) {
+                if (tp == null) continue;
+                double tpy = tp.optDouble("y", 0.0);
+                if (y >= tpy + 1.6 || y + entityHeight <= tpy - 0.2) continue;
+                if (pushCircleOutOfCircle2D(xz, rad, tp.optDouble("x", 0.0), tp.optDouble("z", 0.0), 0.36)) {
+                    hitAny = true;
+                    corrected = true;
+                }
+            }
+
+            for (JSONObject bed : room.placedBeds.values()) {
+                if (bed == null) continue;
+                double bedy = bed.optDouble("y", 0.0);
+                if (y >= bedy + 0.95 || y + entityHeight <= bedy - 0.1) continue;
+                if (pushCircleOutOfCircle2D(xz, rad, bed.optDouble("x", 0.0), bed.optDouble("z", 0.0), 0.85)) {
+                    hitAny = true;
+                    corrected = true;
+                }
+            }
+
+            for (JSONObject oc : room.carts.values()) {
+                if (oc == null || targetId.equals(oc.optString("id", ""))) continue;
+                if ("animal".equals(targetKind)) {
+                    JSONArray hitched = oc.optJSONArray("hitchedAnimalIds");
+                    boolean isPuller = false;
+                    if (hitched != null) {
+                        for (int h = 0; h < hitched.length(); h++) {
+                            if (targetId.equals(hitched.optString(h, ""))) {
+                                isPuller = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (isPuller) continue;
+                }
+                double ocy = oc.optDouble("y", 0.0);
+                if (y >= ocy + 1.55 || y + entityHeight <= ocy - 0.15) continue;
+                String osc = oc.optString("sizeClass", "small");
+                double hw = "large".equals(osc) ? 0.95 : ("medium".equals(osc) ? 0.8 : 0.64);
+                double hd = "large".equals(osc) ? 1.58 : ("medium".equals(osc) ? 1.13 : 0.78);
+                if (pushCircleOutOfObb2D(xz, rad, oc.optDouble("x", 0.0), oc.optDouble("z", 0.0),
+                        hw, hd, oc.optDouble("yaw", 0.0))) {
+                    hitAny = true;
+                    corrected = true;
+                }
+            }
+
+            if (!hitAny) break;
+        }
+
+        return new double[]{
+                Math.round(xz[0] * 1000.0) / 1000.0,
+                Math.round(y * 1000.0) / 1000.0,
+                Math.round(xz[1] * 1000.0) / 1000.0,
+                corrected ? 1.0 : 0.0
+        };
+    }
+
+    private static boolean validateLanExitPosition(LanRoom room, PlayerRecord player) {
+        if (room == null || player == null) return false;
+        double[] res = validateLanTransportSync(
+                room,
+                "animal",
+                "__exit_player__",
+                null,
+                player.posX,
+                player.posY,
+                player.posZ,
+                0L,
+                player.posX,
+                player.posY,
+                player.posZ,
+                System.currentTimeMillis());
+        if (res[3] > 0.5) {
+            player.posX = res[0];
+            player.posY = res[1];
+            player.posZ = res[2];
+            if (player.state != null) {
+                try {
+                    player.state.put("x", res[0]);
+                    player.state.put("y", res[1]);
+                    player.state.put("z", res[2]);
+                } catch (Exception ignored) {
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
     private static String[] normalizeLanSeatArray(int capacity, JSONArray existingAssignments, String fallbackDriverId, JSONArray fallbackPassengers) {
         int safeCap = Math.max(0, capacity);
         String[] seats = new String[safeCap];
@@ -469,6 +733,7 @@ public class LanMultiplayerServer {
         final Map<String, JSONObject> tetherPosts = new LinkedHashMap<>();
         final Map<String, JSONObject> activeLeashes = new LinkedHashMap<>();
         final Map<String, Set<String>> perPlayerPickups = new LinkedHashMap<>();
+        final Map<String, Long> transportSyncAt = new LinkedHashMap<>();
     }
 
     private static final class PlayerRecord {
@@ -4187,7 +4452,16 @@ public class LanMultiplayerServer {
                             String aid = eventData.optString("animalId", "").trim();
                             if (aid.length() > 64) aid = aid.substring(0, 64);
                             if (isUnlock) {
-                                releasePlayerTransportLocks(playerId, true);
+                                boolean released = releasePlayerTransportLocks(playerId, true);
+                                if (released && validateLanExitPosition(room, player)) {
+                                    JSONObject corr = new JSONObject();
+                                    corr.put("x", player.posX);
+                                    corr.put("y", player.posY);
+                                    corr.put("z", player.posZ);
+                                    corr.put("yaw", player.posYaw);
+                                    corr.put("reason", "EXIT_CLEARANCE");
+                                    sendTo(playerId, "POSITION_CORRECTION", corr);
+                                }
                                 break;
                             }
                             if (player.isDead) {
@@ -4409,7 +4683,16 @@ public class LanMultiplayerServer {
                             String cid = eventData.optString("cartId", "").trim();
                             if (cid.length() > 64) cid = cid.substring(0, 64);
                             if (isExit) {
-                                releasePlayerTransportLocks(playerId, true);
+                                boolean released = releasePlayerTransportLocks(playerId, true);
+                                if (released && validateLanExitPosition(room, player)) {
+                                    JSONObject corr = new JSONObject();
+                                    corr.put("x", player.posX);
+                                    corr.put("y", player.posY);
+                                    corr.put("z", player.posZ);
+                                    corr.put("yaw", player.posYaw);
+                                    corr.put("reason", "EXIT_CLEARANCE");
+                                    sendTo(playerId, "POSITION_CORRECTION", corr);
+                                }
                                 break;
                             }
                             if (player.isDead) {
@@ -4517,20 +4800,46 @@ public class LanMultiplayerServer {
                                     || Double.isNaN(vyaw) || Double.isInfinite(vyaw)) {
                                 return;
                             }
+                            String syncKey = targetKind + ":" + targetId;
+                            Long prevSyncAtObj = room.transportSyncAt.get(syncKey);
+                            long prevSyncAtMs = prevSyncAtObj != null ? prevSyncAtObj.longValue() : 0L;
+                            double validatedX = vx;
+                            double validatedY = vy;
+                            double validatedZ = vz;
+                            boolean corrected = false;
+
                             if ("animal".equals(targetKind)) {
                                 JSONObject animal = room.tamedAnimals.get(targetId);
                                 if (animal == null) return;
                                 ensureLanAnimalSeats(animal);
                                 if (!playerId.equals(optNullableString(animal, "driverPlayerId"))) return;
-                                animal.put("x", vx);
-                                animal.put("y", vy);
-                                animal.put("z", vz);
+                                double[] val = validateLanTransportSync(
+                                        room,
+                                        "animal",
+                                        targetId,
+                                        null,
+                                        animal.optDouble("x", vx),
+                                        animal.optDouble("y", vy),
+                                        animal.optDouble("z", vz),
+                                        prevSyncAtMs,
+                                        vx,
+                                        vy,
+                                        vz,
+                                        now);
+                                validatedX = val[0];
+                                validatedY = val[1];
+                                validatedZ = val[2];
+                                corrected = val[3] > 0.5;
+
+                                animal.put("x", validatedX);
+                                animal.put("y", validatedY);
+                                animal.put("z", validatedZ);
                                 animal.put("yaw", vyaw);
                                 EntityRecord tracked = room.entities.get(targetId);
                                 if (tracked != null) {
-                                    tracked.x = vx;
-                                    tracked.y = vy;
-                                    tracked.z = vz;
+                                    tracked.x = validatedX;
+                                    tracked.y = validatedY;
+                                    tracked.z = validatedZ;
                                     tracked.yaw = vyaw;
                                     tracked.lastUpdatedAtMs = now;
                                 }
@@ -4539,17 +4848,54 @@ public class LanMultiplayerServer {
                                 if (cart == null) return;
                                 ensureLanCartSeats(cart);
                                 if (!playerId.equals(optNullableString(cart, "driverPlayerId"))) return;
-                                cart.put("x", vx);
-                                cart.put("y", vy);
-                                cart.put("z", vz);
+                                double[] val = validateLanTransportSync(
+                                        room,
+                                        "cart",
+                                        targetId,
+                                        cart.optString("sizeClass", "small"),
+                                        cart.optDouble("x", vx),
+                                        cart.optDouble("y", vy),
+                                        cart.optDouble("z", vz),
+                                        prevSyncAtMs,
+                                        vx,
+                                        vy,
+                                        vz,
+                                        now);
+                                validatedX = val[0];
+                                validatedY = val[1];
+                                validatedZ = val[2];
+                                corrected = val[3] > 0.5;
+
+                                cart.put("x", validatedX);
+                                cart.put("y", validatedY);
+                                cart.put("z", validatedZ);
                                 cart.put("yaw", vyaw);
                             }
+
+                            room.transportSyncAt.put(syncKey, now);
+                            JSONObject sanitizedData = new JSONObject(eventData.toString());
+                            sanitizedData.put("x", validatedX);
+                            sanitizedData.put("y", validatedY);
+                            sanitizedData.put("z", validatedZ);
+                            sanitizedData.put("yaw", vyaw);
+
                             JSONObject syncEnv = new JSONObject();
                             syncEnv.put("event", ev);
-                            syncEnv.put("data", eventData);
+                            syncEnv.put("data", sanitizedData);
                             syncEnv.put("actorId", playerId);
                             syncEnv.put("serverTimestamp", now);
                             broadcast("GAME_EVENT", playerId, syncEnv, playerId);
+
+                            if (corrected && Math.hypot(validatedX - vx, validatedZ - vz) > 0.15) {
+                                JSONObject corrData = new JSONObject(sanitizedData.toString());
+                                corrData.put("authoritativeCorrection", true);
+                                JSONObject corrEnv = new JSONObject();
+                                corrEnv.put("event", ev);
+                                corrEnv.put("data", corrData);
+                                corrEnv.put("actorId", "server");
+                                corrEnv.put("serverTimestamp", now);
+                                sendTo(playerId, "GAME_EVENT", corrEnv);
+                            }
                             break;
                         } else if ("CART_PACK".equals(ev)) {
                             String cid = eventData.optString("cartId", "").trim();

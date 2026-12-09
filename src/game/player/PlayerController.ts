@@ -17,6 +17,15 @@ import {
   getBaseMaxStaminaForMode,
   isInfiniteStaminaMode,
 } from './staminaConfig';
+import {
+  CollisionLayer,
+  resolveCircleVsDynamicBox,
+  resolveCircleVsDynamicCircle,
+  shouldLayersCollide,
+  type ColliderContact,
+  type DynamicBoxObstacle,
+  type DynamicCircleObstacle,
+} from '../physics/CollisionWorld';
 
 export type SwimmingState =
   | 'normal'
@@ -80,6 +89,8 @@ export const DEFAULT_PLAYER_CONFIG: PlayerControllerConfig = {
 
 export interface PlayerControllerCallbacks {
   queryCollidersNear: (x: number, z: number) => WorldCollider[];
+  getDynamicCartObstacles?: () => readonly DynamicBoxObstacle[];
+  getDynamicAnimalObstacles?: () => readonly DynamicCircleObstacle[];
   canAttack?: () => boolean;
   isRangedWeaponEquipped?: () => boolean;
   isBowAiming?: () => boolean;
@@ -101,6 +112,17 @@ const _right = new THREE.Vector3();
 const _moveDir = new THREE.Vector3();
 const _desiredVel = new THREE.Vector3();
 const _gradScratch = { gx: 0, gz: 0, mag: 0 };
+const _dynContactScratch: ColliderContact = {
+  hit: false,
+  pushX: 0,
+  pushZ: 0,
+  normalX: 0,
+  normalZ: 0,
+  penetration: 0,
+  contactX: 0,
+  contactY: 0,
+  contactZ: 0,
+};
 
 // Terrain & walkable structure collision constants
 const MAX_WALKABLE_SLOPE_TAN = 1.12; // ~48.2 degrees (grassy hills & riverbanks pass; cliffs block)
@@ -1740,6 +1762,58 @@ export class PlayerController {
               this.stripInwardVelocity(nx, nz);
               hadCollision = true;
             }
+          }
+        }
+      }
+
+      // Collide walking player against active carts (OBBs) and live animals (compliant circles)
+      const dynCarts = this.callbacks.getDynamicCartObstacles?.();
+      if (dynCarts && dynCarts.length > 0) {
+        for (let b = 0; b < dynCarts.length; b++) {
+          const box = dynCarts[b];
+          if (!shouldLayersCollide(CollisionLayer.PLAYER, box.layer)) continue;
+          if (
+            resolveCircleVsDynamicBox(
+              this.position.x,
+              this.position.z,
+              this.position.y,
+              this.config.height,
+              radius,
+              box,
+              _dynContactScratch,
+              COLLIDER_SKIN_EPS,
+            )
+          ) {
+            this.position.x += _dynContactScratch.pushX;
+            this.position.z += _dynContactScratch.pushZ;
+            this.stripInwardVelocity(_dynContactScratch.normalX, _dynContactScratch.normalZ);
+            hadCollision = true;
+          }
+        }
+      }
+
+      const dynAnimals = this.callbacks.getDynamicAnimalObstacles?.();
+      if (dynAnimals && dynAnimals.length > 0) {
+        for (let a = 0; a < dynAnimals.length; a++) {
+          const other = dynAnimals[a];
+          if (!shouldLayersCollide(CollisionLayer.PLAYER, other.layer)) continue;
+          if (
+            resolveCircleVsDynamicCircle(
+              this.position.x,
+              this.position.z,
+              this.position.y,
+              this.config.height,
+              radius * 0.82,
+              other,
+              _dynContactScratch,
+            )
+          ) {
+            this.position.x += _dynContactScratch.pushX;
+            this.position.z += _dynContactScratch.pushZ;
+            if ((other.compliance ?? 1) >= 0.45) {
+              this.stripInwardVelocity(_dynContactScratch.normalX, _dynContactScratch.normalZ);
+            }
+            hadCollision = true;
           }
         }
       }

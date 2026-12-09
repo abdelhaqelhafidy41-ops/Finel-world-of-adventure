@@ -1,6 +1,7 @@
 import type {
   AnimalAgeStage,
   AnimalCapability,
+  AnimalCollisionProfile,
   AnimalFearResponse,
   AnimalGaitProfile,
   AnimalGender,
@@ -124,6 +125,7 @@ export interface AnimalDefinition {
   harnessAttachPoint: AnimalPoint3;
   animationGait: AnimalAnimationGait;
   locomotion?: AnimalLocomotionProfile;
+  collisionProfile?: AnimalCollisionProfile;
 }
 
 const NONE_CAPS: Record<AnimalCapability, boolean> = {
@@ -3670,6 +3672,15 @@ export function validateAllAnimalDefinitions(): { valid: boolean; errors: string
     if (!isFinitePt(def.ropeAttachPoint) || !isFinitePt(def.harnessAttachPoint)) {
       errors.push(`"${sp}" invalid ropeAttachPoint/harnessAttachPoint`);
     }
+    const colProf = getAnimalCollisionProfile(sp, 1);
+    if (
+      !(colProf.bodyRadius > 0) ||
+      !(colProf.halfLength >= colProf.bodyRadius * 0.5) ||
+      !(colProf.bodyHeight > 0.2) ||
+      !(colProf.harnessClearanceZ > 0.1)
+    ) {
+      errors.push(`"${sp}" invalid collisionProfile`);
+    }
   }
 
   return { valid: errors.length === 0, errors };
@@ -3789,5 +3800,320 @@ export function getAnimalNameAnchorOffsetY(
   }
   const saddleY = (def?.mountOffset?.saddlePoint?.y ?? 1.0) * safeScale;
   return Math.max(headClearanceY, saddleY + 1.68);
+}
+
+/**
+ * Calibrated unscaled physical collision footprint profiles for every species.
+ * Values represent true 3D torso width/length capsule approximations so elongated
+ * quadrupeds stop accurately at nose & rump against walls, rocks, buildings, and carts.
+ */
+const SPECIES_COLLISION_PROFILES: Partial<Record<AnimalSpecies, AnimalCollisionProfile>> = {
+  horse: {
+    bodyRadius: 0.42,
+    halfLength: 0.86,
+    frontOffset: 0.56,
+    rearOffset: -0.52,
+    bodyHeight: 1.68,
+    harnessClearanceZ: 0.94,
+  },
+  pony: {
+    bodyRadius: 0.36,
+    halfLength: 0.72,
+    frontOffset: 0.44,
+    rearOffset: -0.42,
+    bodyHeight: 1.38,
+    harnessClearanceZ: 0.80,
+  },
+  donkey: {
+    bodyRadius: 0.36,
+    halfLength: 0.75,
+    frontOffset: 0.46,
+    rearOffset: -0.44,
+    bodyHeight: 1.40,
+    harnessClearanceZ: 0.82,
+  },
+  mule: {
+    bodyRadius: 0.38,
+    halfLength: 0.80,
+    frontOffset: 0.50,
+    rearOffset: -0.46,
+    bodyHeight: 1.54,
+    harnessClearanceZ: 0.88,
+  },
+  zebra: {
+    bodyRadius: 0.40,
+    halfLength: 0.82,
+    frontOffset: 0.52,
+    rearOffset: -0.48,
+    bodyHeight: 1.58,
+    harnessClearanceZ: 0.88,
+  },
+  ox: {
+    bodyRadius: 0.48,
+    halfLength: 0.92,
+    frontOffset: 0.56,
+    rearOffset: -0.54,
+    bodyHeight: 1.56,
+    harnessClearanceZ: 0.98,
+  },
+  musk_ox: {
+    bodyRadius: 0.48,
+    halfLength: 0.88,
+    frontOffset: 0.52,
+    rearOffset: -0.50,
+    bodyHeight: 1.46,
+    harnessClearanceZ: 0.94,
+  },
+  bull: {
+    bodyRadius: 0.46,
+    halfLength: 0.90,
+    frontOffset: 0.56,
+    rearOffset: -0.52,
+    bodyHeight: 1.54,
+    harnessClearanceZ: 0.96,
+  },
+  water_buffalo: {
+    bodyRadius: 0.50,
+    halfLength: 0.94,
+    frontOffset: 0.56,
+    rearOffset: -0.54,
+    bodyHeight: 1.54,
+    harnessClearanceZ: 0.98,
+  },
+  cow: {
+    bodyRadius: 0.44,
+    halfLength: 0.86,
+    frontOffset: 0.50,
+    rearOffset: -0.48,
+    bodyHeight: 1.48,
+    harnessClearanceZ: 0.90,
+  },
+  camel: {
+    bodyRadius: 0.46,
+    halfLength: 0.94,
+    frontOffset: 0.56,
+    rearOffset: -0.54,
+    bodyHeight: 2.05,
+    harnessClearanceZ: 0.98,
+  },
+  dromedary: {
+    bodyRadius: 0.45,
+    halfLength: 0.92,
+    frontOffset: 0.56,
+    rearOffset: -0.52,
+    bodyHeight: 2.02,
+    harnessClearanceZ: 0.96,
+  },
+  elephant: {
+    bodyRadius: 0.86,
+    halfLength: 1.42,
+    frontOffset: 0.78,
+    rearOffset: -0.72,
+    bodyHeight: 2.45,
+    harnessClearanceZ: 1.48,
+  },
+  rhinoceros: {
+    bodyRadius: 0.68,
+    halfLength: 1.18,
+    frontOffset: 0.68,
+    rearOffset: -0.62,
+    bodyHeight: 1.56,
+    harnessClearanceZ: 1.22,
+  },
+  hippopotamus: {
+    bodyRadius: 0.68,
+    halfLength: 1.16,
+    frontOffset: 0.62,
+    rearOffset: -0.60,
+    bodyHeight: 1.38,
+    harnessClearanceZ: 1.20,
+  },
+  giraffe: {
+    bodyRadius: 0.50,
+    halfLength: 0.96,
+    frontOffset: 0.52,
+    rearOffset: -0.52,
+    bodyHeight: 3.1,
+    harnessClearanceZ: 0.98,
+  },
+  moose: {
+    bodyRadius: 0.48,
+    halfLength: 0.94,
+    frontOffset: 0.56,
+    rearOffset: -0.52,
+    bodyHeight: 1.95,
+    harnessClearanceZ: 0.98,
+  },
+  elk: {
+    bodyRadius: 0.42,
+    halfLength: 0.84,
+    frontOffset: 0.48,
+    rearOffset: -0.46,
+    bodyHeight: 1.78,
+    harnessClearanceZ: 0.88,
+  },
+  reindeer: {
+    bodyRadius: 0.38,
+    halfLength: 0.74,
+    frontOffset: 0.42,
+    rearOffset: -0.40,
+    bodyHeight: 1.56,
+    harnessClearanceZ: 0.78,
+  },
+  deer: {
+    bodyRadius: 0.34,
+    halfLength: 0.68,
+    frontOffset: 0.38,
+    rearOffset: -0.36,
+    bodyHeight: 1.44,
+    harnessClearanceZ: 0.70,
+  },
+  antelope: {
+    bodyRadius: 0.34,
+    halfLength: 0.66,
+    frontOffset: 0.38,
+    rearOffset: -0.34,
+    bodyHeight: 1.44,
+    harnessClearanceZ: 0.68,
+  },
+  gazelle: {
+    bodyRadius: 0.30,
+    halfLength: 0.58,
+    frontOffset: 0.32,
+    rearOffset: -0.30,
+    bodyHeight: 1.28,
+    harnessClearanceZ: 0.60,
+  },
+  ibex: {
+    bodyRadius: 0.32,
+    halfLength: 0.58,
+    frontOffset: 0.30,
+    rearOffset: -0.28,
+    bodyHeight: 1.22,
+    harnessClearanceZ: 0.58,
+  },
+  bear: {
+    bodyRadius: 0.52,
+    halfLength: 0.88,
+    frontOffset: 0.42,
+    rearOffset: -0.40,
+    bodyHeight: 1.42,
+    harnessClearanceZ: 0.88,
+  },
+  polar_bear: {
+    bodyRadius: 0.54,
+    halfLength: 0.92,
+    frontOffset: 0.44,
+    rearOffset: -0.42,
+    bodyHeight: 1.48,
+    harnessClearanceZ: 0.92,
+  },
+  wolf: {
+    bodyRadius: 0.32,
+    halfLength: 0.62,
+    frontOffset: 0.34,
+    rearOffset: -0.32,
+    bodyHeight: 0.98,
+    harnessClearanceZ: 0.64,
+  },
+  crocodile: {
+    bodyRadius: 0.38,
+    halfLength: 1.05,
+    frontOffset: 0.64,
+    rearOffset: -0.62,
+    bodyHeight: 0.56,
+    harnessClearanceZ: 1.05,
+  },
+  boar: {
+    bodyRadius: 0.34,
+    halfLength: 0.60,
+    frontOffset: 0.30,
+    rearOffset: -0.28,
+    bodyHeight: 0.86,
+    harnessClearanceZ: 0.60,
+  },
+  pig: {
+    bodyRadius: 0.30,
+    halfLength: 0.52,
+    frontOffset: 0.24,
+    rearOffset: -0.24,
+    bodyHeight: 0.80,
+    harnessClearanceZ: 0.52,
+  },
+  goat: {
+    bodyRadius: 0.28,
+    halfLength: 0.50,
+    frontOffset: 0.24,
+    rearOffset: -0.24,
+    bodyHeight: 1.05,
+    harnessClearanceZ: 0.50,
+  },
+  sheep: {
+    bodyRadius: 0.30,
+    halfLength: 0.50,
+    frontOffset: 0.22,
+    rearOffset: -0.22,
+    bodyHeight: 0.96,
+    harnessClearanceZ: 0.50,
+  },
+  kangaroo: {
+    bodyRadius: 0.32,
+    halfLength: 0.52,
+    frontOffset: 0.22,
+    rearOffset: -0.24,
+    bodyHeight: 1.45,
+    harnessClearanceZ: 0.54,
+  },
+  fox: {
+    bodyRadius: 0.24,
+    halfLength: 0.44,
+    frontOffset: 0.22,
+    rearOffset: -0.22,
+    bodyHeight: 0.74,
+    harnessClearanceZ: 0.45,
+  },
+};
+
+export function getAnimalCollisionProfile(
+  species: AnimalSpecies,
+  scale = 1,
+  out?: AnimalCollisionProfile,
+): AnimalCollisionProfile {
+  const safeScale = Number.isFinite(scale) && scale > 0.1 ? scale : 1;
+  const def = ANIMAL_DEFINITIONS[species];
+  const explicit = def?.collisionProfile ?? SPECIES_COLLISION_PROFILES[species];
+  const target = out ?? {
+    bodyRadius: 0.3,
+    halfLength: 0.4,
+    frontOffset: 0.15,
+    rearOffset: -0.15,
+    bodyHeight: 0.9,
+    harnessClearanceZ: 0.45,
+  };
+
+  if (explicit) {
+    target.bodyRadius = explicit.bodyRadius * safeScale;
+    target.halfLength = explicit.halfLength * safeScale;
+    target.frontOffset = explicit.frontOffset * safeScale;
+    target.rearOffset = explicit.rearOffset * safeScale;
+    target.bodyHeight = explicit.bodyHeight * safeScale;
+    target.harnessClearanceZ = explicit.harnessClearanceZ * safeScale;
+    return target;
+  }
+
+  // Fallback derived cleanly from calibrated dimensions for compact/avian/aquatic critters
+  const baseHeight = Math.max(0.34, ANIMAL_NAMEPLATE_HEIGHT_OFFSETS[species] ?? 0.68);
+  const harnessZ = Math.max(0.28, Math.abs(def?.harnessAttachPoint?.z ?? 0.35));
+  const baseRadius = Math.max(0.18, Math.min(0.45, baseHeight * 0.34));
+  const halfLen = Math.max(baseRadius * 1.15, harnessZ + 0.12);
+  const offset = halfLen > baseRadius * 1.35 ? halfLen * 0.45 : 0;
+
+  target.bodyRadius = baseRadius * safeScale;
+  target.halfLength = halfLen * safeScale;
+  target.frontOffset = offset * safeScale;
+  target.rearOffset = -offset * safeScale;
+  target.bodyHeight = baseHeight * safeScale;
+  target.harnessClearanceZ = Math.max(halfLen, baseRadius + 0.1) * safeScale;
+  return target;
 }
 

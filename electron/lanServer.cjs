@@ -252,6 +252,224 @@ function getLanCartSpec(sizeClass) {
   return LAN_CART_SPECS.small;
 }
 
+const LAN_PLAYABLE_RADIUS = 3350;
+
+const LAN_SOLID_BUILDING_FOOTPRINTS = {
+  'wood-wall': { width: 3.6, depth: 0.34, height: 3.0, hasDoor: false },
+  'stone-wall': { width: 3.6, depth: 0.42, height: 3.0, hasDoor: false },
+  'reinforced-wall': { width: 3.6, depth: 0.46, height: 3.0, hasDoor: false },
+  'wood-half-wall': { width: 3.6, depth: 0.3, height: 1.5, hasDoor: false },
+  'timber-pillar': { width: 0.45, depth: 0.45, height: 3.0, hasDoor: false },
+  'stair-railing': { width: 0.25, depth: 3.6, height: 1.15, hasDoor: false },
+  'defensive-wall': { width: 4.4, depth: 1.1, height: 3.6, hasDoor: false },
+  watchtower: { width: 4.2, depth: 4.2, height: 7.4, hasDoor: false },
+  'wooden-door': { width: 3.6, depth: 0.36, height: 3.0, hasDoor: true },
+  'reinforced-door': { width: 3.6, depth: 0.44, height: 3.0, hasDoor: true },
+  'framed-window': { width: 3.6, depth: 0.36, height: 3.0, hasDoor: false },
+  'timber-gate': { width: 4.2, depth: 0.5, height: 2.9, hasDoor: true },
+  'wooden-chest': { width: 1.35, depth: 0.85, height: 0.85, hasDoor: false },
+  'reinforced-storage-box': { width: 1.45, depth: 0.9, height: 0.92, hasDoor: false },
+  'build-workbench': { width: 2.0, depth: 1.0, height: 1.05, hasDoor: false },
+  'build-crafting-table': { width: 1.7, depth: 0.95, height: 1.05, hasDoor: false },
+  'build-forge': { width: 2.4, depth: 1.7, height: 2.0, hasDoor: false },
+  'build-furnace': { width: 1.8, depth: 1.8, height: 2.4, hasDoor: false },
+  'farm-water-trough': { width: 2.0, depth: 1.3, height: 1.25, hasDoor: false },
+  'wooden-fence': { width: 3.4, depth: 0.34, height: 1.18, hasDoor: false },
+  'oak-bed': { width: 1.3, depth: 2.1, height: 0.9, hasDoor: false },
+  'dining-table': { width: 1.9, depth: 1.05, height: 0.85, hasDoor: false },
+  'wooden-chair': { width: 0.65, depth: 0.65, height: 1.0, hasDoor: false },
+  'lantern-post': { width: 0.65, depth: 0.65, height: 2.9, hasDoor: false },
+  'storage-shelf': { width: 1.6, depth: 0.6, height: 2.05, hasDoor: false },
+  'stone-fireplace': { width: 2.1, depth: 1.15, height: 2.9, hasDoor: false },
+};
+
+function pushLanCircleOutOfObb2D(pos, rad, bx, bz, halfW, halfD, yaw) {
+  const dx = pos.x - bx;
+  const dz = pos.z - bz;
+  const cos = Math.cos(yaw);
+  const sin = Math.sin(yaw);
+  const lx = dx * cos - dz * sin;
+  const lz = dx * sin + dz * cos;
+  if (Math.abs(lx) >= halfW + rad || Math.abs(lz) >= halfD + rad) {
+    return false;
+  }
+  const cx = Math.max(-halfW, Math.min(halfW, lx));
+  const cz = Math.max(-halfD, Math.min(halfD, lz));
+  const ox = lx - cx;
+  const oz = lz - cz;
+  const dSq = ox * ox + oz * oz;
+  if (dSq >= rad * rad) return false;
+
+  let plx = 0;
+  let plz = 0;
+  if (dSq > 1e-8) {
+    const d = Math.sqrt(dSq);
+    const push = rad - d + 0.02;
+    plx = (ox / d) * push;
+    plz = (oz / d) * push;
+  } else {
+    const gapX = halfW - Math.abs(lx);
+    const gapZ = halfD - Math.abs(lz);
+    if (gapX < gapZ) {
+      plx = (lx >= 0 ? 1 : -1) * (gapX + rad + 0.02);
+    } else {
+      plz = (lz >= 0 ? 1 : -1) * (gapZ + rad + 0.02);
+    }
+  }
+  pos.x += plx * cos + plz * sin;
+  pos.z += -plx * sin + plz * cos;
+  return true;
+}
+
+function pushLanCircleOutOfCircle2D(pos, rad, cx, cz, cRad) {
+  const dx = pos.x - cx;
+  const dz = pos.z - cz;
+  const minSep = rad + cRad;
+  const dSq = dx * dx + dz * dz;
+  if (dSq >= minSep * minSep) return false;
+  let nx = 0;
+  let nz = 1;
+  let d = 0;
+  if (dSq > 1e-8) {
+    d = Math.sqrt(dSq);
+    nx = dx / d;
+    nz = dz / d;
+  }
+  const push = minSep - d + 0.02;
+  pos.x += nx * push;
+  pos.z += nz * push;
+  return true;
+}
+
+function validateLanTransportSync(room, opts) {
+  const pos = { x: opts.nextX, z: opts.nextZ };
+  let y = Math.max(-40, Math.min(260, opts.nextY));
+  let corrected = y !== opts.nextY;
+
+  const maxR = LAN_PLAYABLE_RADIUS - 2;
+  const distOrig = Math.hypot(pos.x, pos.z);
+  if (distOrig > maxR) {
+    const sc = maxR / distOrig;
+    pos.x *= sc;
+    pos.z *= sc;
+    corrected = true;
+  }
+
+  if (opts.prevSyncAtMs > 0) {
+    const dtSec = Math.max(0.05, Math.min(2.5, (opts.nowMs - opts.prevSyncAtMs) / 1000));
+    const maxSpeed = opts.targetKind === 'cart' ? 16.5 : 19.5;
+    const maxStep = Math.max(4.5, maxSpeed * dtSec + 3.0);
+    const stepDist = Math.hypot(pos.x - opts.prevX, pos.z - opts.prevZ);
+    if (stepDist > maxStep) {
+      const ratio = maxStep / stepDist;
+      pos.x = opts.prevX + (pos.x - opts.prevX) * ratio;
+      pos.z = opts.prevZ + (pos.z - opts.prevZ) * ratio;
+      y = opts.prevY + (y - opts.prevY) * ratio;
+      corrected = true;
+    }
+  }
+
+  const rad =
+    opts.targetKind === 'cart'
+      ? opts.sizeClass === 'large'
+        ? 0.95
+        : opts.sizeClass === 'medium'
+          ? 0.8
+          : 0.64
+      : 0.54;
+  const entityHeight = 1.65;
+
+  for (let pass = 0; pass < 2; pass++) {
+    let hitAny = false;
+    if (room.playerBuildings) {
+      for (const b of room.playerBuildings.values()) {
+        if (!b) continue;
+        const spec = LAN_SOLID_BUILDING_FOOTPRINTS[b.blueprintId];
+        if (!spec) continue;
+        if (spec.hasDoor && (b.doorOpen || room.doors?.get(`pdoor_${b.id}`))) continue;
+        const sx = b.scale?.x ?? 1;
+        const sy = b.scale?.y ?? 1;
+        const sz = b.scale?.z ?? 1;
+        const bMaxY = b.y + spec.height * sy;
+        if (y >= bMaxY - 0.1 || y + entityHeight <= b.y + 0.05) continue;
+        if (pushLanCircleOutOfObb2D(pos, rad, b.x, b.z, spec.width * 0.5 * sx, spec.depth * 0.5 * sz, b.yaw || 0)) {
+          hitAny = true;
+          corrected = true;
+        }
+      }
+    }
+    if (room.tetherPosts) {
+      for (const tp of room.tetherPosts.values()) {
+        if (!tp) continue;
+        if (y >= tp.y + 1.6 || y + entityHeight <= tp.y - 0.2) continue;
+        if (pushLanCircleOutOfCircle2D(pos, rad, tp.x, tp.z, 0.36)) {
+          hitAny = true;
+          corrected = true;
+        }
+      }
+    }
+    if (room.placedBeds) {
+      for (const bed of room.placedBeds.values()) {
+        if (!bed) continue;
+        if (y >= bed.y + 0.95 || y + entityHeight <= bed.y - 0.1) continue;
+        if (pushLanCircleOutOfCircle2D(pos, rad, bed.x, bed.z, 0.85)) {
+          hitAny = true;
+          corrected = true;
+        }
+      }
+    }
+    if (room.carts) {
+      for (const oc of room.carts.values()) {
+        if (!oc || oc.id === opts.targetId) continue;
+        if (
+          opts.targetKind === 'animal' &&
+          Array.isArray(oc.hitchedAnimalIds) &&
+          oc.hitchedAnimalIds.includes(opts.targetId)
+        ) {
+          continue;
+        }
+        if (y >= oc.y + 1.55 || y + entityHeight <= oc.y - 0.15) continue;
+        const hw = oc.sizeClass === 'large' ? 0.95 : oc.sizeClass === 'medium' ? 0.8 : 0.64;
+        const hd = oc.sizeClass === 'large' ? 1.58 : oc.sizeClass === 'medium' ? 1.13 : 0.78;
+        if (pushLanCircleOutOfObb2D(pos, rad, oc.x, oc.z, hw, hd, oc.yaw || 0)) {
+          hitAny = true;
+          corrected = true;
+        }
+      }
+    }
+    if (!hitAny) break;
+  }
+
+  return {
+    x: Math.round(pos.x * 1000) / 1000,
+    y: Math.round(y * 1000) / 1000,
+    z: Math.round(pos.z * 1000) / 1000,
+    corrected,
+  };
+}
+
+function validateLanExitPosition(room, pos) {
+  if (!room || !pos) return false;
+  const res = validateLanTransportSync(room, {
+    targetKind: 'animal',
+    targetId: '__exit_player__',
+    prevX: pos.x,
+    prevY: pos.y,
+    prevZ: pos.z,
+    prevSyncAtMs: 0,
+    nextX: pos.x,
+    nextY: pos.y,
+    nextZ: pos.z,
+    nowMs: Date.now(),
+  });
+  if (res.corrected) {
+    pos.x = res.x;
+    pos.y = res.y;
+    pos.z = res.z;
+  }
+  return res.corrected;
+}
+
 function normalizeLanSeatArray(capacity, existingAssignments, fallbackDriverId, fallbackPassengers) {
   const safeCap = Math.max(0, Math.floor(capacity));
   const seats = new Array(safeCap).fill(null);
@@ -2128,6 +2346,7 @@ class OfflineLanServer {
       activeLeashes,
       discoveredLandmarks,
       perPlayerPickups: new Map(),
+      transportSyncAt: new Map(),
       worldTime: {
         worldHours: initHours,
         dayCount: initDayCount,
@@ -3821,7 +4040,16 @@ class OfflineLanServer {
             (eventName === 'ANIMAL_MOUNT_LOCK' && !eventData.locked);
           const aid = typeof eventData.animalId === 'string' ? eventData.animalId.trim().slice(0, 64) : '';
           if (isUnlock) {
-            this.releasePlayerTransportLocks(playerId, true);
+            const released = this.releasePlayerTransportLocks(playerId, true);
+            if (released && player.position && validateLanExitPosition(this.room, player.position)) {
+              this.sendTo(playerId, 'POSITION_CORRECTION', {
+                x: player.position.x,
+                y: player.position.y,
+                z: player.position.z,
+                yaw: player.position.yaw || 0,
+                reason: 'EXIT_CLEARANCE',
+              });
+            }
             break;
           }
           if (player.isDead) {
@@ -4019,7 +4247,16 @@ class OfflineLanServer {
             (eventName === 'CART_DRIVER_LOCK' && !eventData.locked);
           const cid = typeof eventData.cartId === 'string' ? eventData.cartId.trim().slice(0, 64) : '';
           if (isExit) {
-            this.releasePlayerTransportLocks(playerId, true);
+            const released = this.releasePlayerTransportLocks(playerId, true);
+            if (released && player.position && validateLanExitPosition(this.room, player.position)) {
+              this.sendTo(playerId, 'POSITION_CORRECTION', {
+                x: player.position.x,
+                y: player.position.y,
+                z: player.position.z,
+                yaw: player.position.yaw || 0,
+                reason: 'EXIT_CLEARANCE',
+              });
+            }
             break;
           }
           if (player.isDead) {
@@ -4107,20 +4344,44 @@ class OfflineLanServer {
           if (!targetId || !Number.isFinite(vx) || !Number.isFinite(vy) || !Number.isFinite(vz) || !Number.isFinite(vyaw)) {
             return;
           }
+          const syncKey = `${targetKind}:${targetId}`;
+          const prevSyncAtMs = this.room.transportSyncAt?.get(syncKey) || 0;
+          let validatedX = vx;
+          let validatedY = vy;
+          let validatedZ = vz;
+          let corrected = false;
+
           if (targetKind === 'animal') {
             const animal = this.room.tamedAnimals?.get(targetId);
             if (!animal) return;
             this.ensureLanAnimalSeats(animal);
             if (animal.driverPlayerId !== playerId) return;
-            animal.x = vx;
-            animal.y = vy;
-            animal.z = vz;
+            const validated = validateLanTransportSync(this.room, {
+              targetKind: 'animal',
+              targetId,
+              prevX: Number(animal.x) || vx,
+              prevY: Number(animal.y) || vy,
+              prevZ: Number(animal.z) || vz,
+              prevSyncAtMs,
+              nextX: vx,
+              nextY: vy,
+              nextZ: vz,
+              nowMs: now,
+            });
+            validatedX = validated.x;
+            validatedY = validated.y;
+            validatedZ = validated.z;
+            corrected = validated.corrected;
+
+            animal.x = validatedX;
+            animal.y = validatedY;
+            animal.z = validatedZ;
             animal.yaw = vyaw;
             const tracked = this.room.entities.get(targetId);
             if (tracked) {
-              tracked.x = vx;
-              tracked.y = vy;
-              tracked.z = vz;
+              tracked.x = validatedX;
+              tracked.y = validatedY;
+              tracked.z = validatedZ;
               tracked.yaw = vyaw;
               tracked.lastUpdatedAtMs = now;
             }
@@ -4129,17 +4390,57 @@ class OfflineLanServer {
             if (!cart) return;
             this.ensureLanCartSeats(cart);
             if (cart.driverPlayerId !== playerId) return;
-            cart.x = vx;
-            cart.y = vy;
-            cart.z = vz;
+            const validated = validateLanTransportSync(this.room, {
+              targetKind: 'cart',
+              targetId,
+              sizeClass: cart.sizeClass,
+              prevX: Number(cart.x) || vx,
+              prevY: Number(cart.y) || vy,
+              prevZ: Number(cart.z) || vz,
+              prevSyncAtMs,
+              nextX: vx,
+              nextY: vy,
+              nextZ: vz,
+              nowMs: now,
+            });
+            validatedX = validated.x;
+            validatedY = validated.y;
+            validatedZ = validated.z;
+            corrected = validated.corrected;
+
+            cart.x = validatedX;
+            cart.y = validatedY;
+            cart.z = validatedZ;
             cart.yaw = vyaw;
           }
+
+          if (this.room.transportSyncAt) {
+            this.room.transportSyncAt.set(syncKey, now);
+          }
+          const sanitizedData = {
+            ...eventData,
+            x: validatedX,
+            y: validatedY,
+            z: validatedZ,
+            yaw: vyaw,
+          };
           this.broadcast('GAME_EVENT', playerId, {
             event: eventName,
-            data: eventData,
+            data: sanitizedData,
             actorId: playerId,
             serverTimestamp: now,
           }, playerId);
+          if (corrected && Math.hypot(validatedX - vx, validatedZ - vz) > 0.15) {
+            this.sendTo(playerId, 'GAME_EVENT', {
+              event: eventName,
+              data: {
+                ...sanitizedData,
+                authoritativeCorrection: true,
+              },
+              actorId: 'server',
+              serverTimestamp: now,
+            });
+          }
           break;
         } else if (eventName === 'CART_PACK') {
           const cid = typeof eventData.cartId === 'string' ? eventData.cartId.trim().slice(0, 64) : '';

@@ -3137,6 +3137,293 @@ export function validatePlayerReportPayload(
   };
 }
 
+export const SERVER_PLAYABLE_RADIUS = 3350;
+
+export interface AuthoritativeTransportValidationInput {
+  targetKind: 'animal' | 'cart';
+  targetId: string;
+  sizeClass?: 'small' | 'medium' | 'large';
+  prevX: number;
+  prevY: number;
+  prevZ: number;
+  prevSyncAtMs: number;
+  nextX: number;
+  nextY: number;
+  nextZ: number;
+  nowMs: number;
+  playerBuildings?:
+    | Readonly<Record<string, PlayerBuiltStructureSnapshot>>
+    | Iterable<PlayerBuiltStructureSnapshot>;
+  placedBeds?:
+    | Readonly<Record<string, { id: string; x: number; y: number; z: number }>>
+    | Iterable<{ id: string; x: number; y: number; z: number }>;
+  tetherPosts?:
+    | Readonly<Record<string, SyncedTetherPostState>>
+    | Iterable<SyncedTetherPostState>;
+  otherCarts?:
+    | Readonly<Record<string, SyncedCartState>>
+    | Iterable<SyncedCartState>;
+}
+
+export interface AuthoritativeTransportValidationResult {
+  x: number;
+  y: number;
+  z: number;
+  corrected: boolean;
+  reason?: string;
+}
+
+function iterateCollection<T>(
+  col: Readonly<Record<string, T>> | Iterable<T> | undefined,
+): Iterable<T> {
+  if (!col) return [];
+  if (typeof (col as Iterable<T>)[Symbol.iterator] === 'function') {
+    return col as Iterable<T>;
+  }
+  return Object.values(col as Record<string, T>);
+}
+
+function pushCircleOutOfObb2D(
+  pos: { x: number; z: number },
+  rad: number,
+  bx: number,
+  bz: number,
+  halfW: number,
+  halfD: number,
+  yaw: number,
+): boolean {
+  const dx = pos.x - bx;
+  const dz = pos.z - bz;
+  const cos = Math.cos(yaw);
+  const sin = Math.sin(yaw);
+  const lx = dx * cos - dz * sin;
+  const lz = dx * sin + dz * cos;
+  if (Math.abs(lx) >= halfW + rad || Math.abs(lz) >= halfD + rad) {
+    return false;
+  }
+  const cx = Math.max(-halfW, Math.min(halfW, lx));
+  const cz = Math.max(-halfD, Math.min(halfD, lz));
+  const ox = lx - cx;
+  const oz = lz - cz;
+  const dSq = ox * ox + oz * oz;
+  if (dSq >= rad * rad) return false;
+
+  let plx = 0;
+  let plz = 0;
+  if (dSq > 1e-8) {
+    const d = Math.sqrt(dSq);
+    const push = rad - d + 0.02;
+    plx = (ox / d) * push;
+    plz = (oz / d) * push;
+  } else {
+    const gapX = halfW - Math.abs(lx);
+    const gapZ = halfD - Math.abs(lz);
+    if (gapX < gapZ) {
+      plx = (lx >= 0 ? 1 : -1) * (gapX + rad + 0.02);
+    } else {
+      plz = (lz >= 0 ? 1 : -1) * (gapZ + rad + 0.02);
+    }
+  }
+  pos.x += plx * cos + plz * sin;
+  pos.z += -plx * sin + plz * cos;
+  return true;
+}
+
+function pushCircleOutOfCircle2D(
+  pos: { x: number; z: number },
+  rad: number,
+  cx: number,
+  cz: number,
+  cRad: number,
+): boolean {
+  const dx = pos.x - cx;
+  const dz = pos.z - cz;
+  const minSep = rad + cRad;
+  const dSq = dx * dx + dz * dz;
+  if (dSq >= minSep * minSep) return false;
+  let nx = 0;
+  let nz = 1;
+  let d = 0;
+  if (dSq > 1e-8) {
+    d = Math.sqrt(dSq);
+    nx = dx / d;
+    nz = dz / d;
+  }
+  const push = minSep - d + 0.02;
+  pos.x += nx * push;
+  pos.z += nz * push;
+  return true;
+}
+
+export function validateAuthoritativeTransportSync(
+  input: AuthoritativeTransportValidationInput,
+): AuthoritativeTransportValidationResult {
+  const pos = { x: input.nextX, z: input.nextZ };
+  let y = Math.max(-40, Math.min(260, input.nextY));
+  let corrected = y !== input.nextY;
+  let reason: string | undefined = corrected ? 'vertical_bounds' : undefined;
+
+  // 1. Playable world boundary clamp
+  const maxR = SERVER_PLAYABLE_RADIUS - 2;
+  const distOrig = Math.hypot(pos.x, pos.z);
+  if (distOrig > maxR) {
+    const sc = maxR / distOrig;
+    pos.x *= sc;
+    pos.z *= sc;
+    corrected = true;
+    reason = 'out_of_bounds';
+  }
+
+  // 2. Timestamped anti-tunneling / speed cap check
+  if (input.prevSyncAtMs > 0) {
+    const dtSec = Math.max(0.05, Math.min(2.5, (input.nowMs - input.prevSyncAtMs) / 1000));
+    const maxSpeed = input.targetKind === 'cart' ? 16.5 : 19.5;
+    const maxStep = Math.max(4.5, maxSpeed * dtSec + 3.0);
+    const stepDist = Math.hypot(pos.x - input.prevX, pos.z - input.prevZ);
+    if (stepDist > maxStep) {
+      const ratio = maxStep / stepDist;
+      pos.x = input.prevX + (pos.x - input.prevX) * ratio;
+      pos.z = input.prevZ + (pos.z - input.prevZ) * ratio;
+      y = input.prevY + (y - input.prevY) * ratio;
+      corrected = true;
+      reason = 'speed_clamp';
+    }
+  }
+
+  const rad =
+    input.targetKind === 'cart'
+      ? input.sizeClass === 'large'
+        ? 0.95
+        : input.sizeClass === 'medium'
+          ? 0.8
+          : 0.64
+      : 0.54;
+  const entityHeight = 1.65;
+
+  // 3. Solid structure, bed, tether post, and cart-to-cart separation (2 passes)
+  for (let pass = 0; pass < 2; pass++) {
+    let hitAny = false;
+    for (const b of iterateCollection(input.playerBuildings)) {
+      const spec = SERVER_BUILDING_SPECS[b.blueprintId];
+      if (!spec) continue;
+      if (
+        spec.collisionCategory !== 'wall' &&
+        spec.collisionCategory !== 'pillar' &&
+        spec.collisionCategory !== 'prop' &&
+        spec.collisionCategory !== 'furniture'
+      ) {
+        continue;
+      }
+      if (spec.hasDoor && b.doorOpen) continue;
+      const sx = b.scale?.x ?? 1;
+      const sy = b.scale?.y ?? 1;
+      const sz = b.scale?.z ?? 1;
+      const specW = spec.width ?? 1.2;
+      const specD = spec.depth ?? 1.2;
+      const specH = spec.height ?? 2.2;
+      const bMaxY = b.y + specH * sy;
+      if (y >= bMaxY - 0.1 || y + entityHeight <= b.y + 0.05) continue;
+      if (
+        pushCircleOutOfObb2D(
+          pos,
+          rad,
+          b.x,
+          b.z,
+          specW * 0.5 * sx,
+          specD * 0.5 * sz,
+          b.yaw || 0,
+        )
+      ) {
+        hitAny = true;
+        corrected = true;
+        reason = reason ?? 'building_clip';
+      }
+    }
+
+    for (const tp of iterateCollection(input.tetherPosts)) {
+      if (y >= tp.y + 1.6 || y + entityHeight <= tp.y - 0.2) continue;
+      if (pushCircleOutOfCircle2D(pos, rad, tp.x, tp.z, 0.36)) {
+        hitAny = true;
+        corrected = true;
+        reason = reason ?? 'tether_post_clip';
+      }
+    }
+
+    for (const bed of iterateCollection(input.placedBeds)) {
+      if (y >= bed.y + 0.95 || y + entityHeight <= bed.y - 0.1) continue;
+      if (pushCircleOutOfCircle2D(pos, rad, bed.x, bed.z, 0.85)) {
+        hitAny = true;
+        corrected = true;
+        reason = reason ?? 'bed_clip';
+      }
+    }
+
+    for (const oc of iterateCollection(input.otherCarts)) {
+      if (oc.id === input.targetId) continue;
+      // Do not separate pulling animal from another cart if already hitched to it
+      if (
+        input.targetKind === 'animal' &&
+        Array.isArray(oc.hitchedAnimalIds) &&
+        oc.hitchedAnimalIds.includes(input.targetId)
+      ) {
+        continue;
+      }
+      if (y >= oc.y + 1.55 || y + entityHeight <= oc.y - 0.15) continue;
+      const hw = oc.sizeClass === 'large' ? 0.95 : oc.sizeClass === 'medium' ? 0.8 : 0.64;
+      const hd = oc.sizeClass === 'large' ? 1.58 : oc.sizeClass === 'medium' ? 1.13 : 0.78;
+      if (pushCircleOutOfObb2D(pos, rad, oc.x, oc.z, hw, hd, oc.yaw || 0)) {
+        hitAny = true;
+        corrected = true;
+        reason = reason ?? 'cart_overlap';
+      }
+    }
+
+    if (!hitAny) break;
+  }
+
+  return {
+    x: Math.round(pos.x * 1000) / 1000,
+    y: Math.round(y * 1000) / 1000,
+    z: Math.round(pos.z * 1000) / 1000,
+    corrected,
+    reason,
+  };
+}
+
+export function validateAuthoritativeExitPosition(
+  pos: { x: number; y: number; z: number },
+  playerBuildings?:
+    | Readonly<Record<string, PlayerBuiltStructureSnapshot>>
+    | Iterable<PlayerBuiltStructureSnapshot>,
+  carts?: Readonly<Record<string, SyncedCartState>> | Iterable<SyncedCartState>,
+  tetherPosts?:
+    | Readonly<Record<string, SyncedTetherPostState>>
+    | Iterable<SyncedTetherPostState>,
+): boolean {
+  const res = validateAuthoritativeTransportSync({
+    targetKind: 'animal',
+    targetId: '__exit_player__',
+    prevX: pos.x,
+    prevY: pos.y,
+    prevZ: pos.z,
+    prevSyncAtMs: 0,
+    nextX: pos.x,
+    nextY: pos.y,
+    nextZ: pos.z,
+    nowMs: Date.now(),
+    playerBuildings,
+    otherCarts: carts,
+    tetherPosts,
+  });
+  if (res.corrected) {
+    pos.x = res.x;
+    pos.y = res.y;
+    pos.z = res.z;
+  }
+  return res.corrected;
+}
+
+
 
 
 

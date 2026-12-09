@@ -14,12 +14,22 @@ import type { WorldEntitySnapshot } from '../../../shared/multiplayerProtocol';
 import { sanitizePersistedAnimalName } from '../../../shared/animalNaming';
 import {
   canAnimalBeFed,
+  getAnimalCollisionProfile,
   getAnimalDefinition,
   getAnimalLocomotionProfile,
   getAnimalRiderCapacity,
   getAnimalSeatLayout,
   isFoodCompatibleForAnimal,
 } from './AnimalDefinitions';
+import {
+  CollisionLayer,
+  computePhysicsLodTier,
+  depenetrateBodyFromWorld,
+  moveBodySubstepped,
+  resolveOrientedBodyColliders,
+  resolveYawStepWithColliders,
+  type DynamicBoxObstacle,
+} from '../physics/CollisionWorld';
 import {
   type AnimalLocomotionController,
   type GroundSurfaceSample,
@@ -46,12 +56,14 @@ import {
   type AnimalStaminaState,
 } from './AnimalStaminaSystem';
 import type { AnimalRig } from './AnimalRig';
+import type { WorldCollider } from '../types';
 import type {
   AnimalAgeStage,
   AnimalAnimationLodTier,
   AnimalBehaviorState,
   AnimalBlackboard,
   AnimalCapability,
+  AnimalCollisionProfile,
   AnimalConfig,
   AnimalDiet,
   AnimalGender,
@@ -93,6 +105,15 @@ const _groundSurfaceScratch: GroundSurfaceSample = {
   onBridge: false,
   slope: 0,
 };
+const _animalProfileScratch: AnimalCollisionProfile = {
+  bodyRadius: 0.4,
+  halfLength: 0.7,
+  frontOffset: 0.4,
+  rearOffset: -0.4,
+  bodyHeight: 1.4,
+  harnessClearanceZ: 0.75,
+};
+const _animalVelScratch = { x: 0, z: 0 };
 const IDLE_VARIATION_POOL: readonly AnimalIdleSubBehavior[] = [
   'stand',
   'breathe',
@@ -624,6 +645,33 @@ export abstract class Animal {
     const def = getAnimalDefinition(this.species);
     if (this.ageStage === 'young') return 0;
     return this.hasSaddlebags || def.capabilities.packAnimal ? def.cargoCapacityKg : 0;
+  }
+
+  public getCollisionProfile(out?: AnimalCollisionProfile): AnimalCollisionProfile {
+    return getAnimalCollisionProfile(this.species, this.scale, out);
+  }
+
+  public ensureSpawnClearance(
+    queryCollidersNear: (x: number, z: number) => readonly WorldCollider[],
+    dynamicBoxes?: readonly DynamicBoxObstacle[],
+  ): void {
+    if (this.traits.canFly || this.traits.aquaticOnly) return;
+    const profile = this.getCollisionProfile(_animalProfileScratch);
+    const layer = this.hasCapability('canRide')
+      ? CollisionLayer.RIDEABLE_ANIMAL
+      : CollisionLayer.ANIMAL;
+    depenetrateBodyFromWorld(
+      this.position,
+      this.yaw,
+      profile,
+      queryCollidersNear,
+      dynamicBoxes,
+      this.id,
+      layer,
+    );
+    if (this.rig) {
+      this.rig.root.position.copy(this.position);
+    }
   }
 
   public isTamedOrOwned(): boolean {
@@ -2269,8 +2317,16 @@ export abstract class Animal {
       desiredSpeed = this.traits.runSpeed;
     }
 
+    const colProfile = this.getCollisionProfile(_animalProfileScratch);
+    const dynCarts = ctx.getDynamicCartObstacles?.();
+    const dynAnimals = ctx.getDynamicAnimalObstacles?.();
+    const physLod = computePhysicsLodTier(this.distSqToPlayer);
+    const colLayer = this.hasCapability('canRide')
+      ? CollisionLayer.RIDEABLE_ANIMAL
+      : CollisionLayer.ANIMAL;
+
     const colliders =
-      !this.traits.canFly && !this.traits.aquaticOnly && ctx.isNearPlayer
+      !this.traits.canFly && !this.traits.aquaticOnly && (ctx.isNearPlayer || physLod !== 'far')
         ? ctx.queryCollidersNear(this.position.x, this.position.z)
         : undefined;
 
@@ -2295,7 +2351,7 @@ export abstract class Animal {
         bb.chaseTargetId !== null &&
         (bb.chaseTargetId === 'player' || this.aggroPlayerTimer > 0);
       const stopRadius = chasingPlayer
-        ? this.traits.bodyRadius + 1.15
+        ? colProfile.bodyRadius + 1.25
         : this.behaviorState === 'drink'
           ? 1.25
           : 0.95;
@@ -2322,7 +2378,7 @@ export abstract class Animal {
           rawDirX / rawLen,
           rawDirZ / rawLen,
           speed,
-          this.traits.bodyRadius,
+          colProfile.bodyRadius,
           Boolean(this.traits.canSwim),
           this.traits.canFly,
           Boolean(this.traits.aquaticOnly),
@@ -2331,13 +2387,17 @@ export abstract class Animal {
           ctx.isVillageClearance,
           colliders,
           _steerScratch,
+          dynCarts,
+          colProfile.bodyHeight,
         );
 
         const nx = _steerScratch.dirX;
         const nz = _steerScratch.dirZ;
         const stepDist = Math.min(speed * dt, Math.max(0, dist - stopRadius * 0.25));
-        const nextX = this.position.x + nx * stepDist;
-        const nextZ = this.position.z + nz * stepDist;
+        const stepDx = nx * stepDist;
+        const stepDz = nz * stepDist;
+        const nextX = this.position.x + stepDx;
+        const nextZ = this.position.z + stepDz;
 
         let blocked = _steerScratch.blocked;
         if (!blocked) {
@@ -2397,15 +2457,65 @@ export abstract class Animal {
             this.pickWanderTarget(ctx.isVillageClearance);
           }
         } else {
-          this.position.x = nextX;
-          this.position.z = nextZ;
-          moved = true;
-          const invDt = dt > 0.0005 ? 1 / dt : 0;
-          this.velocity.set((nextX - (nextX - nx * stepDist)) * invDt, 0, (nextZ - (nextZ - nz * stepDist)) * invDt);
-
           const desiredYaw = Math.atan2(nx, nz);
           const turnLambda = Math.max(3.5, Math.min(11, def.turnSpeed * 2.1));
-          this.yaw = dampAngle(this.yaw, desiredYaw, turnLambda, dt);
+          const candidateYaw = dampAngle(this.yaw, desiredYaw, turnLambda, dt);
+          if (!this.traits.canFly && !this.traits.aquaticOnly && colliders) {
+            this.yaw = resolveYawStepWithColliders(
+              this.position,
+              this.yaw,
+              candidateYaw,
+              colProfile,
+              colliders,
+              dynCarts,
+              this.id,
+              colLayer,
+            );
+          } else {
+            this.yaw = candidateYaw;
+          }
+
+          if (!this.traits.canFly && !this.traits.aquaticOnly) {
+            const invDt = dt > 0.0005 ? 1 / dt : 0;
+            _animalVelScratch.x = nx * speed;
+            _animalVelScratch.z = nz * speed;
+            const prevPosX = this.position.x;
+            const prevPosZ = this.position.z;
+            const moveRes = moveBodySubstepped(
+              this.position,
+              stepDx,
+              stepDz,
+              this.yaw,
+              _animalVelScratch,
+              colProfile,
+              {
+                queryCollidersNear: ctx.queryCollidersNear,
+                maxSlope: this.traits.maxSlope ?? 0.46,
+                swimmable: Boolean(this.traits.canSwim),
+                maxWaterDepth: this.traits.canSwim ? 1.65 : 0.32,
+                layer: colLayer,
+                selfId: this.id,
+                lod: physLod,
+                dynamicBoxes: dynCarts,
+                dynamicCircles: physLod === 'high' ? dynAnimals : undefined,
+              },
+            );
+            moved = true;
+            this.velocity.set(
+              (this.position.x - prevPosX) * invDt,
+              0,
+              (this.position.z - prevPosZ) * invDt,
+            );
+            if (moveRes.blockedRatio > 0.72 && !chasingPlayer) {
+              bb.stuckTimer += dt;
+            }
+          } else {
+            this.position.x = nextX;
+            this.position.z = nextZ;
+            moved = true;
+            const invDt = dt > 0.0005 ? 1 / dt : 0;
+            this.velocity.set(stepDx * invDt, 0, stepDz * invDt);
+          }
 
           // Occasional natural bounding hop for small/agile jumpers (never while eating or climbing sheer drops)
           if (
@@ -2471,64 +2581,30 @@ export abstract class Animal {
       this.stuckWindowTimer = 0;
       this.stuckAnchorX = this.position.x;
       this.stuckAnchorZ = this.position.z;
+
+      // Ensure stationary animals still cleanly depenetrate from carts/rocks/walls/other herds
+      if (!this.traits.canFly && !this.traits.aquaticOnly && colliders && physLod === 'high') {
+        resolveOrientedBodyColliders(
+          this.position,
+          this.yaw,
+          null,
+          colProfile,
+          colliders,
+          {
+            layer: colLayer,
+            selfId: this.id,
+            lod: 'high',
+            iterations: 2,
+            dynamicBoxes: dynCarts,
+            dynamicCircles: dynAnimals,
+          },
+        );
+      }
     }
 
     const rawTurn = normalizeAngle(this.yaw - prevYawForTurn) / Math.max(0.008, dt);
     this.turnRate = rawTurn;
     ctrl.visualTurnRate = THREE.MathUtils.damp(ctrl.visualTurnRate, rawTurn, 10, dt);
-
-    // Near-player obstacle collision pushout (terrestrial non-flying animals)
-    if (!this.traits.canFly && !this.traits.aquaticOnly && colliders) {
-      const bodyR = this.traits.bodyRadius;
-      for (let i = 0; i < colliders.length; i++) {
-        const c = colliders[i];
-        if (c.kind === 'box') {
-          if (c.walkableTop || c.tag === 'roof') continue;
-          if (this.position.y >= c.maxY - 0.08 || this.position.y + 1.4 <= c.minY + 0.05) continue;
-          const dx = this.position.x - c.x;
-          const dz = this.position.z - c.z;
-          const cos = Math.cos(c.yaw);
-          const sin = Math.sin(c.yaw);
-          const lx = dx * cos - dz * sin;
-          const lz = dx * sin + dz * cos;
-          if (Math.abs(lx) < c.halfW + bodyR && Math.abs(lz) < c.halfD + bodyR) {
-            const closestX = Math.max(-c.halfW, Math.min(c.halfW, lx));
-            const closestZ = Math.max(-c.halfD, Math.min(c.halfD, lz));
-            const offX = lx - closestX;
-            const offZ = lz - closestZ;
-            const distSq = offX * offX + offZ * offZ;
-            if (distSq < bodyR * bodyR) {
-              let pushLX = 0;
-              let pushLZ = 0;
-              if (distSq > 1e-8) {
-                const cdist = Math.sqrt(distSq);
-                const push = bodyR - cdist + 0.004;
-                pushLX = (offX / cdist) * push;
-                pushLZ = (offZ / cdist) * push;
-              } else {
-                const penX = c.halfW - Math.abs(lx) + bodyR + 0.004;
-                const penZ = c.halfD - Math.abs(lz) + bodyR + 0.004;
-                if (penX < penZ) pushLX = (lx >= 0 ? 1 : -1) * penX;
-                else pushLZ = (lz >= 0 ? 1 : -1) * penZ;
-              }
-              this.position.x += pushLX * cos + pushLZ * sin;
-              this.position.z += -pushLX * sin + pushLZ * cos;
-            }
-          }
-        } else {
-          const minR = c.radius + bodyR;
-          const cdx = this.position.x - c.x;
-          const cdz = this.position.z - c.z;
-          const cDistSq = cdx * cdx + cdz * cdz;
-          if (cDistSq < minR * minR && cDistSq > 0.0001) {
-            const cDist = Math.sqrt(cDistSq);
-            const push = minR - cDist;
-            this.position.x += (cdx / cDist) * push;
-            this.position.z += (cdz / cDist) * push;
-          }
-        }
-      }
-    }
 
     // Authoritative vertical terrain/bridge placement, water hysteresis, jump arc & flight altitude
     if (this.traits.aquaticOnly) {

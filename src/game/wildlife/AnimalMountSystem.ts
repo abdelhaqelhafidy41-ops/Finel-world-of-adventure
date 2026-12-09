@@ -22,11 +22,24 @@ import {
 import { stepAnimalStamina } from './AnimalStaminaSystem';
 import { computeCargoWeightKg } from './AnimalCargoHelper';
 import type { WildlifeManager } from './WildlifeManager';
+import {
+  CollisionLayer,
+  type DebugContactRecord,
+  type DynamicBoxObstacle,
+  type DynamicCircleObstacle,
+  findSafeExitPosition,
+  moveBodySubstepped,
+  resolveYawStepWithColliders,
+} from '../physics/CollisionWorld';
+import type { AnimalCollisionProfile } from './wildlifeTypes';
 
 export type MountSeatRole = 'driver' | 'passenger';
 
 export interface MountSystemCallbacks {
   queryCollidersNear: (x: number, z: number) => WorldCollider[];
+  getDynamicCartObstacles?: () => readonly DynamicBoxObstacle[];
+  getDynamicAnimalObstacles?: () => readonly DynamicCircleObstacle[];
+  debugContactOut?: DebugContactRecord[];
   getCategory?: (itemId: string) => string | undefined;
   onMountStep?: (animal: Animal, sprinting: boolean, inWater: boolean) => void;
   onMountJump?: (animal: Animal) => void;
@@ -92,6 +105,15 @@ const _mountAlignSample: TerrainAlignmentSample = {
   roll: 0,
   aheadSlope: 0,
 };
+const _mountProfileScratch: AnimalCollisionProfile = {
+  bodyRadius: 0.42,
+  halfLength: 0.72,
+  frontOffset: 0.52,
+  rearOffset: -0.5,
+  bodyHeight: 1.65,
+  harnessClearanceZ: 0.9,
+};
+const _exitPosScratch = { x: 0, y: 0, z: 0 };
 
 function normalizeAngle(rad: number): number {
   let a = rad;
@@ -333,77 +355,30 @@ export class AnimalMountSystem {
   public computeSafeDismountPosition(animal: Animal, seatIndex = 0): THREE.Vector3 {
     const def = getAnimalDefinition(animal.species);
     const profile = getAnimalLocomotionProfile(animal.species);
-    const sideDist = Math.max(1.25, def.mountOffset.dismountSideOffset * animal.scale);
-    const rightX = Math.cos(animal.yaw);
-    const rightZ = -Math.sin(animal.yaw);
-    const backX = -Math.sin(animal.yaw);
-    const backZ = -Math.cos(animal.yaw);
+    const colProfile = animal.getCollisionProfile(_mountProfileScratch);
+    const sideDist = Math.max(
+      1.25,
+      def.mountOffset.dismountSideOffset * animal.scale,
+      colProfile.bodyRadius + 0.65,
+    );
     const baseRight = profile.mountingSide === 'right';
     const preferRight = seatIndex > 0 ? !baseRight : baseRight;
 
-    const candidates: Array<[number, number]> = preferRight
-      ? [
-          [rightX * sideDist, rightZ * sideDist],
-          [-rightX * sideDist, -rightZ * sideDist],
-          [backX * (sideDist + 0.45), backZ * (sideDist + 0.45)],
-          [-backX * (sideDist + 0.35), -backZ * (sideDist + 0.35)],
-        ]
-      : [
-          [-rightX * sideDist, -rightZ * sideDist],
-          [rightX * sideDist, rightZ * sideDist],
-          [backX * (sideDist + 0.35), backZ * (sideDist + 0.35)],
-          [-backX * (sideDist + 0.35), -backZ * (sideDist + 0.35)],
-        ];
-
-    // First pass: prefer dry, walkable spots clear of obstacles and water
-    for (let allowWaterPass = 0; allowWaterPass < 2; allowWaterPass++) {
-      for (let i = 0; i < candidates.length; i++) {
-        const cx = animal.position.x + candidates[i][0];
-        const cz = animal.position.z + candidates[i][1];
-        if (Math.hypot(cx, cz) > PLAYABLE_RADIUS - 2) continue;
-        const gY = groundHeightAt(cx, cz);
-        const bY = sampleWalkableBridgeHeight(
-          cx,
-          cz,
-          animal.position.y,
-          this.callbacks.queryCollidersNear(cx, cz),
-        );
-        const surfY = bY !== null ? Math.max(gY, bY) : gY;
-        if (allowWaterPass === 0 && surfY < WATER_LEVEL - 0.32 && bY === null) continue;
-        const slope = groundSlopeAt(cx, cz);
-        if (slope > 0.85 && bY === null) continue;
-        if (this.isPointInsideObstacle(cx, surfY + 0.4, cz)) continue;
-        return new THREE.Vector3(cx, surfY, cz);
-      }
-    }
-
-    const gFallback = groundHeightAt(animal.position.x, animal.position.z);
-    return new THREE.Vector3(animal.position.x, Math.max(gFallback, animal.position.y), animal.position.z);
-  }
-
-  private isPointInsideObstacle(x: number, y: number, z: number): boolean {
-    const colliders = this.callbacks.queryCollidersNear(x, z);
-    const r = 0.45;
-    for (let i = 0; i < colliders.length; i++) {
-      const c = colliders[i];
-      if (c.kind === 'cylinder') {
-        if (y >= c.maxY || y + 1.6 <= c.minY) continue;
-        const dx = x - c.x;
-        const dz = z - c.z;
-        if (dx * dx + dz * dz < (c.radius + r) * (c.radius + r)) return true;
-      } else if (c.kind === 'box') {
-        if (c.walkableTop || c.tag === 'floor') continue;
-        if (y >= c.maxY || y + 1.6 <= c.minY) continue;
-        const cos = Math.cos(c.yaw);
-        const sin = Math.sin(c.yaw);
-        const dx = x - c.x;
-        const dz = z - c.z;
-        const lx = dx * cos - dz * sin;
-        const lz = dx * sin + dz * cos;
-        if (Math.abs(lx) < c.halfW + r && Math.abs(lz) < c.halfD + r) return true;
-      }
-    }
-    return false;
+    const safe = findSafeExitPosition({
+      originX: animal.position.x,
+      originY: animal.position.y,
+      originZ: animal.position.z,
+      yaw: animal.yaw,
+      sideDist,
+      preferRight,
+      rearDist: Math.max(1.35, -colProfile.rearOffset + 0.9),
+      frontDist: Math.max(1.35, colProfile.frontOffset + 0.95),
+      queryCollidersNear: this.callbacks.queryCollidersNear,
+      dynamicBoxes: this.callbacks.getDynamicCartObstacles?.(),
+      dynamicCircles: this.callbacks.getDynamicAnimalObstacles?.(),
+      out: _exitPosScratch,
+    });
+    return new THREE.Vector3(safe.x, safe.y, safe.z);
   }
 
   public stepMountedRiding(
@@ -556,6 +531,10 @@ export class AnimalMountSystem {
             )
           : 1.0;
 
+    const colProfile = animal.getCollisionProfile(_mountProfileScratch);
+    const dynCarts = this.callbacks.getDynamicCartObstacles?.();
+    const dynAnimals = this.callbacks.getDynamicAnimalObstacles?.();
+
     // Saddle slightly smooths turning & rider control feel
     const saddleTurnBonus = animal.hasSaddle ? 1.15 : 0.9;
     const saddleSpeedBonus = animal.hasSaddle ? 1.04 : 0.96;
@@ -566,8 +545,20 @@ export class AnimalMountSystem {
       const airTurnMult = this.grounded ? 1.0 : 0.42;
       const maxTurn = staminaRes.effectiveTurnSpeed * saddleTurnBonus * airTurnMult * clampedDt;
       const appliedTurn = Math.max(-maxTurn, Math.min(maxTurn, diff * Math.min(1, clampedDt * 8)));
-      animal.yaw = normalizeAngle(animal.yaw + appliedTurn);
-      animal.turnRate = appliedTurn / clampedDt;
+      const proposedYaw = normalizeAngle(animal.yaw + appliedTurn);
+      const safeYaw = resolveYawStepWithColliders(
+        animal.position,
+        animal.yaw,
+        proposedYaw,
+        colProfile,
+        nearColliders,
+        dynCarts,
+        animal.id,
+        CollisionLayer.RIDEABLE_ANIMAL,
+      );
+      const actualDeltaYaw = normalizeAngle(safeYaw - animal.yaw);
+      animal.yaw = safeYaw;
+      animal.turnRate = actualDeltaYaw / clampedDt;
 
       // Move aligned with facing direction for weighted horseback inertia
       const desiredSpeed =
@@ -619,33 +610,31 @@ export class AnimalMountSystem {
       this.callbacks.onMountJump?.(animal);
     }
 
-    // Integrate horizontal motion with terrain, water & obstacle safety
-    const candX = animal.position.x + animal.velocity.x * clampedDt;
-    const candZ = animal.position.z + animal.velocity.z * clampedDt;
-    const candGround = groundHeightAt(candX, candZ);
-    const candBridge = sampleWalkableBridgeHeight(
-      candX,
-      candZ,
-      animal.position.y,
-      this.callbacks.queryCollidersNear(candX, candZ),
+    // Swept substepped horizontal movement with multi-circle capsule, sphere rock, building & cart collision
+    const moveRes = moveBodySubstepped(
+      animal.position,
+      animal.velocity.x * clampedDt,
+      animal.velocity.z * clampedDt,
+      animal.yaw,
+      animal.velocity,
+      colProfile,
+      {
+        queryCollidersNear: this.callbacks.queryCollidersNear,
+        maxSlope: def.maxSlope,
+        swimmable: animal.hasCapability('swimmable'),
+        maxWaterDepth: 0.95,
+        layer: CollisionLayer.RIDEABLE_ANIMAL,
+        selfId: animal.id,
+        lod: 'high',
+        dynamicBoxes: dynCarts,
+        dynamicCircles: dynAnimals,
+        contactLog: this.callbacks.debugContactOut,
+      },
     );
-    const candSurf = candBridge !== null ? Math.max(candGround, candBridge) : candGround;
-    const candSlope = candBridge !== null ? 0 : groundSlopeAt(candX, candZ);
-    const candDepth = Math.max(0, WATER_LEVEL - candSurf);
-
-    const slopeBlocked = candSlope > def.maxSlope && candSurf > animal.position.y + 0.35;
-    const waterBlocked = !animal.hasCapability('swimmable') && candDepth > 0.95;
-
-    if (!slopeBlocked && !waterBlocked) {
-      animal.position.x = candX;
-      animal.position.z = candZ;
-    } else {
+    if (moveRes.hitTerrainLimit) {
       animal.velocity.x *= 0.25;
       animal.velocity.z *= 0.25;
     }
-
-    // Resolve cylinder/box world colliders cleanly
-    this.resolveMountColliders(animal);
 
     // Keep within playable boundary
     const distOrigin = Math.hypot(animal.position.x, animal.position.z);
@@ -775,49 +764,5 @@ export class AnimalMountSystem {
       landingCompression: animal.locomotionCtrl.landingCompression,
       mountBlend,
     };
-  }
-
-  private resolveMountColliders(animal: Animal): void {
-    const rad = Math.max(0.55, animal.traits.bodyRadius * animal.scale * 0.85);
-    const colliders = this.callbacks.queryCollidersNear(animal.position.x, animal.position.z);
-    for (let i = 0; i < colliders.length; i++) {
-      const c = colliders[i];
-      if (c.kind === 'cylinder') {
-        if (animal.position.y >= c.maxY - 0.1 || animal.position.y + 1.8 <= c.minY) continue;
-        const dx = animal.position.x - c.x;
-        const dz = animal.position.z - c.z;
-        const minSep = c.radius + rad;
-        const dSq = dx * dx + dz * dz;
-        if (dSq < minSep * minSep && dSq > 0.0001) {
-          const d = Math.sqrt(dSq);
-          const push = minSep - d + 0.01;
-          animal.position.x += (dx / d) * push;
-          animal.position.z += (dz / d) * push;
-        }
-      } else if (c.kind === 'box') {
-        if (c.walkableTop || c.tag === 'floor' || c.tag === 'roof') continue;
-        if (animal.position.y >= c.maxY - 0.1 || animal.position.y + 1.8 <= c.minY) continue;
-        const dx = animal.position.x - c.x;
-        const dz = animal.position.z - c.z;
-        const cos = Math.cos(c.yaw);
-        const sin = Math.sin(c.yaw);
-        const lx = dx * cos - dz * sin;
-        const lz = dx * sin + dz * cos;
-        if (Math.abs(lx) >= c.halfW + rad || Math.abs(lz) >= c.halfD + rad) continue;
-        const cx = Math.max(-c.halfW, Math.min(c.halfW, lx));
-        const cz = Math.max(-c.halfD, Math.min(c.halfD, lz));
-        const ox = lx - cx;
-        const oz = lz - cz;
-        const dSq = ox * ox + oz * oz;
-        if (dSq < rad * rad && dSq > 1e-6) {
-          const d = Math.sqrt(dSq);
-          const push = rad - d + 0.01;
-          const plx = (ox / d) * push;
-          const plz = (oz / d) * push;
-          animal.position.x += plx * cos + plz * sin;
-          animal.position.z += -plx * sin + plz * cos;
-        }
-      }
-    }
   }
 }
