@@ -114,6 +114,13 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const sendingLockRef = useRef(false);
+  const isComposingRef = useRef(false);
+  const latestInputRef = useRef('');
+
+  const syncDraftFromValue = (nextValue: string) => {
+    latestInputRef.current = nextValue;
+    setChatInput((prev) => (prev === nextValue ? prev : nextValue));
+  };
 
   useEffect(() => {
     setSelectedChoiceIdx(0);
@@ -145,6 +152,14 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
     }
   }, [activeTab, chatHistory.length, isSending]);
+
+  useEffect(() => {
+    if (activeTab === 'ai' && inputRef.current && !isComposingRef.current) {
+      if (inputRef.current.value !== latestInputRef.current) {
+        inputRef.current.value = latestInputRef.current;
+      }
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -258,11 +273,18 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
 
   const handleSendAiMessage = async (overrideMessage?: string) => {
     if (!aiService || sendingLockRef.current || isSending) return;
-    const text = (overrideMessage ?? chatInput).trim();
+    const currentValue =
+      inputRef.current?.value ?? latestInputRef.current ?? chatInput;
+    const text = (overrideMessage ?? currentValue).trim();
     if (!text) return;
 
     sendingLockRef.current = true;
     if (!overrideMessage) {
+      isComposingRef.current = false;
+      latestInputRef.current = '';
+      if (inputRef.current) {
+        inputRef.current.value = '';
+      }
       setChatInput('');
     }
     setIsSending(true);
@@ -722,13 +744,41 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
               <input
                 ref={inputRef}
                 type="text"
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
+                dir="auto"
+                enterKeyHint="send"
+                defaultValue=""
+                onCompositionStart={() => {
+                  isComposingRef.current = true;
+                }}
+                onCompositionUpdate={(e) => {
+                  syncDraftFromValue(e.currentTarget.value);
+                }}
+                onCompositionEnd={(e) => {
+                  isComposingRef.current = false;
+                  syncDraftFromValue(e.currentTarget.value);
+                }}
+                onChange={(e) => {
+                  syncDraftFromValue(e.currentTarget.value);
+                }}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === 'Enter' &&
+                    (e.nativeEvent.isComposing ||
+                      isComposingRef.current ||
+                      e.keyCode === 229)
+                  ) {
+                    e.preventDefault();
+                    return;
+                  }
+                  if (e.key !== 'Escape') {
+                    e.stopPropagation();
+                  }
+                }}
                 placeholder={t.aiInputPlaceholder(snapshot.npcName)}
                 maxLength={360}
                 disabled={isSending}
                 data-testid="ai-dialogue-input"
-                className="flex-1 min-w-0 min-h-[42px] px-3.5 rounded-xl bg-[#0c1510] border border-[#2d4638] focus:border-[#e5a93c] focus:outline-none text-xs sm:text-sm text-[#f2f6ef] placeholder:text-[#718876]"
+                className="flex-1 min-w-0 min-h-[42px] px-3.5 rounded-xl bg-[#0c1510] border border-[#2d4638] focus:border-[#e5a93c] focus:outline-none text-xs sm:text-sm text-[#f2f6ef] placeholder:text-[#718876] [unicode-bidi:plaintext]"
               />
               <button
                 type="submit"
