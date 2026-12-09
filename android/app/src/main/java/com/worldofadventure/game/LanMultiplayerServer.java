@@ -25,6 +25,7 @@ import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -317,7 +318,7 @@ public class LanMultiplayerServer {
     }
 
     private static double[] validateLanTransportSync(
-            LanRoom room,
+            RoomRecord room,
             String targetKind,
             String targetId,
             String sizeClass,
@@ -444,7 +445,7 @@ public class LanMultiplayerServer {
         };
     }
 
-    private static boolean validateLanExitPosition(LanRoom room, PlayerRecord player) {
+    private static boolean validateLanExitPosition(RoomRecord room, PlayerRecord player) {
         if (room == null || player == null) return false;
         double[] res = validateLanTransportSync(
                 room,
