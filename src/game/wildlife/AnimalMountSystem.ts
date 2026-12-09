@@ -91,6 +91,7 @@ export interface MountedSeatPose {
   verticalVel: number;
   straddleAngle: number;
   hipPitch: number;
+  kneePitch: number;
   spineLean: number;
   lateralHipSpread: number;
   seatRotationX: number;
@@ -455,7 +456,7 @@ export class AnimalMountSystem {
         seatIndex,
         role,
         seatX: _saddleVec.x,
-        seatY: _saddleVec.y - 0.62,
+        seatY: _saddleVec.y - 0.64,
         seatZ: _saddleVec.z,
         seatYaw: animal.yaw,
         speed: horizSpeed,
@@ -465,6 +466,7 @@ export class AnimalMountSystem {
         verticalVel: 0,
         straddleAngle: seatLayout.straddleAngle,
         hipPitch: seatLayout.riderHipPitch,
+        kneePitch: seatLayout.riderKneePitch,
         spineLean: seatLayout.riderSpineLean,
         lateralHipSpread: seatLayout.playerBodyOffset.lateralHipSpread * animal.scale,
         seatRotationX: seatLayout.seatRotation.x,
@@ -765,8 +767,8 @@ export class AnimalMountSystem {
     // Compute exact rider seat point from rig anchor or AnimalDefinition mountOffset
     animal.getSeatWorldPosition(seatIndex, _saddleVec);
 
-    // Offset rider character root downward by torso/hip height (~0.62) so rider pelvis sits squarely on saddle
-    const seatRootY = _saddleVec.y - 0.62;
+    // Offset rider character root downward by torso/hip height (0.64) so rider pelvis sits squarely on saddle
+    const seatRootY = _saddleVec.y - 0.64;
 
     return {
       seatIndex,
@@ -782,6 +784,7 @@ export class AnimalMountSystem {
       verticalVel: this.verticalVel,
       straddleAngle: seatLayout.straddleAngle,
       hipPitch: seatLayout.riderHipPitch,
+      kneePitch: seatLayout.riderKneePitch,
       spineLean: seatLayout.riderSpineLean,
       lateralHipSpread: seatLayout.playerBodyOffset.lateralHipSpread * animal.scale,
       seatRotationX: seatLayout.seatRotation.x,

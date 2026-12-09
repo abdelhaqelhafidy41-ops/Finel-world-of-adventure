@@ -7027,6 +7027,7 @@ export class GameEngine {
             yaw: animal.yaw,
             straddleAngle: seatLayout.straddleAngle,
             hipPitch: seatLayout.riderHipPitch,
+            kneePitch: seatLayout.riderKneePitch,
             spineLean: seatLayout.riderSpineLean,
             lateralHipSpread: seatLayout.playerBodyOffset.lateralHipSpread * animal.scale,
             seatRotationX: seatLayout.seatRotation.x,
@@ -7055,6 +7056,7 @@ export class GameEngine {
             yaw: pose.yaw,
             straddleAngle: pose.layout.straddleAngle,
             hipPitch: pose.layout.hipPitch,
+            kneePitch: pose.layout.kneePitch,
             spineLean: pose.layout.spineLean,
             lateralHipSpread: 0,
             seatRotationX: 0,
@@ -9014,25 +9016,7 @@ export class GameEngine {
       }
     }
     this.animalCartSystem?.resolveSavedEntitiesClearance();
-    if (data.world.worldLeashes && data.world.worldLeashes.length > 0) {
-      this.animalLeashSystem?.restoreSavedWorldLeashes(
-        data.world.worldLeashes,
-        (anchorId, sourceType) => this.isLeashAnchorStillValid(anchorId, sourceType),
-      );
-    }
-    const restoreLeashIds =
-      data.world.leashedAnimalIds && data.world.leashedAnimalIds.length > 0
-        ? data.world.leashedAnimalIds
-        : data.world.leashedAnimalId
-          ? [data.world.leashedAnimalId]
-          : [];
-    for (const aid of restoreLeashIds) {
-      const a = this.world.wildlife.getAnimalById(aid);
-      if (a && !a.isDead) {
-        this.animalLeashSystem?.attachLeash(a, restorePid);
-      }
-    }
-    if (data.world.drivenCartId && this.animalCartSystem) {
+    if (data.world.drivenCartId && this.animalCartSystem && !this.animalMountSystem?.isMounted()) {
       const drivenCart = this.animalCartSystem.getCartById(data.world.drivenCartId);
       if (drivenCart) {
         let entered = false;
@@ -9046,6 +9030,30 @@ export class GameEngine {
           const safeExit = this.animalCartSystem.computeSafeExitPosition(drivenCart, 0);
           this.controller.position.copy(safeExit);
           this.controller.velocity.set(0, 0, 0);
+        }
+      }
+    }
+    if (data.world.worldLeashes && data.world.worldLeashes.length > 0) {
+      this.animalLeashSystem?.restoreSavedWorldLeashes(
+        data.world.worldLeashes,
+        (anchorId, sourceType) => this.isLeashAnchorStillValid(anchorId, sourceType),
+      );
+    }
+    const playerOccupiedVehicle = Boolean(
+      this.animalMountSystem?.isMounted() ||
+      this.animalCartSystem?.getActiveSeatedCart(restorePid),
+    );
+    if (!playerOccupiedVehicle) {
+      const restoreLeashIds =
+        data.world.leashedAnimalIds && data.world.leashedAnimalIds.length > 0
+          ? data.world.leashedAnimalIds
+          : data.world.leashedAnimalId
+            ? [data.world.leashedAnimalId]
+            : [];
+      for (const aid of restoreLeashIds) {
+        const a = this.world.wildlife.getAnimalById(aid);
+        if (a && !a.isDead) {
+          this.animalLeashSystem?.attachLeash(a, restorePid);
         }
       }
     }
@@ -10980,7 +10988,6 @@ export class GameEngine {
     const cartPose = this.animalCartSystem
       ? this.animalCartSystem.stepCartDriverAndTeams(dt, transportPid, input, camYaw, this.elapsed)
       : null;
-    const hasLeadRope = (this.animalLeashSystem?.getPlayerHeldLeashes(transportPid).length ?? 0) > 0;
 
     if (cartPose) {
       this.controller.updateMounted(dt, input, {
@@ -10992,10 +10999,11 @@ export class GameEngine {
         sprinting: cartPose.sprinting,
         inWater: cartPose.inWater,
         grounded: cartPose.grounded,
-        hasLeadRope,
+        hasLeadRope: false,
         inCart: true,
         isPassenger: cartPose.role === 'passenger',
         hipPitch: cartPose.hipPitch,
+        kneePitch: cartPose.kneePitch,
         spineLean: cartPose.spineLean,
         straddleAngle: cartPose.straddleAngle,
         cameraEyeLift: cartPose.cameraEyeLift,
@@ -11024,11 +11032,12 @@ export class GameEngine {
           inWater: mountPose.inWater,
           grounded: mountPose.grounded,
           verticalVel: mountPose.verticalVel,
-          hasLeadRope,
+          hasLeadRope: false,
           inCart: false,
           isPassenger: mountPose.role === 'passenger',
           straddleAngle: mountPose.straddleAngle,
           hipPitch: mountPose.hipPitch,
+          kneePitch: mountPose.kneePitch,
           spineLean: mountPose.spineLean,
           lateralHipSpread: mountPose.lateralHipSpread,
           seatRotationX: mountPose.seatRotationX,
@@ -14123,7 +14132,7 @@ export class GameEngine {
     if (this.animalCartSystem?.getActiveSeatedCart(pid)) {
       this.dismountOrExitCart();
     }
-    const existingLeash = this.animalLeashSystem?.getLeashForAnimal(animal.id);
+    const existingTargetLeash = this.animalLeashSystem?.getLeashForAnimal(animal.id);
     const res = this.animalMountSystem.mountAnimal(animal, pid);
     if (!res.ok) {
       if (res.reason === 'young') {
@@ -14142,14 +14151,24 @@ export class GameEngine {
       this.sound.playBuildError();
       return false;
     }
-    if (existingLeash) {
+    const releasedHeld = this.animalLeashSystem?.releaseAllForPlayer(pid) ?? [];
+    const unleashingWorldTether =
+      existingTargetLeash && existingTargetLeash.sourceType !== 'PLAYER'
+        ? existingTargetLeash
+        : null;
+    if (unleashingWorldTether) {
       this.animalLeashSystem?.unleashAnimal(animal.id);
     }
     if (this.multiplayerSessionActive && !this.isApplyingRemoteWorldEvent) {
-      if (existingLeash) {
+      if (releasedHeld.length > 0) {
+        this.multiplayerService?.sendGameEvent('ANIMAL_RELEASE_ALL', {
+          releasedAnimalIdsJson: JSON.stringify(releasedHeld.map((a) => a.id)),
+        });
+      }
+      if (unleashingWorldTether) {
         this.multiplayerService?.sendGameEvent('ANIMAL_UNLEASH_ONE', {
           animalId: animal.id,
-          leashId: existingLeash.leashId,
+          leashId: unleashingWorldTether.leashId,
         });
       }
       this.multiplayerService?.sendGameEvent('MOUNT_REQUEST', {
@@ -14426,6 +14445,12 @@ export class GameEngine {
     if (existingConn && existingConn.sourceType === 'PLAYER' && existingConn.sourceEntityId === pid) {
       // Toggle OFF only this targeted animal without disturbing other leashed animals
       return this.unleashSpecificAnimal(target.id);
+    }
+
+    if (this.animalMountSystem?.isMounted() || this.animalCartSystem?.getActiveSeatedCart(pid)) {
+      this.sound.playBuildError();
+      this.callbacks.onWorldNotice(t.transportBusyOtherPlayerNotice);
+      return false;
     }
 
     if (this.activeWorldType !== 'creative' && this.inventoryManager.getItemCount('rope-lead') <= 0) {

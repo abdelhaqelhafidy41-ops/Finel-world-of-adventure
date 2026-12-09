@@ -18,13 +18,14 @@ import {
   buildOutfitOverlayParts,
   buildPauldronGeometry,
   buildSculptedArmGeometry,
-  buildSculptedBootGeometry,
   buildSculptedEarGeometry,
   buildSculptedHandGeometry,
   buildSculptedHeadGeometry,
-  buildSculptedLegGeometry,
+  buildSculptedKneeBootGeometry,
+  buildSculptedLowerLegGeometry,
   buildSculptedNeckGeometry,
   buildSculptedTorsoGeometry,
+  buildSculptedUpperLegGeometry,
   buildWaistBeltGeometry,
 } from './CharacterGeometrySculptor';
 import {
@@ -536,6 +537,8 @@ export function buildCharacterRig(
   const rightArmPivot = new THREE.Group();
   const leftLegPivot = new THREE.Group();
   const rightLegPivot = new THREE.Group();
+  const leftKneePivot = new THREE.Group();
+  const rightKneePivot = new THREE.Group();
   const weaponMount = new THREE.Group();
 
   const firstPersonHiddenNodes: THREE.Object3D[] = [];
@@ -630,19 +633,31 @@ export function buildCharacterRig(
   rightArmPivot.add(rightArm, rightBracer, rightHand, weaponMount);
   bodyPivot.add(rightArmPivot);
 
-  // Sculpted legs & contoured boots — preserving leg pivots (±0.125, 0.72, 0) & sole at y = -0.72 (world y = 0)
-  const legGeo = acquireCachedGeometry(
-    `sculpted_leg_${spec.gender}_${spec.legRadius.toFixed(3)}`,
-    () => buildSculptedLegGeometry(spec.legRadius, spec.gender),
+  // Sculpted articulated thighs, lower legs & contoured boots — preserving hip pivots (±0.125, 0.72, 0),
+  // adding anatomical knee pivots at y = -0.32, and sole grounded exactly at y = -0.40 (world y = 0)
+  const upperLegGeo = acquireCachedGeometry(
+    `sculpted_upper_leg_${spec.gender}_${spec.legRadius.toFixed(3)}`,
+    () => buildSculptedUpperLegGeometry(spec.legRadius, spec.gender),
+  );
+  const lowerLegGeo = acquireCachedGeometry(
+    `sculpted_lower_leg_${spec.legRadius.toFixed(3)}`,
+    () => buildSculptedLowerLegGeometry(spec.legRadius),
   );
   const bootGeo = acquireCachedGeometry(
-    `sculpted_boot_${spec.legRadius.toFixed(3)}`,
-    () => buildSculptedBootGeometry(spec.legRadius),
+    `sculpted_knee_boot_${spec.legRadius.toFixed(3)}`,
+    () => buildSculptedKneeBootGeometry(spec.legRadius),
   );
 
   leftLegPivot.position.set(-0.125, 0.72, 0);
-  const leftLeg = tagShadowMesh(
-    new THREE.Mesh(legGeo, mats.trouserMat),
+  const leftUpperLeg = tagShadowMesh(
+    new THREE.Mesh(upperLegGeo, mats.trouserMat),
+    true,
+    true,
+    shadowMeshes,
+  );
+  leftKneePivot.position.set(0, -0.32, 0);
+  const leftLowerLeg = tagShadowMesh(
+    new THREE.Mesh(lowerLegGeo, mats.trouserMat),
     true,
     true,
     shadowMeshes,
@@ -653,13 +668,21 @@ export function buildCharacterRig(
     true,
     shadowMeshes,
   );
-  leftLegPivot.add(leftLeg, leftBoot);
+  leftKneePivot.add(leftLowerLeg, leftBoot);
+  leftLegPivot.add(leftUpperLeg, leftKneePivot);
   bodyPivot.add(leftLegPivot);
   firstPersonHiddenNodes.push(leftLegPivot);
 
   rightLegPivot.position.set(0.125, 0.72, 0);
-  const rightLeg = tagShadowMesh(
-    new THREE.Mesh(legGeo, mats.trouserMat),
+  const rightUpperLeg = tagShadowMesh(
+    new THREE.Mesh(upperLegGeo, mats.trouserMat),
+    true,
+    true,
+    shadowMeshes,
+  );
+  rightKneePivot.position.set(0, -0.32, 0);
+  const rightLowerLeg = tagShadowMesh(
+    new THREE.Mesh(lowerLegGeo, mats.trouserMat),
     true,
     true,
     shadowMeshes,
@@ -670,7 +693,8 @@ export function buildCharacterRig(
     true,
     shadowMeshes,
   );
-  rightLegPivot.add(rightLeg, rightBoot);
+  rightKneePivot.add(rightLowerLeg, rightBoot);
+  rightLegPivot.add(rightUpperLeg, rightKneePivot);
   bodyPivot.add(rightLegPivot);
   firstPersonHiddenNodes.push(rightLegPivot);
 
@@ -698,6 +722,8 @@ export function buildCharacterRig(
     rightArmPivot,
     leftLegPivot,
     rightLegPivot,
+    leftKneePivot,
+    rightKneePivot,
     contactShadow,
     weaponMount,
     firstPersonHiddenNodes,

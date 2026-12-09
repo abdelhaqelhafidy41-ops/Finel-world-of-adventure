@@ -603,6 +603,7 @@ export class PlayerController {
       isPassenger?: boolean;
       straddleAngle?: number;
       hipPitch?: number;
+      kneePitch?: number;
       spineLean?: number;
       lateralHipSpread?: number;
       seatRotationX?: number;
@@ -694,7 +695,8 @@ export class PlayerController {
       inCart: Boolean(opts.inCart),
       isPassenger: Boolean(opts.isPassenger),
       straddleAngle: opts.straddleAngle ?? (opts.inCart ? 0.08 : 0.42),
-      hipPitch: opts.hipPitch ?? (opts.inCart ? -1.14 : -0.78),
+      hipPitch: opts.hipPitch ?? (opts.inCart ? -1.42 : -0.78),
+      kneePitch: opts.kneePitch ?? (opts.inCart ? 1.42 : 0.78),
       spineLean: opts.spineLean ?? 0.08,
       lateralHipSpread: opts.lateralHipSpread ?? 0,
       seatRotationX: opts.seatRotationX ?? 0,

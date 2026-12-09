@@ -268,6 +268,8 @@ export class PlayerCharacter {
         rightArmPivot: this.builtRig.rightArmPivot,
         leftLegPivot: this.builtRig.leftLegPivot,
         rightLegPivot: this.builtRig.rightLegPivot,
+        leftKneePivot: this.builtRig.leftKneePivot,
+        rightKneePivot: this.builtRig.rightKneePivot,
         contactShadow: this.builtRig.contactShadow,
       },
     );

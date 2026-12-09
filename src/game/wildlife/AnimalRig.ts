@@ -1319,13 +1319,32 @@ export class AnimalRig {
     );
     this.bodyPivot.add(this.ropeAttachAnchor);
 
+    const gearScale =
+      this.species === 'elephant'
+        ? 1.5
+        : this.species === 'rhinoceros' || this.species === 'hippopotamus'
+          ? 1.28
+          : this.species === 'ox' ||
+              this.species === 'musk_ox' ||
+              this.species === 'bull' ||
+              this.species === 'water_buffalo' ||
+              this.species === 'cow' ||
+              this.species === 'moose' ||
+              this.species === 'camel' ||
+              this.species === 'dromedary' ||
+              this.species === 'giraffe'
+            ? 1.15
+            : this.species === 'pony' || this.species === 'donkey' || this.species === 'goat' || this.species === 'sheep'
+              ? 0.88
+              : 1.0;
+
     this.harnessRoot.name = 'HarnessRoot';
     this.harnessRoot.position.set(
       def.harnessAttachPoint.x,
       def.harnessAttachPoint.y,
       def.harnessAttachPoint.z,
     );
-    const defaultLat = Math.max(0.2, Math.abs(def.harnessLeftOffset?.x ?? 0.25));
+    const defaultLat = Math.max(0.28, Math.abs(def.harnessLeftOffset?.x ?? 0.31 * gearScale));
     const leftPt = def.harnessLeftOffset ?? {
       x: -defaultLat,
       y: def.harnessAttachPoint.y,
@@ -1350,25 +1369,6 @@ export class AnimalRig {
     );
     this.harnessRoot.add(this.harnessLeftAnchor, this.harnessRightAnchor);
     this.bodyPivot.add(this.harnessRoot);
-
-    const gearScale =
-      this.species === 'elephant'
-        ? 1.5
-        : this.species === 'rhinoceros' || this.species === 'hippopotamus'
-          ? 1.28
-          : this.species === 'ox' ||
-              this.species === 'musk_ox' ||
-              this.species === 'bull' ||
-              this.species === 'water_buffalo' ||
-              this.species === 'cow' ||
-              this.species === 'moose' ||
-              this.species === 'camel' ||
-              this.species === 'dromedary' ||
-              this.species === 'giraffe'
-            ? 1.15
-            : this.species === 'pony' || this.species === 'donkey' || this.species === 'goat' || this.species === 'sheep'
-              ? 0.88
-              : 1.0;
 
     if (def.capabilities.rideable || def.capabilities.packAnimal || def.capabilities.canCarryCargo) {
       const saddleMesh = new THREE.Mesh(assets.gearGeos.saddle, assets.saddleLeatherMat);

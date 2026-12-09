@@ -982,6 +982,70 @@ export function buildSculptedBootGeometry(legRadius: number): THREE.BufferGeomet
 }
 
 /**
+ * Articulated upper leg (hip to rounded knee cap) centered at legPivot (0, 0, 0).
+ * Knee pivot sits at y = -0.32; cap extends to -0.365 so deep knee flexes remain watertight.
+ */
+export function buildSculptedUpperLegGeometry(
+  legRadius: number,
+  gender: CharacterGender,
+): THREE.BufferGeometry {
+  const r = legRadius;
+  const hipF = gender === 'female' ? 1.12 : 1.05;
+  return buildLoftedGeometry(
+    [
+      { y: -0.365, rx: r * 0.62, rzFront: r * 0.66, rzBack: r * 0.6, offsetZ: 0.004 },
+      { y: -0.32, rx: r * 0.76, rzFront: r * 0.8, rzBack: r * 0.74, offsetZ: 0.006 },
+      { y: -0.18, rx: r * 0.94, rzFront: r * 0.96, rzBack: r * 0.94, offsetZ: 0.004 },
+      { y: -0.04, rx: r * 1.08 * hipF, rzFront: r * 1.06, rzBack: r * 1.14, offsetZ: 0 },
+      { y: 0.04, rx: r * 0.85, rzFront: r * 0.84, rzBack: r * 0.86 },
+    ],
+    14,
+    { capBottom: true, capTop: true },
+  );
+}
+
+/**
+ * Articulated lower leg (knee joint at y = 0 down to ankle at y = -0.26).
+ * Parented inside kneePivot at (0, -0.32, 0) beneath legPivot.
+ */
+export function buildSculptedLowerLegGeometry(
+  legRadius: number,
+): THREE.BufferGeometry {
+  const r = legRadius;
+  return buildLoftedGeometry(
+    [
+      { y: -0.26, rx: r * 0.62, rzFront: r * 0.62, rzBack: r * 0.64 },
+      { y: -0.13, rx: r * 0.78, rzFront: r * 0.74, rzBack: r * 0.88, offsetZ: -0.006 },
+      { y: 0.0, rx: r * 0.74, rzFront: r * 0.78, rzBack: r * 0.74, offsetZ: 0.006 },
+      { y: 0.045, rx: r * 0.58, rzFront: r * 0.6, rzBack: r * 0.58, offsetZ: 0.002 },
+    ],
+    14,
+    { capBottom: true, capTop: true },
+  );
+}
+
+/**
+ * Articulated adventure boot shifted into kneePivot local space (sole rests exact at y = -0.40 -> world y = 0).
+ */
+export function buildSculptedKneeBootGeometry(
+  legRadius: number,
+): THREE.BufferGeometry {
+  const r = legRadius;
+  return buildLoftedGeometry(
+    [
+      { y: -0.4, rx: r * 0.9, rzFront: 0.148, rzBack: 0.072, offsetZ: 0.025, squircle: 2.5 },
+      { y: -0.368, rx: r * 0.92, rzFront: 0.145, rzBack: 0.074, offsetZ: 0.025, squircle: 2.4 },
+      { y: -0.315, rx: r * 0.84, rzFront: 0.118, rzBack: 0.072, offsetZ: 0.018 },
+      { y: -0.255, rx: r * 0.76, rzFront: r * 0.82, rzBack: r * 0.82, offsetZ: 0.002 },
+      { y: -0.13, rx: r * 0.88, rzFront: r * 0.86, rzBack: r * 0.96, offsetZ: -0.004 },
+      { y: -0.085, rx: r * 0.98, rzFront: r * 0.96, rzBack: r * 1.0, offsetZ: -0.004 },
+    ],
+    16,
+    { capBottom: true, capTop: true },
+  );
+}
+
+/**
  * Helper to merge multiple BufferGeometries cleanly into a single draw-call geometry.
  */
 export function mergeSubGeometries(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {

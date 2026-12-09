@@ -498,6 +498,7 @@ export class RemotePlayersManager {
     yaw: number;
     straddleAngle?: number;
     hipPitch?: number;
+    kneePitch?: number;
     spineLean?: number;
     lateralHipSpread?: number;
     seatRotationX?: number;
@@ -619,7 +620,22 @@ export class RemotePlayersManager {
       drivenCartId: string | null;
       mountSeatIndex: number | null;
       mountRole: 'driver' | 'passenger' | null;
-    }) => { x: number; y: number; z: number; yaw: number } | null,
+    }) => {
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+      straddleAngle?: number;
+      hipPitch?: number;
+      kneePitch?: number;
+      spineLean?: number;
+      lateralHipSpread?: number;
+      seatRotationX?: number;
+      mountPitch?: number;
+      mountRoll?: number;
+      mountTurnRate?: number;
+      landingCompression?: number;
+    } | null,
   ): void {
     this.transportSeatPoseResolver = resolver;
   }
@@ -1106,7 +1122,8 @@ export class RemotePlayersManager {
               isPassenger: isPassengerRole,
               speedRatio: Math.min(1.4, horizSpeed / 9.5),
               straddleAngle: resolvedPose?.straddleAngle ?? (isDrivingCart ? 0.08 : 0.52),
-              hipPitch: resolvedPose?.hipPitch ?? (isDrivingCart ? -1.14 : -0.78),
+              hipPitch: resolvedPose?.hipPitch ?? (isDrivingCart ? -1.42 : -0.78),
+              kneePitch: resolvedPose?.kneePitch ?? (isDrivingCart ? 1.42 : 0.78),
               spineLean: resolvedPose?.spineLean ?? 0.08,
               lateralHipSpread: resolvedPose?.lateralHipSpread ?? 0,
               seatRotationX: resolvedPose?.seatRotationX ?? 0,

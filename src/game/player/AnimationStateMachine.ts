@@ -10,6 +10,8 @@ export interface PlayerRig {
   rightArmPivot: THREE.Group;
   leftLegPivot: THREE.Group;
   rightLegPivot: THREE.Group;
+  leftKneePivot?: THREE.Group;
+  rightKneePivot?: THREE.Group;
   contactShadow: THREE.Mesh;
 }
 
@@ -34,6 +36,7 @@ export interface MountPoseState {
   isPassenger?: boolean;
   straddleAngle: number;
   hipPitch: number;
+  kneePitch?: number;
   spineLean: number;
   lateralHipSpread?: number;
   seatRotationX?: number;
@@ -123,6 +126,7 @@ export class AnimationStateMachine {
     isPassenger: false,
     straddleAngle: 0.42,
     hipPitch: -0.78,
+    kneePitch: 0.78,
     spineLean: 0.08,
     lateralHipSpread: 0,
     seatRotationX: 0,
@@ -249,16 +253,18 @@ export class AnimationStateMachine {
     const stretchXZ = 1 / Math.sqrt(this.internal.squashY);
     rig.bodyPivot.scale.set(stretchXZ, this.internal.squashY, stretchXZ);
 
-    // State transition hook
-    if (state !== this.currentState) {
-      const prev = this.currentState;
+    // State transition hook & locomotion handler (skip when mounted so idle/walk damping never fights seated hip/knee targets)
+    if (!this.mountPose.active) {
+      if (state !== this.currentState) {
+        const prev = this.currentState;
+        this.currentState = state;
+        this.handlers.get(state)?.onEnter?.(rig, this.internal, prev);
+      }
+      const handler = this.handlers.get(state) ?? this.handlers.get('idle');
+      handler?.update(ctx, rig, this.internal);
+    } else {
       this.currentState = state;
-      this.handlers.get(state)?.onEnter?.(rig, this.internal, prev);
     }
-
-    // Execute modular state handler
-    const handler = this.handlers.get(state) ?? this.handlers.get('idle');
-    handler?.update(ctx, rig, this.internal);
 
     // Action Overlays (modular attack animations / bow draw pose / interact reach) cleanly layered on top of locomotion
     if (this.internal.attackTimer > 0) {
@@ -481,22 +487,23 @@ export class AnimationStateMachine {
           mPitch * 0.26 +
           landingDrop * 0.45;
         rig.bodyPivot.rotation.x = THREE.MathUtils.damp(rig.bodyPivot.rotation.x, lean, 14, dt);
+        rig.headGroup.rotation.x = THREE.MathUtils.damp(rig.headGroup.rotation.x, 0, 10, dt);
 
-        // Hold reins forward & slightly inward when driving/riding; relaxed lap/brace hands for passengers
+        // Hold reins forward & slightly inward when driving/riding; relaxed lap or waist-brace hands for passengers
         const armPitch = isPassenger
           ? this.mountPose.inCart
-            ? -0.42
-            : -0.46
+            ? -0.38
+            : -0.44
           : this.mountPose.inCart
-            ? -0.64
-            : -0.7;
+            ? -0.62
+            : -0.66;
         const leftArmRoll = isPassenger
           ? this.mountPose.inCart
-            ? 0.08
-            : -0.14
+            ? 0.06
+            : -0.16
           : this.mountPose.inCart
-            ? 0.16
-            : 0.2;
+            ? 0.14
+            : 0.18;
         const rightArmRoll = -leftArmRoll;
         rig.leftArmPivot.rotation.x = THREE.MathUtils.damp(
           rig.leftArmPivot.rotation.x,
@@ -544,6 +551,8 @@ export class AnimationStateMachine {
 
       const targetStraddle = this.mountPose.straddleAngle * mountBlend;
       const targetHipPitch = this.mountPose.hipPitch * mountBlend;
+      const defaultKnee = this.mountPose.inCart ? 1.44 : 0.78;
+      const targetKneePitch = Math.max(0, this.mountPose.kneePitch ?? defaultKnee) * mountBlend;
       rig.leftLegPivot.rotation.x = THREE.MathUtils.damp(
         rig.leftLegPivot.rotation.x,
         targetHipPitch,
@@ -568,6 +577,22 @@ export class AnimationStateMachine {
         18,
         dt,
       );
+      if (rig.leftKneePivot) {
+        rig.leftKneePivot.rotation.x = THREE.MathUtils.damp(
+          rig.leftKneePivot.rotation.x,
+          targetKneePitch,
+          18,
+          dt,
+        );
+      }
+      if (rig.rightKneePivot) {
+        rig.rightKneePivot.rotation.x = THREE.MathUtils.damp(
+          rig.rightKneePivot.rotation.x,
+          targetKneePitch,
+          18,
+          dt,
+        );
+      }
     } else {
       if (this.wasMountedLastFrame) {
         this.wasMountedLastFrame = false;
@@ -622,6 +647,12 @@ export class AnimationStateMachine {
 
         rig.leftLegPivot.rotation.x = THREE.MathUtils.damp(rig.leftLegPivot.rotation.x, 0, 12, dt);
         rig.rightLegPivot.rotation.x = THREE.MathUtils.damp(rig.rightLegPivot.rotation.x, 0, 12, dt);
+        if (rig.leftKneePivot) {
+          rig.leftKneePivot.rotation.x = THREE.MathUtils.damp(rig.leftKneePivot.rotation.x, 0, 14, dt);
+        }
+        if (rig.rightKneePivot) {
+          rig.rightKneePivot.rotation.x = THREE.MathUtils.damp(rig.rightKneePivot.rotation.x, 0, 14, dt);
+        }
         if (!upperLocked) {
           rig.leftArmPivot.rotation.x = THREE.MathUtils.damp(
             rig.leftArmPivot.rotation.x,
@@ -677,6 +708,14 @@ export class AnimationStateMachine {
 
         rig.leftLegPivot.rotation.x = THREE.MathUtils.damp(rig.leftLegPivot.rotation.x, swing, 16, dt);
         rig.rightLegPivot.rotation.x = THREE.MathUtils.damp(rig.rightLegPivot.rotation.x, -swing, 16, dt);
+        if (rig.leftKneePivot) {
+          const leftBend = Math.max(0, Math.sin(anim.walkPhase + 0.65)) * 0.28 * Math.min(speedRatio, 1);
+          rig.leftKneePivot.rotation.x = THREE.MathUtils.damp(rig.leftKneePivot.rotation.x, leftBend, 16, dt);
+        }
+        if (rig.rightKneePivot) {
+          const rightBend = Math.max(0, -Math.sin(anim.walkPhase + 0.65)) * 0.28 * Math.min(speedRatio, 1);
+          rig.rightKneePivot.rotation.x = THREE.MathUtils.damp(rig.rightKneePivot.rotation.x, rightBend, 16, dt);
+        }
         if (!upperLocked) {
           rig.leftArmPivot.rotation.x = THREE.MathUtils.damp(rig.leftArmPivot.rotation.x, -swing * 0.78, 16, dt);
           rig.rightArmPivot.rotation.x = THREE.MathUtils.damp(
@@ -719,6 +758,14 @@ export class AnimationStateMachine {
 
         rig.leftLegPivot.rotation.x = THREE.MathUtils.damp(rig.leftLegPivot.rotation.x, swing, 18, dt);
         rig.rightLegPivot.rotation.x = THREE.MathUtils.damp(rig.rightLegPivot.rotation.x, -swing, 18, dt);
+        if (rig.leftKneePivot) {
+          const leftBend = Math.max(0, Math.sin(anim.walkPhase + 0.65)) * 0.45 * Math.min(speedRatio, 1);
+          rig.leftKneePivot.rotation.x = THREE.MathUtils.damp(rig.leftKneePivot.rotation.x, leftBend, 18, dt);
+        }
+        if (rig.rightKneePivot) {
+          const rightBend = Math.max(0, -Math.sin(anim.walkPhase + 0.65)) * 0.45 * Math.min(speedRatio, 1);
+          rig.rightKneePivot.rotation.x = THREE.MathUtils.damp(rig.rightKneePivot.rotation.x, rightBend, 18, dt);
+        }
         if (!upperLocked) {
           rig.leftArmPivot.rotation.x = THREE.MathUtils.damp(rig.leftArmPivot.rotation.x, -swing * 0.92, 18, dt);
           rig.rightArmPivot.rotation.x = THREE.MathUtils.damp(
@@ -751,6 +798,12 @@ export class AnimationStateMachine {
         const riseTilt = THREE.MathUtils.clamp(-verticalVel * 0.02, -0.22, 0.08);
         rig.leftLegPivot.rotation.x = THREE.MathUtils.damp(rig.leftLegPivot.rotation.x, 0.54, 12, dt);
         rig.rightLegPivot.rotation.x = THREE.MathUtils.damp(rig.rightLegPivot.rotation.x, -0.32, 12, dt);
+        if (rig.leftKneePivot) {
+          rig.leftKneePivot.rotation.x = THREE.MathUtils.damp(rig.leftKneePivot.rotation.x, 0.36, 12, dt);
+        }
+        if (rig.rightKneePivot) {
+          rig.rightKneePivot.rotation.x = THREE.MathUtils.damp(rig.rightKneePivot.rotation.x, 0.52, 12, dt);
+        }
         rig.leftArmPivot.rotation.x = THREE.MathUtils.damp(rig.leftArmPivot.rotation.x, -0.78, 12, dt);
         rig.rightArmPivot.rotation.x = THREE.MathUtils.damp(rig.rightArmPivot.rotation.x, -0.45, 12, dt);
         rig.leftArmPivot.rotation.z = THREE.MathUtils.damp(rig.leftArmPivot.rotation.z, 0.28, 10, dt);
@@ -768,6 +821,12 @@ export class AnimationStateMachine {
         const flutter = Math.sin(anim.idlePhase * 3.8) * 0.08 * fallRatio;
         rig.leftLegPivot.rotation.x = THREE.MathUtils.damp(rig.leftLegPivot.rotation.x, 0.24 + flutter, 10, dt);
         rig.rightLegPivot.rotation.x = THREE.MathUtils.damp(rig.rightLegPivot.rotation.x, -0.18 - flutter, 10, dt);
+        if (rig.leftKneePivot) {
+          rig.leftKneePivot.rotation.x = THREE.MathUtils.damp(rig.leftKneePivot.rotation.x, 0.22, 10, dt);
+        }
+        if (rig.rightKneePivot) {
+          rig.rightKneePivot.rotation.x = THREE.MathUtils.damp(rig.rightKneePivot.rotation.x, 0.28, 10, dt);
+        }
         rig.leftArmPivot.rotation.x = THREE.MathUtils.damp(rig.leftArmPivot.rotation.x, -0.35, 10, dt);
         rig.rightArmPivot.rotation.x = THREE.MathUtils.damp(rig.rightArmPivot.rotation.x, -0.35, 10, dt);
         rig.leftArmPivot.rotation.z = THREE.MathUtils.damp(rig.leftArmPivot.rotation.z, 0.48 + fallRatio * 0.32 + flutter, 10, dt);
@@ -811,6 +870,22 @@ export class AnimationStateMachine {
           12,
           dt,
         );
+        if (rig.leftKneePivot) {
+          rig.leftKneePivot.rotation.x = THREE.MathUtils.damp(
+            rig.leftKneePivot.rotation.x,
+            0.16 + Math.max(0, kickSin) * 0.18,
+            12,
+            dt,
+          );
+        }
+        if (rig.rightKneePivot) {
+          rig.rightKneePivot.rotation.x = THREE.MathUtils.damp(
+            rig.rightKneePivot.rotation.x,
+            0.16 + Math.max(0, -kickSin) * 0.18,
+            12,
+            dt,
+          );
+        }
 
         if (!upperLocked) {
           // Alternating breaststroke / freestyle arm sweep

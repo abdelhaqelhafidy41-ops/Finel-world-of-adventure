@@ -43,6 +43,7 @@ export interface CartSeatLayout {
   localYaw: number;
   straddleAngle: number;
   hipPitch: number;
+  kneePitch: number;
   spineLean: number;
   cameraEyeLift: number;
   cameraDistanceFactor: number;
@@ -69,6 +70,10 @@ export interface CartSpec {
   hitchDistance: number;
 }
 
+function getCartWallHeight(sizeClass: CartSizeClass): number {
+  return sizeClass === 'large' ? 0.64 : sizeClass === 'medium' ? 0.56 : 0.48;
+}
+
 function createFourSeatLayouts(
   sizeClass: CartSizeClass,
   wheelRadius: number,
@@ -76,21 +81,21 @@ function createFourSeatLayouts(
   bedWidth: number,
 ): CartSeatLayout[] {
   const bedY = wheelRadius + 0.1;
-  const wallH = sizeClass === 'large' ? 0.62 : sizeClass === 'medium' ? 0.52 : 0.42;
-  const frontBenchSurfaceY = bedY + wallH * 0.72 + 0.05;
-  const rearBenchSurfaceY = bedY + wallH * 0.48 + 0.045;
+  const wallH = getCartWallHeight(sizeClass);
+  const frontBenchSurfaceY = bedY + wallH * 0.8 + 0.05;
+  const rearBenchSurfaceY = bedY + wallH * 0.75 + 0.045;
   const frontSeatY = frontBenchSurfaceY - 0.64;
   const rearSeatY = rearBenchSurfaceY - 0.64;
-  // Positioned cleanly behind the front board and ahead of rear tailgate so knees/limbs never poke through cart walls
-  const frontZ = bedLength * 0.22;
-  const rearZ = -bedLength * 0.27;
+  // Positioned cleanly behind front board with plenty of thigh+knee room and ahead of front bench for rear riders
+  const frontZ = bedLength * 0.19;
+  const rearZ = -bedLength * 0.28;
   const latX =
     sizeClass === 'large'
-      ? Math.min(0.38, bedWidth * 0.23)
+      ? Math.min(0.4, bedWidth * 0.24)
       : sizeClass === 'medium'
-        ? Math.min(0.31, bedWidth * 0.225)
-        : Math.min(0.23, bedWidth * 0.215);
-  const distFactor = sizeClass === 'large' ? 1.45 : sizeClass === 'medium' ? 1.32 : 1.2;
+        ? Math.min(0.32, bedWidth * 0.235)
+        : Math.min(0.28, bedWidth * 0.23);
+  const distFactor = sizeClass === 'large' ? 1.48 : sizeClass === 'medium' ? 1.32 : 1.22;
 
   return [
     {
@@ -101,10 +106,11 @@ function createFourSeatLayouts(
       benchSurfaceY: frontBenchSurfaceY,
       localZ: frontZ,
       localYaw: 0,
-      straddleAngle: 0.14,
-      hipPitch: -1.12,
-      spineLean: 0.06,
-      cameraEyeLift: 0.55,
+      straddleAngle: 0.13,
+      hipPitch: -1.46,
+      kneePitch: 1.8,
+      spineLean: 0.05,
+      cameraEyeLift: 0.42,
       cameraDistanceFactor: distFactor,
     },
     {
@@ -115,10 +121,11 @@ function createFourSeatLayouts(
       benchSurfaceY: frontBenchSurfaceY,
       localZ: frontZ,
       localYaw: 0,
-      straddleAngle: 0.12,
-      hipPitch: -1.1,
+      straddleAngle: 0.11,
+      hipPitch: -1.44,
+      kneePitch: 1.78,
       spineLean: 0.02,
-      cameraEyeLift: 0.55,
+      cameraEyeLift: 0.42,
       cameraDistanceFactor: distFactor,
     },
     {
@@ -129,10 +136,11 @@ function createFourSeatLayouts(
       benchSurfaceY: rearBenchSurfaceY,
       localZ: rearZ,
       localYaw: 0,
-      straddleAngle: 0.12,
-      hipPitch: -1.08,
+      straddleAngle: 0.11,
+      hipPitch: -1.44,
+      kneePitch: 1.78,
       spineLean: 0.0,
-      cameraEyeLift: 0.5,
+      cameraEyeLift: 0.4,
       cameraDistanceFactor: distFactor,
     },
     {
@@ -143,10 +151,11 @@ function createFourSeatLayouts(
       benchSurfaceY: rearBenchSurfaceY,
       localZ: rearZ,
       localYaw: 0,
-      straddleAngle: 0.12,
-      hipPitch: -1.08,
+      straddleAngle: 0.11,
+      hipPitch: -1.44,
+      kneePitch: 1.78,
       spineLean: 0.0,
-      cameraEyeLift: 0.5,
+      cameraEyeLift: 0.4,
       cameraDistanceFactor: distFactor,
     },
   ];
@@ -164,14 +173,14 @@ export const CART_SPECS: Record<CartSizeClass, CartSpec> = {
     seatCapacity: 4,
     driverSeat: 0,
     passengerSeats: [1, 2, 3],
-    seatLayouts: createFourSeatLayouts('small', 0.42, 1.55, 1.08),
+    seatLayouts: createFourSeatLayouts('small', 0.42, 1.88, 1.22),
     maxWeightKg: 60,
     cargoSlots: 8,
     wheelRadius: 0.42,
-    axleHalfWidth: 0.72,
-    bedLength: 1.55,
-    bedWidth: 1.08,
-    hitchDistance: 1.9,
+    axleHalfWidth: 0.8,
+    bedLength: 1.88,
+    bedWidth: 1.22,
+    hitchDistance: 2.08,
   },
   medium: {
     sizeClass: 'medium',
@@ -237,6 +246,8 @@ export interface WorldCartEntity {
   meshGroup: THREE.Group;
   seatsGroup: THREE.Group;
   hitchRoot: THREE.Group;
+  leftHitchAnchor: THREE.Object3D;
+  rightHitchAnchor: THREE.Object3D;
   wheelPivots: THREE.Group[];
   shaftGroup: THREE.Group;
   traceStraps: THREE.Mesh[];
@@ -264,6 +275,7 @@ export interface CartDriverSeatPose {
   grounded: boolean;
   straddleAngle: number;
   hipPitch: number;
+  kneePitch: number;
   spineLean: number;
   cameraEyeLift: number;
   cameraDistanceFactor: number;
@@ -306,6 +318,12 @@ const _seatVec = new THREE.Vector3();
 const _seatEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _strapAWorld = new THREE.Vector3();
 const _strapBWorld = new THREE.Vector3();
+const _strapLeftHWorld = new THREE.Vector3();
+const _strapRightHWorld = new THREE.Vector3();
+const _strapRow0LWorld = new THREE.Vector3();
+const _strapRow0RWorld = new THREE.Vector3();
+const _strapHitchLWorld = new THREE.Vector3();
+const _strapHitchRWorld = new THREE.Vector3();
 const _strapALocal = new THREE.Vector3();
 const _strapBLocal = new THREE.Vector3();
 const _strapMid = new THREE.Vector3();
@@ -450,6 +468,8 @@ function buildCartMesh(sizeClass: CartSizeClass): {
   group: THREE.Group;
   seatsGroup: THREE.Group;
   hitchRoot: THREE.Group;
+  leftHitchAnchor: THREE.Object3D;
+  rightHitchAnchor: THREE.Object3D;
   wheels: THREE.Group[];
   shafts: THREE.Group;
   traceStraps: THREE.Mesh[];
@@ -480,7 +500,7 @@ function buildCartMesh(sizeClass: CartSizeClass): {
   group.add(bed);
 
   // Side walls (slatted rail + uprights)
-  const wallH = sizeClass === 'large' ? 0.62 : sizeClass === 'medium' ? 0.52 : 0.42;
+  const wallH = getCartWallHeight(sizeClass);
   const sideGeo = new THREE.BoxGeometry(0.08, wallH, spec.bedLength);
   for (const s of [-1, 1]) {
     const wall = new THREE.Mesh(sideGeo, trimMat);
@@ -498,22 +518,22 @@ function buildCartMesh(sizeClass: CartSizeClass): {
   frontBoard.castShadow = true;
   group.add(frontBoard);
 
-  const frontBenchZ = spec.bedLength * 0.22;
+  const frontBenchZ = spec.bedLength * 0.19;
   const benchSeat = new THREE.Mesh(
-    new THREE.BoxGeometry(spec.bedWidth * 0.88, 0.1, 0.32),
+    new THREE.BoxGeometry(spec.bedWidth * 0.88, 0.1, 0.3),
     oakMat,
   );
-  benchSeat.position.set(0, bedY + wallH * 0.72, frontBenchZ);
+  benchSeat.position.set(0, bedY + wallH * 0.8, frontBenchZ);
   benchSeat.castShadow = true;
   group.add(benchSeat);
 
-  // Rear passenger bench (supports Seats 2 & 3)
-  const rearBenchZ = -spec.bedLength * 0.27;
+  // Rear passenger bench (supports Seats 2 & 3 at comfortable thigh/shin elevation above bed)
+  const rearBenchZ = -spec.bedLength * 0.28;
   const rearBenchSeat = new THREE.Mesh(
-    new THREE.BoxGeometry(spec.bedWidth * 0.86, 0.09, 0.32),
+    new THREE.BoxGeometry(spec.bedWidth * 0.86, 0.09, 0.3),
     oakMat,
   );
-  rearBenchSeat.position.set(0, bedY + wallH * 0.48, rearBenchZ);
+  rearBenchSeat.position.set(0, bedY + wallH * 0.75, rearBenchZ);
   rearBenchSeat.castShadow = true;
   group.add(rearBenchSeat);
 
@@ -525,18 +545,28 @@ function buildCartMesh(sizeClass: CartSizeClass): {
   tailBoard.position.set(0, bedY + wallH * 0.31, -spec.bedLength * 0.5 + 0.04);
   group.add(tailBoard);
 
-  // Optional covered canopy bows for Large Wagon
+  // Covered canopy bows for Large Expedition Wagon (raised behind driver bench with head clearance)
   if (sizeClass === 'large') {
-    const hoopGeo = new THREE.TorusGeometry(spec.bedWidth * 0.52, 0.032, 6, 16, Math.PI);
-    for (const hz of [-0.95, 0, 0.85]) {
+    const bowPostH = 0.18;
+    const bowRadius = spec.bedWidth * 0.56;
+    const bowBaseY = bedY + wallH + bowPostH;
+    const postGeo = new THREE.BoxGeometry(0.055, bowPostH, 0.055);
+    const hoopGeo = new THREE.TorusGeometry(bowRadius, 0.032, 6, 16, Math.PI);
+    for (const hz of [-1.25, -0.42, 0.36]) {
       const hoop = new THREE.Mesh(hoopGeo, trimMat);
-      hoop.position.set(0, bedY + wallH, hz);
+      hoop.position.set(0, bowBaseY, hz);
       group.add(hoop);
+      for (const sx of [-1, 1]) {
+        const post = new THREE.Mesh(postGeo, trimMat);
+        post.position.set(sx * (spec.bedWidth * 0.5 - 0.04), bedY + wallH + bowPostH * 0.5, hz);
+        group.add(post);
+      }
     }
+    const canopyLen = spec.bedLength * 0.58;
     const canopyGeo = new THREE.CylinderGeometry(
-      spec.bedWidth * 0.52,
-      spec.bedWidth * 0.52,
-      spec.bedLength * 0.72,
+      bowRadius,
+      bowRadius,
+      canopyLen,
       14,
       1,
       true,
@@ -545,7 +575,7 @@ function buildCartMesh(sizeClass: CartSizeClass): {
     );
     canopyGeo.rotateX(Math.PI / 2);
     const canopy = new THREE.Mesh(canopyGeo, clothMat);
-    canopy.position.set(0, bedY + wallH, -0.1);
+    canopy.position.set(0, bowBaseY, -0.44);
     canopy.castShadow = true;
     group.add(canopy);
   }
@@ -609,17 +639,18 @@ function buildCartMesh(sizeClass: CartSizeClass): {
   const crossbarLocalY = bedY + 0.14;
   const crossbarHalfW = shaftOffset * 0.95;
 
+  // Parent HitchRoot to articulated shafts so hitch anchors always follow shaft yaw & pitch
   const hitchRoot = new THREE.Group();
   hitchRoot.name = 'HitchRoot';
-  hitchRoot.position.set(0, crossbarLocalY, crossbarLocalZ);
-  const leftHitch = new THREE.Object3D();
-  leftHitch.name = 'LeftHitch';
-  leftHitch.position.set(-crossbarHalfW, 0, 0);
-  const rightHitch = new THREE.Object3D();
-  rightHitch.name = 'RightHitch';
-  rightHitch.position.set(crossbarHalfW, 0, 0);
-  hitchRoot.add(leftHitch, rightHitch);
-  group.add(hitchRoot);
+  hitchRoot.position.set(0, 0.08, crossbarZ);
+  const leftHitchAnchor = new THREE.Object3D();
+  leftHitchAnchor.name = 'LeftHitch';
+  leftHitchAnchor.position.set(-crossbarHalfW, 0, 0);
+  const rightHitchAnchor = new THREE.Object3D();
+  rightHitchAnchor.name = 'RightHitch';
+  rightHitchAnchor.position.set(crossbarHalfW, 0, 0);
+  hitchRoot.add(leftHitchAnchor, rightHitchAnchor);
+  shafts.add(hitchRoot);
 
   // Pooled dynamic 3D leather trace straps (2 per max puller slot) connecting shaft/crossbar to puller harnesses
   const traceStraps: THREE.Mesh[] = [];
@@ -636,6 +667,8 @@ function buildCartMesh(sizeClass: CartSizeClass): {
     group,
     seatsGroup,
     hitchRoot,
+    leftHitchAnchor,
+    rightHitchAnchor,
     wheels,
     shafts,
     traceStraps,
@@ -864,6 +897,8 @@ export class AnimalCartSystem {
       meshGroup: built.group,
       seatsGroup: built.seatsGroup,
       hitchRoot: built.hitchRoot,
+      leftHitchAnchor: built.leftHitchAnchor,
+      rightHitchAnchor: built.rightHitchAnchor,
       wheelPivots: built.wheels,
       shaftGroup: built.shafts,
       traceStraps: built.traceStraps,
@@ -1927,6 +1962,7 @@ export class AnimalCartSystem {
           grounded: true,
           straddleAngle: poseWorld.layout.straddleAngle,
           hipPitch: poseWorld.layout.hipPitch,
+          kneePitch: poseWorld.layout.kneePitch,
           spineLean: poseWorld.layout.spineLean,
           cameraEyeLift: poseWorld.layout.cameraEyeLift,
           cameraDistanceFactor: poseWorld.layout.cameraDistanceFactor,
@@ -1967,38 +2003,44 @@ export class AnimalCartSystem {
     if (!straps || straps.length === 0) return;
 
     cart.meshGroup.updateMatrixWorld(true);
+    cart.leftHitchAnchor.getWorldPosition(_strapHitchLWorld);
+    cart.rightHitchAnchor.getWorldPosition(_strapHitchRWorld);
+
+    const row0Count = Math.min(2, pullers.length);
     let strapIdx = 0;
 
     for (let p = 0; p < pullers.length && strapIdx + 1 < straps.length; p++) {
       const puller = pullers[p];
-      if (puller.rig) {
-        puller.rig.getWorldHarnessAttachPoint(_strapBWorld);
-      } else {
-        const def = getAnimalDefinition(puller.species);
-        const sY = Math.sin(puller.yaw);
-        const cY = Math.cos(puller.yaw);
-        const hPt = def.harnessAttachPoint;
-        _strapBWorld.set(
-          puller.position.x + (hPt.x * cY + hPt.z * sY) * puller.scale,
-          puller.position.y + hPt.y * puller.scale,
-          puller.position.z + (-hPt.x * sY + hPt.z * cY) * puller.scale,
-        );
-      }
+      puller.getHarnessConnectionsWorld(_strapLeftHWorld, _strapRightHWorld);
 
-      const pRightX = Math.cos(puller.yaw);
-      const pRightZ = -Math.sin(puller.yaw);
-      const bodyHalf = Math.max(0.18, puller.traits.bodyRadius * puller.scale * 0.42);
+      const isLeadRow = p >= 2;
+      const rearMate = isLeadRow ? pullers[p - 2] : null;
+      if (rearMate) {
+        rearMate.getHarnessConnectionsWorld(_strapRow0LWorld, _strapRow0RWorld);
+      }
 
       for (const side of [-1, 1]) {
         const strap = straps[strapIdx++];
         if (!strap) break;
 
-        _strapALocal.set(side * cart.crossbarHalfW, cart.crossbarLocalY, cart.crossbarLocalZ);
-        _strapBLocal.set(
-          _strapBWorld.x + pRightX * side * bodyHalf,
-          _strapBWorld.y,
-          _strapBWorld.z + pRightZ * side * bodyHalf,
-        );
+        if (rearMate) {
+          // Lead-pair (Row 1) traces route forward cleanly from Row 0 outer harness rings outside Row 0 flanks
+          _strapAWorld.copy(side < 0 ? _strapRow0LWorld : _strapRow0RWorld);
+        } else if (row0Count === 2) {
+          // Doubletree split so Left team (p=0) traces don't cross Right team (p=1) traces
+          if (p === 0) {
+            _strapAWorld.lerpVectors(_strapHitchLWorld, _strapHitchRWorld, side < 0 ? 0.0 : 0.34);
+          } else {
+            _strapAWorld.lerpVectors(_strapHitchLWorld, _strapHitchRWorld, side < 0 ? 0.66 : 1.0);
+          }
+        } else {
+          _strapAWorld.copy(side < 0 ? _strapHitchLWorld : _strapHitchRWorld);
+        }
+
+        _strapBWorld.copy(side < 0 ? _strapLeftHWorld : _strapRightHWorld);
+        _strapALocal.copy(_strapAWorld);
+        _strapBLocal.copy(_strapBWorld);
+        cart.meshGroup.worldToLocal(_strapALocal);
         cart.meshGroup.worldToLocal(_strapBLocal);
 
         _strapDir.subVectors(_strapBLocal, _strapALocal);

@@ -631,6 +631,7 @@ function runRidingAndCartRigCalibrationTests(): void {
     if (def.capabilities.rideable) {
       const driverLayout = getAnimalSeatLayout(sp, 0);
       assert.ok(driverLayout.riderHipPitch < -0.5, `${sp} hipPitch must point forward (< -0.5)`);
+      assert.ok(driverLayout.riderKneePitch >= 0.6, `${sp} riderKneePitch must bend anatomically (>= 0.6)`);
       assert.ok(driverLayout.straddleAngle >= 0.38, `${sp} straddleAngle too narrow`);
       // Verify hip+thigh X clearance outside animal barrel at knee depth (0.30m along thigh)
       const thighReachOut =
@@ -697,18 +698,35 @@ function runRidingAndCartRigCalibrationTests(): void {
     const outerTireRadius = spec.wheelRadius + CART_WHEEL_TIRE_OFFSET;
     assert.ok(Math.abs(axleY - outerTireRadius) < 1e-6, `${size} cart wheel outer tire must touch ground cleanly`);
 
-    // 4-seat layout separation & frontBoard clearance check
+    // 4-seat layout separation, frontBoard knee room, bedTop boot sole clearance & canopy headroom check
     assert.equal(spec.seatLayouts.length, 4);
+    const bedTopY = spec.wheelRadius + 0.15;
+    const frontBoardInnerZ = spec.bedLength * 0.5 - 0.08;
     for (let i = 0; i < 4; i++) {
       const l = spec.seatLayouts[i];
       assert.ok(Math.abs(l.localY - (l.benchSurfaceY - 0.64)) < 1e-5, `${size} seat ${i} height mismatch`);
       assert.ok(l.hipPitch <= -1.0, `${size} seat ${i} hipPitch must tuck legs inside bed`);
+      assert.ok(l.kneePitch >= 1.5, `${size} seat ${i} kneePitch must fold shins down neatly`);
+      const kneeReachZ = l.localZ + 0.32 * Math.sin(Math.abs(l.hipPitch)) + 0.06;
+      assert.ok(kneeReachZ < frontBoardInnerZ, `${size} seat ${i} knees/boots clip frontBoard (${kneeReachZ.toFixed(3)} >= ${frontBoardInnerZ.toFixed(3)})`);
       assert.ok(l.localZ + 0.25 < spec.bedLength * 0.5 - 0.04, `${size} seat ${i} too close to frontBoard`);
+      const hipY = l.benchSurfaceY + 0.08;
+      const shinWorldPitch = l.hipPitch + l.kneePitch;
+      const soleY = hipY - 0.32 * Math.cos(l.hipPitch) - 0.4 * Math.cos(shinWorldPitch);
+      assert.ok(soleY > bedTopY, `${size} seat ${i} boots clip below bed deck (${soleY.toFixed(3)} <= ${bedTopY.toFixed(3)})`);
       for (let j = i + 1; j < 4; j++) {
         const o = spec.seatLayouts[j];
         const dist = Math.hypot(l.localX - o.localX, l.localZ - o.localZ);
         assert.ok(dist >= 0.42, `${size} seats ${i} & ${j} overlap (${dist.toFixed(3)}m)`);
       }
+    }
+    if (size === 'large') {
+      const bowBaseY = spec.wheelRadius + 0.1 + 0.64 + 0.18;
+      const bowRadius = spec.bedWidth * 0.56;
+      const rearSeat = spec.seatLayouts[2];
+      const hoopHeightAtSeat = bowBaseY + Math.sqrt(bowRadius * bowRadius - rearSeat.localX * rearSeat.localX);
+      const seatedHeadTopY = rearSeat.localY + 1.66;
+      assert.ok(hoopHeightAtSeat > seatedHeadTopY, `large wagon canopy too low (${hoopHeightAtSeat.toFixed(3)} <= ${seatedHeadTopY.toFixed(3)})`);
     }
 
     const pullerIds = size === 'small' ? ['cart_horse_0'] : size === 'medium' ? ['cart_horse_0', 'cart_horse_1'] : ['cart_horse_0', 'cart_horse_1', 'cart_horse_2', 'cart_horse_3'];
@@ -802,12 +820,29 @@ function runRidingAndCartRigCalibrationTests(): void {
     isPassenger: false,
     straddleAngle: driverLayout.straddleAngle,
     hipPitch: driverLayout.riderHipPitch,
+    kneePitch: driverLayout.riderKneePitch,
     spineLean: driverLayout.riderSpineLean,
     lateralHipSpread: driverLayout.playerBodyOffset.lateralHipSpread,
     speedRatio: 0,
     mountBlend: 0.1,
     grounded: true,
   });
+  const charRig = (
+    playerChar as unknown as {
+      builtRig: {
+        leftLegPivot: THREE.Group;
+        rightLegPivot: THREE.Group;
+        leftKneePivot: THREE.Group;
+        rightKneePivot: THREE.Group;
+      };
+    }
+  ).builtRig;
+  assert.ok(Math.abs(charRig.leftKneePivot.position.y - -0.32) < 1e-5, 'leftKneePivot offset mismatch');
+  assert.ok(Math.abs(charRig.rightKneePivot.position.y - -0.32) < 1e-5, 'rightKneePivot offset mismatch');
+  playerChar.root.updateMatrixWorld(true);
+  const standBox = new THREE.Box3().setFromObject(charRig.leftKneePivot);
+  assert.ok(standBox.min.y >= -0.025 && standBox.min.y <= 0.025, `standing boot sole must rest near y=0 (got ${standBox.min.y.toFixed(3)})`);
+
   playerChar.updateAnimation(0.016, 0, true, 0, 'idle', 0, false, 10);
   assert.equal(playerChar.getMountAnimationState(), 'MountStart');
 
@@ -818,6 +853,22 @@ function runRidingAndCartRigCalibrationTests(): void {
   playerChar.setMountPose({ mountBlend: 1, speedRatio: 0 });
   playerChar.updateAnimation(0.2, 0, true, 0, 'idle', 0, false, 10);
   assert.equal(playerChar.getMountAnimationState(), 'MountedIdle');
+  assert.ok(charRig.leftKneePivot.rotation.x > 0.55, `mounted knee should bend cleanly (got ${charRig.leftKneePivot.rotation.x.toFixed(3)})`);
+
+  const stepMountPose = mountSys.stepMountedRiding(
+    0.016,
+    {
+      moveX: 0, moveY: 0, lookX: 0, lookY: 0, jump: false, sprint: false,
+      attack: false, attackHeld: false, attackReleased: false, attackCancel: false,
+      crouch: false, interact: false,
+    },
+    0, 1, 0, 'p1', 10,
+  );
+  assert.ok(stepMountPose);
+  assert.ok(stepMountPose.kneePitch >= 0.75);
+  const rawSeatPos = new THREE.Vector3();
+  mountHorse.getSeatWorldPosition(0, rawSeatPos);
+  assert.ok(Math.abs(stepMountPose.seatY - (rawSeatPos.y - 0.64)) < 1e-4, 'Mount pose must use unified -0.64 pelvis offset');
 
   playerChar.setMountPose({ speedRatio: 0.35 });
   playerChar.updateAnimation(0.1, 3.5, true, 0, 'idle', 0, false, 10);
@@ -837,11 +888,13 @@ function runRidingAndCartRigCalibrationTests(): void {
   playerChar.updateAnimation(0.15, 0, true, 0, 'idle', 0, false, 10);
   assert.equal(playerChar.getMountAnimationState(), 'Dismounting');
 
-  // Verify CartDriverIdle -> CartDriverMovement & CartPassengerIdle -> CartPassengerMovement
+  // Verify CartDriverIdle -> CartDriverMovement & CartPassengerIdle -> CartPassengerMovement + deep knee fold
   playerChar.setMountPose({
     active: true,
     inCart: true,
     isPassenger: false,
+    hipPitch: -1.46,
+    kneePitch: 1.8,
     speedRatio: 0,
     mountBlend: 1,
     grounded: true,
@@ -849,6 +902,11 @@ function runRidingAndCartRigCalibrationTests(): void {
   });
   playerChar.updateAnimation(0.02, 0, true, 0, 'idle', 0, false, 10);
   assert.equal(playerChar.getMountAnimationState(), 'CartDriverIdle');
+  for (let i = 0; i < 12; i++) {
+    playerChar.updateAnimation(0.025, 0, true, 0, 'idle', 0, false, 10);
+  }
+  assert.ok(charRig.leftKneePivot.rotation.x > 1.4, `cart seated knee must flex downward (got ${charRig.leftKneePivot.rotation.x.toFixed(3)})`);
+  assert.ok(charRig.rightKneePivot.rotation.x > 1.4, `cart seated right knee must flex downward (got ${charRig.rightKneePivot.rotation.x.toFixed(3)})`);
   playerChar.setMountPose({ speedRatio: 0.45 });
   playerChar.updateAnimation(0.02, 4.5, true, 0, 'idle', 0, false, 10);
   assert.equal(playerChar.getMountAnimationState(), 'CartDriverMovement');
@@ -874,7 +932,7 @@ function runRidingAndCartRigCalibrationTests(): void {
   assert.equal(deadRestore.reason, 'dead');
   assert.equal(deadRestore.animal?.id, mountHorse.id);
 
-  console.log('[PASS] 18-species calibration, rig anchors, 3 cart classes + traces, mount anim states, safe dismount, and dev gizmo gating');
+  console.log('[PASS] 18-species calibration, articulated knees, rig anchors, 3 cart classes + traces, mount anim states, safe dismount, and dev gizmo gating');
 }
 
 runCapabilityAndDefinitionTests();
