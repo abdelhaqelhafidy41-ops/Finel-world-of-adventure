@@ -652,7 +652,11 @@ export default {
       const roomStub = env.MULTIPLAYER_ROOMS.get(
         env.MULTIPLAYER_ROOMS.idFromName(targetRoomId),
       );
-      const verifyRes = await roomStub.fetch('https://room.internal/verify');
+      const clientVersionParam = url.searchParams.get('gameVersion');
+      const verifyUrl = clientVersionParam !== null
+        ? `https://room.internal/verify?gameVersion=${encodeURIComponent(clientVersionParam)}`
+        : 'https://room.internal/verify';
+      const verifyRes = await roomStub.fetch(verifyUrl);
       return withCors(verifyRes, cors);
     }
 
@@ -703,10 +707,14 @@ export default {
         return withCors(Response.json(data, { status: initRes.status }), cors);
       }
 
+      const roomSnapshot = data.room as { gameVersion?: string } | undefined;
+      const versionParam = roomSnapshot?.gameVersion
+        ? `&gameVersion=${encodeURIComponent(roomSnapshot.gameVersion)}`
+        : '';
       return withCors(
         Response.json({
           ...data,
-          wsPath: `/api/multiplayer/ws?roomId=${encodeURIComponent(roomId)}&playerId=${encodeURIComponent(String(data.playerId ?? ''))}&token=${encodeURIComponent(String(data.sessionToken ?? ''))}`,
+          wsPath: `/api/multiplayer/ws?roomId=${encodeURIComponent(roomId)}&playerId=${encodeURIComponent(String(data.playerId ?? ''))}&token=${encodeURIComponent(String(data.sessionToken ?? ''))}${versionParam}`,
         }),
         cors,
       );
@@ -801,10 +809,14 @@ export default {
         return withCors(Response.json(data, { status: joinRes.status }), cors);
       }
 
+      const roomSnapshot = data.room as { gameVersion?: string } | undefined;
+      const versionParam = roomSnapshot?.gameVersion
+        ? `&gameVersion=${encodeURIComponent(roomSnapshot.gameVersion)}`
+        : '';
       return withCors(
         Response.json({
           ...data,
-          wsPath: `/api/multiplayer/ws?roomId=${encodeURIComponent(targetRoomId)}&playerId=${encodeURIComponent(String(data.playerId ?? ''))}&token=${encodeURIComponent(String(data.sessionToken ?? ''))}`,
+          wsPath: `/api/multiplayer/ws?roomId=${encodeURIComponent(targetRoomId)}&playerId=${encodeURIComponent(String(data.playerId ?? ''))}&token=${encodeURIComponent(String(data.sessionToken ?? ''))}${versionParam}`,
         }),
         cors,
       );
@@ -846,7 +858,9 @@ export default {
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({}),
+          body: JSON.stringify({
+            ...(body.gameVersion !== undefined ? { gameVersion: body.gameVersion } : {}),
+          }),
         },
       );
       if (!quickRes.ok) {
@@ -883,10 +897,14 @@ export default {
         return withCors(Response.json(data, { status: joinRes.status }), cors);
       }
 
+      const quickRoomSnap = data.room as { gameVersion?: string } | undefined;
+      const quickVersionParam = quickRoomSnap?.gameVersion
+        ? `&gameVersion=${encodeURIComponent(quickRoomSnap.gameVersion)}`
+        : '';
       return withCors(
         Response.json({
           ...data,
-          wsPath: `/api/multiplayer/ws?roomId=${encodeURIComponent(quickData.roomId)}&playerId=${encodeURIComponent(String(data.playerId ?? ''))}&token=${encodeURIComponent(String(data.sessionToken ?? ''))}`,
+          wsPath: `/api/multiplayer/ws?roomId=${encodeURIComponent(quickData.roomId)}&playerId=${encodeURIComponent(String(data.playerId ?? ''))}&token=${encodeURIComponent(String(data.sessionToken ?? ''))}${quickVersionParam}`,
         }),
         cors,
       );
@@ -962,6 +980,7 @@ export default {
           roomId: string;
           roomCode: string;
           roomName: string;
+          gameVersion?: string;
           hostId?: string;
           maxPlayers: number;
           players: unknown[];
@@ -1054,6 +1073,9 @@ export default {
           roomId: memberData.room.roomId,
           roomCode: memberData.room.roomCode,
           roomName: memberData.room.roomName,
+          ...(memberData.room.gameVersion
+            ? { gameVersion: memberData.room.gameVersion }
+            : {}),
           ...(partyId ? { partyId } : {}),
           fromPlayerId,
           ...(memberData.publicProfileId
@@ -1138,6 +1160,7 @@ export default {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           playerName: playerName || 'Adventurer',
+          ...(parsed.data.gameVersion !== undefined ? { gameVersion: parsed.data.gameVersion } : {}),
           ...(parsed.data.characterId !== undefined ? { characterId: parsed.data.characterId } : {}),
           ...(peeked.invite?.partyId ? { partyId: peeked.invite.partyId } : {}),
           ...(verifiedIdentity ? { verifiedIdentity } : {}),
@@ -1156,10 +1179,14 @@ export default {
         })
         .catch(() => {});
 
+      const inviteRoomSnap = data.room as { gameVersion?: string } | undefined;
+      const inviteVersionParam = inviteRoomSnap?.gameVersion
+        ? `&gameVersion=${encodeURIComponent(inviteRoomSnap.gameVersion)}`
+        : '';
       return withCors(
         Response.json({
           ...data,
-          wsPath: `/api/multiplayer/ws?roomId=${encodeURIComponent(targetRoomId)}&playerId=${encodeURIComponent(String(data.playerId ?? ''))}&token=${encodeURIComponent(String(data.sessionToken ?? ''))}`,
+          wsPath: `/api/multiplayer/ws?roomId=${encodeURIComponent(targetRoomId)}&playerId=${encodeURIComponent(String(data.playerId ?? ''))}&token=${encodeURIComponent(String(data.sessionToken ?? ''))}${inviteVersionParam}`,
         }),
         cors,
       );

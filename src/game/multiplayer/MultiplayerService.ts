@@ -3,6 +3,11 @@ import {
   DEFAULT_CHARACTER_ID,
   resolveSafeCharacterId,
 } from '../../../shared/characters';
+import {
+  getCurrentGameVersion,
+  isExactGameVersionMatch,
+  normalizeExactGameVersion,
+} from '../../../shared/gameVersion';
 import { loadExtendedSettings } from '../settings/GameSettingsStore';
 import {
   CHAT_HISTORY_LIMIT,
@@ -13,6 +18,7 @@ import {
   MAX_RECONNECT_ATTEMPTS,
   MAX_WS_MESSAGE_BYTES,
   MULTIPLAYER_PROTOCOL_VERSION,
+  WS_CLOSE_VERSION_MISMATCH,
   generateNetworkEntityId,
   getConnectionQuality,
   isValidRoomId,
@@ -163,8 +169,26 @@ function mapJoinErrorCode(rawError?: string): MultiplayerJoinErrorCode {
       return 'PASSWORD_REQUIRED';
     case 'INVALID_PASSWORD':
       return 'INVALID_PASSWORD';
+    case 'VERSION_MISMATCH':
+      return 'VERSION_MISMATCH';
     default:
       return 'UNKNOWN';
+  }
+}
+
+function appendGameVersionQuery(pathAndQuery: string, gameVersion: string): string {
+  if (!pathAndQuery) return pathAndQuery;
+  try {
+    const u = new URL(pathAndQuery, 'http://localhost');
+    if (!u.searchParams.has('gameVersion')) {
+      u.searchParams.set('gameVersion', gameVersion);
+    }
+    return pathAndQuery.startsWith('ws://') || pathAndQuery.startsWith('wss://')
+      ? u.toString()
+      : `${u.pathname}${u.search}`;
+  } catch {
+    const sep = pathAndQuery.includes('?') ? '&' : '?';
+    return `${pathAndQuery}${sep}gameVersion=${encodeURIComponent(gameVersion)}`;
   }
 }
 
@@ -263,6 +287,8 @@ interface RoomSessionResponse {
   ok: boolean;
   error?: string;
   message?: string;
+  hostVersion?: string;
+  clientVersion?: string;
   room?: AuthoritativeRoomSnapshot;
   playerId?: string;
   sessionToken?: string;
@@ -294,6 +320,7 @@ function toRoomState(
     roomId: snap.roomId,
     roomCode: snap.roomCode,
     roomName: snap.roomName,
+    ...(snap.gameVersion ? { gameVersion: snap.gameVersion } : {}),
     hostId: snap.hostId,
     hostName: snap.hostName,
     worldName: snap.gameState.worldName,
@@ -380,6 +407,8 @@ export class MultiplayerService implements IMultiplayerService {
   private isReconnectingLoop = false;
   private lastInboundAt = 0;
   private intentionalDisconnect = false;
+  private activeClientGameVersion: string | null = null;
+  private pendingVersionMismatchError: MultiplayerJoinError | null = null;
   private outboundSeq = 0;
   private lastPingSentAt = 0;
   private latencyMs: number | null = null;
@@ -548,24 +577,39 @@ export class MultiplayerService implements IMultiplayerService {
       );
     }
 
+    const explicitVersion =
+      typeof target === 'object' && target ? target.gameVersion : undefined;
+    const clientGameVersion =
+      normalizeExactGameVersion(explicitVersion) ??
+      normalizeExactGameVersion(this.activeClientGameVersion) ??
+      getCurrentGameVersion();
+    this.activeClientGameVersion = clientGameVersion;
+    this.pendingVersionMismatchError = null;
+
     let wsUrl: string;
     if (typeof target === 'string') {
-      wsUrl = target.startsWith('ws://') || target.startsWith('wss://')
-        ? target
-        : buildWebSocketUrl(this.workerBaseUrl, target);
+      const targetWithVersion = appendGameVersionQuery(target, clientGameVersion);
+      wsUrl =
+        targetWithVersion.startsWith('ws://') ||
+        targetWithVersion.startsWith('wss://')
+          ? targetWithVersion
+          : buildWebSocketUrl(this.workerBaseUrl, targetWithVersion);
     } else if (target) {
       if (!isValidRoomId(target.roomId)) {
         throw new Error('Invalid multiplayer room ID.');
       }
       this.localPlayerId = target.playerId;
       this.sessionToken = target.sessionToken;
-      const path =
+      const basePath =
         target.wsPath ??
         `/api/multiplayer/ws?roomId=${encodeURIComponent(target.roomId)}&playerId=${encodeURIComponent(target.playerId)}&token=${encodeURIComponent(target.sessionToken)}`;
+      const path = appendGameVersionQuery(basePath, clientGameVersion);
       this.lastWsPath = path;
       wsUrl = buildWebSocketUrl(this.workerBaseUrl, path);
     } else if (this.lastWsPath) {
-      wsUrl = buildWebSocketUrl(this.workerBaseUrl, this.lastWsPath);
+      const path = appendGameVersionQuery(this.lastWsPath, clientGameVersion);
+      this.lastWsPath = path;
+      wsUrl = buildWebSocketUrl(this.workerBaseUrl, path);
     } else {
       throw new Error('Missing room session credentials for WebSocket connection.');
     }
@@ -633,6 +677,7 @@ export class MultiplayerService implements IMultiplayerService {
               loadExtendedSettings().gameplay.characterId,
               DEFAULT_CHARACTER_ID,
             ),
+            gameVersion: clientGameVersion,
           });
           this.lastPingSentAt = performance.now();
           this.sendMessage('PING', { clientSentAt: Date.now() });
@@ -678,10 +723,46 @@ export class MultiplayerService implements IMultiplayerService {
             if (!this.isReconnectingLoop) {
               this.setConnectionState('error');
             }
-            reject(new Error('Unable to connect to multiplayer server.'));
+            if (this.pendingVersionMismatchError) {
+              reject(this.pendingVersionMismatchError);
+            } else if (closeEvent.code === WS_CLOSE_VERSION_MISMATCH) {
+              this.intentionalDisconnect = true;
+              reject(
+                new MultiplayerJoinError(
+                  'VERSION_MISMATCH',
+                  closeEvent.reason || 'Game version mismatch.',
+                  {
+                    clientVersion: clientGameVersion,
+                    hostVersion: this.currentRoom?.gameVersion,
+                  },
+                ),
+              );
+            } else {
+              reject(new Error('Unable to connect to multiplayer server.'));
+            }
             return;
           }
           if (closeEvent.code === 4002) {
+            return;
+          }
+          if (closeEvent.code === WS_CLOSE_VERSION_MISMATCH) {
+            this.intentionalDisconnect = true;
+            const mismatchErr = this.pendingVersionMismatchError;
+            this.pendingVersionMismatchError = null;
+            if (this.currentRoom) {
+              this.disconnect();
+            } else {
+              this.setConnectionState('error');
+            }
+            if (!mismatchErr) {
+              this.emit({
+                type: 'error',
+                code: 'VERSION_MISMATCH',
+                clientVersion: clientGameVersion,
+                hostVersion: this.currentRoom?.gameVersion,
+                message: closeEvent.reason || 'Game version mismatch.',
+              });
+            }
             return;
           }
           if (closeEvent.code === 4000 || closeEvent.code === 4010) {
@@ -809,6 +890,9 @@ export class MultiplayerService implements IMultiplayerService {
       );
     }
 
+    const clientGameVersion =
+      normalizeExactGameVersion(options.gameVersion) ?? getCurrentGameVersion();
+
     const res = await fetch(`${this.workerBaseUrl}/api/multiplayer/rooms`, {
       method: 'POST',
       headers: {
@@ -817,6 +901,7 @@ export class MultiplayerService implements IMultiplayerService {
       },
       body: JSON.stringify({
         ...options,
+        gameVersion: clientGameVersion,
         characterId: resolveSafeCharacterId(
           options.characterId ?? loadExtendedSettings().gameplay.characterId,
           DEFAULT_CHARACTER_ID,
@@ -853,20 +938,27 @@ export class MultiplayerService implements IMultiplayerService {
       playerId: data.playerId,
       sessionToken: data.sessionToken,
       wsPath: data.wsPath,
+      gameVersion: clientGameVersion,
     });
 
     return this.currentRoom ?? roomState;
   }
 
-  public async verifyRoom(roomCodeOrId: string): Promise<MultiplayerRoomSummary> {
+  public async verifyRoom(
+    roomCodeOrId: string,
+    clientVersionOverride?: string,
+  ): Promise<MultiplayerRoomSummary> {
     if (!this.workerBaseUrl) {
       throw new MultiplayerServiceUnavailableError(
         'Multiplayer server is not configured. Please configure VITE_MULTIPLAYER_URL.',
       );
     }
 
+    const clientGameVersion =
+      normalizeExactGameVersion(clientVersionOverride) ?? getCurrentGameVersion();
+
     const res = await fetch(
-      `${this.workerBaseUrl}/api/multiplayer/rooms/verify?codeOrId=${encodeURIComponent(roomCodeOrId.trim())}`,
+      `${this.workerBaseUrl}/api/multiplayer/rooms/verify?codeOrId=${encodeURIComponent(roomCodeOrId.trim())}&gameVersion=${encodeURIComponent(clientGameVersion)}`,
       {
         method: 'GET',
         headers: { accept: 'application/json' },
@@ -876,6 +968,8 @@ export class MultiplayerService implements IMultiplayerService {
       ok?: boolean;
       error?: string;
       message?: string;
+      hostVersion?: string;
+      clientVersion?: string;
       room?: AuthoritativeRoomSnapshot;
     } | null;
 
@@ -887,6 +981,24 @@ export class MultiplayerService implements IMultiplayerService {
       throw new MultiplayerJoinError(
         errCode,
         data?.message || data?.error || 'ROOM NOT FOUND',
+        {
+          hostVersion: data?.hostVersion,
+          clientVersion: data?.clientVersion ?? clientGameVersion,
+        },
+      );
+    }
+
+    if (
+      data.room.gameVersion &&
+      !isExactGameVersionMatch(clientGameVersion, data.room.gameVersion)
+    ) {
+      throw new MultiplayerJoinError(
+        'VERSION_MISMATCH',
+        `Version mismatch: host is running ${data.room.gameVersion}, player is running ${clientGameVersion}.`,
+        {
+          hostVersion: data.room.gameVersion,
+          clientVersion: clientGameVersion,
+        },
       );
     }
 
@@ -900,8 +1012,11 @@ export class MultiplayerService implements IMultiplayerService {
       );
     }
 
-    // 1. Explicitly verify room existence and capacity before joining
-    const verified = await this.verifyRoom(options.roomCodeOrId);
+    const clientGameVersion =
+      normalizeExactGameVersion(options.gameVersion) ?? getCurrentGameVersion();
+
+    // 1. Explicitly verify room existence, capacity, and exact game version before joining
+    const verified = await this.verifyRoom(options.roomCodeOrId, clientGameVersion);
     const resumeToken = options.resumeToken ?? loadRoomResumeToken(verified.roomId);
 
     // 2. Join the room & obtain authenticated WebSocket ticket
@@ -913,6 +1028,7 @@ export class MultiplayerService implements IMultiplayerService {
       },
       body: JSON.stringify({
         ...options,
+        gameVersion: clientGameVersion,
         characterId: resolveSafeCharacterId(
           options.characterId ?? loadExtendedSettings().gameplay.characterId,
           DEFAULT_CHARACTER_ID,
@@ -930,6 +1046,24 @@ export class MultiplayerService implements IMultiplayerService {
       throw new MultiplayerJoinError(
         errCode,
         data?.message || data?.error || 'ROOM NOT FOUND',
+        {
+          hostVersion: data?.hostVersion,
+          clientVersion: data?.clientVersion ?? clientGameVersion,
+        },
+      );
+    }
+
+    if (
+      data.room.gameVersion &&
+      !isExactGameVersionMatch(clientGameVersion, data.room.gameVersion)
+    ) {
+      throw new MultiplayerJoinError(
+        'VERSION_MISMATCH',
+        `Version mismatch: host is running ${data.room.gameVersion}, player is running ${clientGameVersion}.`,
+        {
+          hostVersion: data.room.gameVersion,
+          clientVersion: clientGameVersion,
+        },
       );
     }
 
@@ -953,17 +1087,24 @@ export class MultiplayerService implements IMultiplayerService {
       playerId: data.playerId,
       sessionToken: data.sessionToken,
       wsPath: data.wsPath,
+      gameVersion: clientGameVersion,
     });
 
     return this.currentRoom ?? roomState;
   }
 
-  public async quickJoin(playerName: string): Promise<MultiplayerRoomState> {
+  public async quickJoin(
+    playerName: string,
+    clientVersionOverride?: string,
+  ): Promise<MultiplayerRoomState> {
     if (!this.workerBaseUrl) {
       throw new MultiplayerServiceUnavailableError(
         'Multiplayer server is not configured. Please configure VITE_MULTIPLAYER_URL.',
       );
     }
+
+    const clientGameVersion =
+      normalizeExactGameVersion(clientVersionOverride) ?? getCurrentGameVersion();
 
     const res = await fetch(
       `${this.workerBaseUrl}/api/multiplayer/rooms/quick-join`,
@@ -975,6 +1116,7 @@ export class MultiplayerService implements IMultiplayerService {
         },
         body: JSON.stringify({
           playerName,
+          gameVersion: clientGameVersion,
           characterId: resolveSafeCharacterId(
             loadExtendedSettings().gameplay.characterId,
             DEFAULT_CHARACTER_ID,
@@ -985,7 +1127,31 @@ export class MultiplayerService implements IMultiplayerService {
     const data = (await res.json().catch(() => null)) as RoomSessionResponse | null;
 
     if (!res.ok || !data?.ok || !data.room || !data.playerId || !data.sessionToken) {
+      if (data?.error === 'VERSION_MISMATCH') {
+        throw new MultiplayerJoinError(
+          'VERSION_MISMATCH',
+          data.message || 'No open rooms match your game version.',
+          {
+            hostVersion: data.hostVersion,
+            clientVersion: data.clientVersion ?? clientGameVersion,
+          },
+        );
+      }
       throw new Error(data?.message || data?.error || 'No open rooms available.');
+    }
+
+    if (
+      data.room.gameVersion &&
+      !isExactGameVersionMatch(clientGameVersion, data.room.gameVersion)
+    ) {
+      throw new MultiplayerJoinError(
+        'VERSION_MISMATCH',
+        `Version mismatch: host is running ${data.room.gameVersion}, player is running ${clientGameVersion}.`,
+        {
+          hostVersion: data.room.gameVersion,
+          clientVersion: clientGameVersion,
+        },
+      );
     }
 
     const roomState = toRoomState(data.room, data.playerId);
@@ -1007,6 +1173,7 @@ export class MultiplayerService implements IMultiplayerService {
       playerId: data.playerId,
       sessionToken: data.sessionToken,
       wsPath: data.wsPath,
+      gameVersion: clientGameVersion,
     });
 
     return this.currentRoom ?? roomState;
@@ -1738,6 +1905,7 @@ export class MultiplayerService implements IMultiplayerService {
   public async acceptInvite(
     inviteId: string,
     playerName?: string,
+    clientVersionOverride?: string,
   ): Promise<MultiplayerRoomState> {
     if (!this.workerBaseUrl) {
       throw new MultiplayerServiceUnavailableError(
@@ -1746,6 +1914,8 @@ export class MultiplayerService implements IMultiplayerService {
     }
 
     const cleanedName = (playerName ?? loadSavedMultiplayerName('Adventurer')).trim() || 'Adventurer';
+    const clientGameVersion =
+      normalizeExactGameVersion(clientVersionOverride) ?? getCurrentGameVersion();
     const res = await fetch(`${this.workerBaseUrl}/api/multiplayer/invites/accept`, {
       method: 'POST',
       headers: {
@@ -1755,6 +1925,7 @@ export class MultiplayerService implements IMultiplayerService {
       body: JSON.stringify({
         inviteId,
         playerName: cleanedName,
+        gameVersion: clientGameVersion,
         characterId: resolveSafeCharacterId(
           loadExtendedSettings().gameplay.characterId,
           DEFAULT_CHARACTER_ID,
@@ -1767,6 +1938,24 @@ export class MultiplayerService implements IMultiplayerService {
       throw new MultiplayerJoinError(
         mapJoinErrorCode(data?.error),
         data?.message || data?.error || 'ROOM NOT FOUND',
+        {
+          hostVersion: data?.hostVersion,
+          clientVersion: data?.clientVersion ?? clientGameVersion,
+        },
+      );
+    }
+
+    if (
+      data.room.gameVersion &&
+      !isExactGameVersionMatch(clientGameVersion, data.room.gameVersion)
+    ) {
+      throw new MultiplayerJoinError(
+        'VERSION_MISMATCH',
+        `Version mismatch: host is running ${data.room.gameVersion}, player is running ${clientGameVersion}.`,
+        {
+          hostVersion: data.room.gameVersion,
+          clientVersion: clientGameVersion,
+        },
       );
     }
 
@@ -1789,6 +1978,7 @@ export class MultiplayerService implements IMultiplayerService {
       playerId: data.playerId,
       sessionToken: data.sessionToken,
       wsPath: data.wsPath,
+      gameVersion: clientGameVersion,
     });
 
     return this.currentRoom ?? roomState;
@@ -2505,9 +2695,42 @@ export class MultiplayerService implements IMultiplayerService {
         if (err?.code === 'ROOM_EXPIRED' || err?.code === 'ROOM_NOT_FOUND') {
           deleteRoomResumeToken(this.currentRoom?.roomId);
         }
+        if (err?.code === 'VERSION_MISMATCH') {
+          const clientVer =
+            err.clientVersion ??
+            this.activeClientGameVersion ??
+            getCurrentGameVersion();
+          const hostVer = err.hostVersion ?? this.currentRoom?.gameVersion;
+          const msg = err.message ?? 'Game version mismatch.';
+          this.pendingVersionMismatchError = new MultiplayerJoinError(
+            'VERSION_MISMATCH',
+            msg,
+            {
+              hostVersion: hostVer,
+              clientVersion: clientVer,
+            },
+          );
+          this.intentionalDisconnect = true;
+          if (this.currentRoom) {
+            this.disconnect();
+          } else {
+            this.closeSocketOnly();
+            this.setConnectionState('error');
+          }
+          this.emit({
+            type: 'error',
+            code: 'VERSION_MISMATCH',
+            hostVersion: hostVer,
+            clientVersion: clientVer,
+            message: msg,
+          });
+          break;
+        }
         this.emit({
           type: 'error',
           code: err?.code,
+          hostVersion: err?.hostVersion,
+          clientVersion: err?.clientVersion,
           message: err?.message ?? 'Multiplayer server rejected the request.',
         });
         break;

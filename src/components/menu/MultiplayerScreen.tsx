@@ -84,6 +84,13 @@ import { AvatarBadge } from '../profile/AvatarBadge';
 import { PlayerProfileModal } from '../profile/PlayerProfileModal';
 import { ProfileSetupModal } from '../profile/ProfileSetupModal';
 import { isSwitchingMultiplayerTransport } from '../../game/multiplayer/MultiplayerTransport';
+import {
+  getCurrentGameVersion,
+  isClientVersionOlderThanRoom,
+  isExactGameVersionMatch,
+} from '../../../shared/gameVersion';
+import { OFFICIAL_RELEASES_URL } from '../../game/settings/AppUpdateService';
+import { openSafeExternalUrl } from '../../utils/platformExit';
 import { LanMultiplayerScreen } from './LanMultiplayerScreen';
 import { MainMenuButton } from './MainMenuButton';
 
@@ -132,6 +139,7 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
     () => injectedService ?? createMultiplayerService(),
     [injectedService],
   );
+  const localGameVersion = useMemo(() => getCurrentGameVersion(), []);
 
   const transport = isSwitchingMultiplayerTransport(service) ? service : null;
   const initialRoom = service.getRoomState();
@@ -181,6 +189,10 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
   });
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
+  const [versionMismatchInfo, setVersionMismatchInfo] = useState<{
+    clientVersion: string;
+    hostVersion: string;
+  } | null>(null);
 
   // Create Room state
   const [roomName, setRoomName] = useState<string>(() =>
@@ -274,6 +286,7 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
   const clearNotices = useCallback(() => {
     setStatusNotice(null);
     setErrorNotice(null);
+    setVersionMismatchInfo(null);
   }, []);
 
   const formatServiceError = useCallback(
@@ -322,13 +335,19 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
             return t.mpErrorRoomFull;
           case 'GAME_ALREADY_STARTED':
             return t.mpErrorGameAlreadyStarted;
+          case 'VERSION_MISMATCH': {
+            const yourVer = err.clientVersion || localGameVersion;
+            const roomVer = err.hostVersion || '?';
+            setVersionMismatchInfo({ clientVersion: yourVer, hostVersion: roomVer });
+            return t.mpErrorVersionMismatch(yourVer, roomVer);
+          }
           default:
             return err.message || t.mpErrorUnableToConnect;
         }
       }
       return formatServiceError(err, t.mpErrorUnableToConnect);
     },
-    [formatServiceError, t],
+    [formatServiceError, localGameVersion, t],
   );
 
   const handlePlayerNameChange = (val: string) => {
@@ -421,11 +440,21 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
         );
       } else if (ev.type === 'error') {
         setStartingGame(false);
-        setErrorNotice(ev.message);
+        if (ev.code === 'VERSION_MISMATCH') {
+          const yourVer = ev.clientVersion || localGameVersion;
+          const roomVer = ev.hostVersion || activeRoom?.gameVersion || '?';
+          setActiveRoom(null);
+          setSubView((prev) => (prev === 'lobby' ? 'joinRoom' : prev));
+          setVersionMismatchInfo({ clientVersion: yourVer, hostVersion: roomVer });
+          setErrorNotice(t.mpErrorVersionMismatch(yourVer, roomVer));
+        } else {
+          setVersionMismatchInfo(null);
+          setErrorNotice(ev.message);
+        }
       }
     });
     return unsubscribe;
-  }, [activeRoom?.players, onStartMultiplayerWorld, service, t]);
+  }, [activeRoom?.gameVersion, activeRoom?.players, localGameVersion, onStartMultiplayerWorld, service, t]);
 
   useEffect(() => {
     if (subView === 'joinRoom') {
@@ -1125,14 +1154,31 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
           <div
             role="status"
             data-testid="mp-status-banner"
-            className={`px-4 sm:px-5 py-2.5 border-b text-xs sm:text-sm flex items-start gap-2.5 shrink-0 ${
+            className={`px-4 sm:px-5 py-2.5 border-b text-xs sm:text-sm flex items-start justify-between gap-3 shrink-0 flex-wrap ${
               errorNotice
                 ? 'bg-[#2a1618]/90 border-[#e05a47]/35 text-[#f6d5d0]'
                 : 'bg-[#13241c]/90 border-[#e5a93c]/30 text-[#e8efe5]'
             }`}
           >
-            <Info className="w-4 h-4 mt-0.5 shrink-0 text-[#e5a93c]" />
-            <span className="leading-snug whitespace-pre-line">{errorNotice ?? statusNotice}</span>
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <Info className="w-4 h-4 mt-0.5 shrink-0 text-[#e5a93c]" />
+              <span className="leading-snug whitespace-pre-line">{errorNotice ?? statusNotice}</span>
+            </div>
+            {errorNotice &&
+              versionMismatchInfo &&
+              isClientVersionOlderThanRoom(
+                versionMismatchInfo.clientVersion,
+                versionMismatchInfo.hostVersion,
+              ) && (
+                <button
+                  type="button"
+                  data-testid="mp-version-update-btn"
+                  onClick={() => void openSafeExternalUrl(OFFICIAL_RELEASES_URL)}
+                  className="min-h-[34px] px-3 py-1.5 rounded-lg bg-[#e5a93c] hover:bg-[#eeb750] text-[#111914] font-display font-bold text-xs cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {t.mpUpdateGameBtn}
+                </button>
+              )}
           </div>
         )}
 
@@ -1863,20 +1909,42 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                   </div>
                 ) : (
                   <div className="divide-y divide-white/10 rounded-xl border border-white/10 bg-[#0c1611]">
-                    {filteredRooms.map((room) => (
-                      <div
-                        key={room.roomId}
-                        className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            {room.hasPassword && (
-                              <Lock className="w-3.5 h-3.5 text-[#e5a93c] shrink-0" />
-                            )}
-                            <span className="font-display font-bold text-sm sm:text-base text-[#f7faf5] truncate">
-                              {room.roomName}
-                            </span>
-                          </div>
+                    {filteredRooms.map((room) => {
+                      const isVersionMismatch = Boolean(
+                        room.gameVersion &&
+                          !isExactGameVersionMatch(localGameVersion, room.gameVersion),
+                      );
+                      return (
+                        <div
+                          key={room.roomId}
+                          className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {room.hasPassword && (
+                                <Lock className="w-3.5 h-3.5 text-[#e5a93c] shrink-0" />
+                              )}
+                              <span className="font-display font-bold text-sm sm:text-base text-[#f7faf5] truncate">
+                                {room.roomName}
+                              </span>
+                              {room.gameVersion && (
+                                <span
+                                  dir="ltr"
+                                  className={`px-1.5 py-0.5 rounded-md border text-[10px] font-mono-num font-bold ${
+                                    isVersionMismatch
+                                      ? 'bg-[#2a1618] border-[#e05a47]/45 text-[#f28b7d]'
+                                      : 'bg-[#15281e] border-[#2f4d3d] text-[#9ec7a6]'
+                                  }`}
+                                >
+                                  v{room.gameVersion}
+                                </span>
+                              )}
+                              {isVersionMismatch && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-[#2a1618] border border-[#e05a47]/45 text-[10px] font-bold text-[#f28b7d]">
+                                  {t.mpVersionMismatchBadge}
+                                </span>
+                              )}
+                            </div>
                             <div className="text-xs text-[#9db1a1] mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                               <span>{room.hostName}</span>
                               <span aria-hidden="true">·</span>
@@ -1897,13 +1965,15 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                           </div>
                           <button
                             type="button"
+                            disabled={isVersionMismatch || joiningRoom}
                             onClick={() => void handleJoinBrowserRoom(room)}
-                            className="min-h-[44px] px-4 py-2 rounded-xl bg-[#e5a93c] hover:bg-[#eeb750] text-[#111914] font-display font-bold text-xs sm:text-sm cursor-pointer whitespace-nowrap shrink-0"
+                            className="min-h-[44px] px-4 py-2 rounded-xl bg-[#e5a93c] hover:bg-[#eeb750] disabled:bg-[#2a1a1c] disabled:text-[#f28b7d] disabled:border disabled:border-[#e05a47]/40 disabled:cursor-not-allowed text-[#111914] font-display font-bold text-xs sm:text-sm cursor-pointer whitespace-nowrap shrink-0"
                           >
-                            {t.mpJoinRoom}
+                            {isVersionMismatch ? t.mpVersionMismatchBadge : t.mpJoinRoom}
                           </button>
-                      </div>
-                    ))}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -2403,24 +2473,46 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                 </div>
               ) : (
                 <div className="divide-y divide-white/10 rounded-xl border border-white/10 bg-[#0c1611]">
-                  {invites.map((inv) => (
-                    <div
-                      key={inv.inviteId}
-                      className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0 flex items-center gap-3">
-                        <AvatarBadge
-                          avatar={inv.fromAvatar}
-                          seed={inv.fromPublicProfileId ?? inv.fromPlayerName}
-                          displayName={inv.fromPlayerName}
-                          size="sm"
-                        />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-display font-bold text-sm text-[#f7faf5] truncate">
-                              {inv.roomName}
-                            </span>
-                          </div>
+                  {invites.map((inv) => {
+                    const isVersionMismatch = Boolean(
+                      inv.gameVersion &&
+                        !isExactGameVersionMatch(localGameVersion, inv.gameVersion),
+                    );
+                    return (
+                      <div
+                        key={inv.inviteId}
+                        className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 flex items-center gap-3">
+                          <AvatarBadge
+                            avatar={inv.fromAvatar}
+                            seed={inv.fromPublicProfileId ?? inv.fromPlayerName}
+                            displayName={inv.fromPlayerName}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-display font-bold text-sm text-[#f7faf5] truncate">
+                                {inv.roomName}
+                              </span>
+                              {inv.gameVersion && (
+                                <span
+                                  dir="ltr"
+                                  className={`px-1.5 py-0.5 rounded-md border text-[10px] font-mono-num font-bold ${
+                                    isVersionMismatch
+                                      ? 'bg-[#2a1618] border-[#e05a47]/45 text-[#f28b7d]'
+                                      : 'bg-[#15281e] border-[#2f4d3d] text-[#9ec7a6]'
+                                  }`}
+                                >
+                                  v{inv.gameVersion}
+                                </span>
+                              )}
+                              {isVersionMismatch && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-[#2a1618] border border-[#e05a47]/45 text-[10px] font-bold text-[#f28b7d]">
+                                  {t.mpVersionMismatchBadge}
+                                </span>
+                              )}
+                            </div>
                             <div className="text-xs text-[#9db1a1] mt-0.5 flex flex-wrap items-center gap-x-2">
                               <span>
                                 {inv.fromPlayerName}
@@ -2438,10 +2530,11 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                         <div className="flex items-center gap-2 shrink-0">
                           <button
                             type="button"
+                            disabled={isVersionMismatch}
                             onClick={() => void handleAcceptInvite(inv.inviteId)}
-                            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#e5a93c] hover:bg-[#eeb750] text-[#111914] font-display font-bold text-xs cursor-pointer whitespace-nowrap"
+                            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#e5a93c] hover:bg-[#eeb750] disabled:bg-[#2a1a1c] disabled:text-[#f28b7d] disabled:border disabled:border-[#e05a47]/40 disabled:cursor-not-allowed text-[#111914] font-display font-bold text-xs cursor-pointer whitespace-nowrap"
                           >
-                            {t.mpAcceptBtn}
+                            {isVersionMismatch ? t.mpVersionMismatchBadge : t.mpAcceptBtn}
                           </button>
                           <button
                             type="button"
@@ -2451,8 +2544,9 @@ export const MultiplayerScreen: React.FC<MultiplayerScreenProps> = ({
                             {t.mpDeclineBtn}
                           </button>
                         </div>
-                    </div>
-                  ))}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

@@ -82,12 +82,16 @@ import {
   buildRoomShareLink,
   extractJoinTargetFromUrl,
 } from './src/game/multiplayer/inviteUtils';
-import {
-  getAnimalRiderCapacity,
-  getAnimalSeatLayout,
-} from './src/game/wildlife/AnimalDefinitions';
+import { getAnimalRiderCapacity, getAnimalSeatLayout } from './src/game/wildlife/AnimalDefinitions';
 import { CART_SPECS } from './src/game/wildlife/AnimalCartSystem';
 import type { AnimalSpecies } from './src/game/wildlife/wildlifeTypes';
+import { getCurrentGameVersion } from './shared/gameVersion';
+import { MultiplayerService } from './src/game/multiplayer/MultiplayerService';
+import { MultiplayerJoinError } from './src/game/multiplayer/multiplayerTypes';
+import { UI_TEXT } from './src/game/i18n/translations';
+
+const TEST_GAME_VERSION = getCurrentGameVersion();
+const VER_QP = `gameVersion=${encodeURIComponent(TEST_GAME_VERSION)}`;
 
 function createMockState() {
   const store = new Map<string, unknown>();
@@ -176,6 +180,7 @@ async function run() {
         worldType: 'normal',
         difficulty: 'normal',
         maxPlayers: 4,
+        gameVersion: TEST_GAME_VERSION,
       }),
     }),
   );
@@ -191,7 +196,7 @@ async function run() {
   const joinRes = await roomDO.fetch(
     new Request('https://internal/join', {
       method: 'POST',
-      body: JSON.stringify({ playerName: 'GuestTwo' }),
+      body: JSON.stringify({ playerName: 'GuestTwo', gameVersion: TEST_GAME_VERSION }),
     }),
   );
   const joinJson = (await joinRes.json()) as {
@@ -204,7 +209,7 @@ async function run() {
 
   // 3. Connect host & guest WS
   const hostWsRes = (await roomDO.fetch(
-    new Request(`https://internal/ws?playerId=${hostId}&token=${createJson.sessionToken}`, {
+    new Request(`https://internal/ws?playerId=${hostId}&token=${createJson.sessionToken}&${VER_QP}`, {
       headers: { Upgrade: 'websocket' },
     }),
   )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -213,7 +218,7 @@ async function run() {
   const hostMsgs = collectMessages(hostWs);
 
   const guestWsRes = (await roomDO.fetch(
-    new Request(`https://internal/ws?playerId=${guestId}&token=${joinJson.sessionToken}`, {
+    new Request(`https://internal/ws?playerId=${guestId}&token=${joinJson.sessionToken}&${VER_QP}`, {
       headers: { Upgrade: 'websocket' },
     }),
   )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -577,7 +582,7 @@ async function run() {
 
   // 10. Reconnect snapshot contains full synchronized world state & isolated per-player quests/inventory/positions
   const reconnectWsRes = (await roomDO.fetch(
-    new Request(`https://internal/ws?playerId=${guestId}&token=${joinJson.sessionToken}`, {
+    new Request(`https://internal/ws?playerId=${guestId}&token=${joinJson.sessionToken}&${VER_QP}`, {
       headers: { Upgrade: 'websocket' },
     }),
   )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -701,7 +706,7 @@ async function run() {
 
   // 13. Reconnect receives CHAT_HISTORY + stored reports contain zero sensitive data
   const chatReconWsRes = (await roomDO.fetch(
-    new Request(`https://internal/ws?playerId=${guestId}&token=${joinJson.sessionToken}`, {
+    new Request(`https://internal/ws?playerId=${guestId}&token=${joinJson.sessionToken}&${VER_QP}`, {
       headers: { Upgrade: 'websocket' },
     }),
   )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -750,7 +755,7 @@ async function run() {
   assert.equal(droppedGuestRecord?.connectionQuality, 'disconnected');
 
   const guestRejoinWsRes = (await roomDO.fetch(
-    new Request(`https://internal/ws?playerId=${guestId}&token=${joinJson.sessionToken}`, {
+    new Request(`https://internal/ws?playerId=${guestId}&token=${joinJson.sessionToken}&${VER_QP}`, {
       headers: { Upgrade: 'websocket' },
     }),
   )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -785,14 +790,14 @@ async function run() {
     createMockEnv({ HOST_DISCONNECT_GRACE_MS: '80', PLAYER_RECONNECT_GRACE_MS: '180' }) as never,
   );
   const hostAfterRestartRes = (await restartedDO.fetch(
-    new Request(`https://internal/ws?playerId=${hostId}&token=${createJson.sessionToken}`, {
+    new Request(`https://internal/ws?playerId=${hostId}&token=${createJson.sessionToken}&${VER_QP}`, {
       headers: { Upgrade: 'websocket' },
     }),
   )) as unknown as { status: number; webSocket: MockWebSocket };
   const hostAfterRestartWs = hostAfterRestartRes.webSocket;
   const hostAfterRestartMsgs = collectMessages(hostAfterRestartWs);
   const guestAfterRestartRes = (await restartedDO.fetch(
-    new Request(`https://internal/ws?playerId=${guestId}&token=${joinJson.sessionToken}`, {
+    new Request(`https://internal/ws?playerId=${guestId}&token=${joinJson.sessionToken}&${VER_QP}`, {
       headers: { Upgrade: 'websocket' },
     }),
   )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -862,6 +867,7 @@ async function run() {
           playerName: 'SecHost',
           worldType: 'normal',
           maxPlayers: 16,
+          gameVersion: TEST_GAME_VERSION,
         }),
       }),
     )
@@ -869,7 +875,7 @@ async function run() {
   const secHostId = secCreate.playerId;
   const secHostWsRes = (await secRoom.fetch(
     new Request(
-      `https://internal/ws?playerId=${secHostId}&token=${secCreate.sessionToken}`,
+      `https://internal/ws?playerId=${secHostId}&token=${secCreate.sessionToken}&${VER_QP}`,
       { headers: { Upgrade: 'websocket', 'X-Client-IP': '203.0.113.10' } },
     ),
   )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -959,6 +965,7 @@ async function run() {
         playerName: 'LimitHost',
         worldType: 'normal',
         maxPlayers: 16,
+        gameVersion: TEST_GAME_VERSION,
       }),
     }),
   );
@@ -968,13 +975,13 @@ async function run() {
       await limitRoom.fetch(
         new Request('https://internal/join', {
           method: 'POST',
-          body: JSON.stringify({ playerName: `Flood_${idx}` }),
+          body: JSON.stringify({ playerName: `Flood_${idx}`, gameVersion: TEST_GAME_VERSION }),
         }),
       )
     ).json()) as { playerId: string; sessionToken: string };
     const wsRes = (await limitRoom.fetch(
       new Request(
-        `https://internal/ws?playerId=${jRes.playerId}&token=${jRes.sessionToken}`,
+        `https://internal/ws?playerId=${jRes.playerId}&token=${jRes.sessionToken}&${VER_QP}`,
         { headers: { Upgrade: 'websocket', 'X-Client-IP': '203.0.113.10' } },
       ),
     )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -985,13 +992,13 @@ async function run() {
     await limitRoom.fetch(
       new Request('https://internal/join', {
         method: 'POST',
-        body: JSON.stringify({ playerName: 'Flood_OverLimit' }),
+        body: JSON.stringify({ playerName: 'Flood_OverLimit', gameVersion: TEST_GAME_VERSION }),
       }),
     )
   ).json()) as { playerId: string; sessionToken: string };
   const overLimitRes = await limitRoom.fetch(
     new Request(
-      `https://internal/ws?playerId=${extraJoin.playerId}&token=${extraJoin.sessionToken}`,
+      `https://internal/ws?playerId=${extraJoin.playerId}&token=${extraJoin.sessionToken}&${VER_QP}`,
       { headers: { Upgrade: 'websocket', 'X-Client-IP': '203.0.113.10' } },
     ),
   );
@@ -1078,6 +1085,7 @@ async function run() {
         worldType: 'normal',
         maxPlayers: 4,
         privacy: 'public',
+        gameVersion: TEST_GAME_VERSION,
       }),
     }),
     fullEnv as never,
@@ -1154,6 +1162,7 @@ async function run() {
       body: JSON.stringify({
         inviteId: invPayload.invite.inviteId,
         playerName: 'FriendBob',
+        gameVersion: TEST_GAME_VERSION,
       }),
     }),
     fullEnv as never,
@@ -1490,6 +1499,7 @@ async function run() {
         publicProfileId: 'WA-FAKE9999',
         worldType: 'normal',
         maxPlayers: 4,
+        gameVersion: TEST_GAME_VERSION,
       }),
     }),
     fullEnv as never,
@@ -1733,6 +1743,7 @@ async function run() {
         roomName: 'Persistence Valley',
         worldType: 'adventure',
         visibility: 'public',
+        gameVersion: TEST_GAME_VERSION,
         coins: 999999999,
         xp: 999999,
         level: 99,
@@ -1752,6 +1763,7 @@ async function run() {
         roomName: 'Persistence Valley',
         worldType: 'adventure',
         visibility: 'public',
+        gameVersion: TEST_GAME_VERSION,
       }),
     }),
     fullEnv as never,
@@ -1777,6 +1789,7 @@ async function run() {
       body: JSON.stringify({
         roomCodeOrId: advCreateJson.room.roomId,
         playerName: 'ProgGuest',
+        gameVersion: TEST_GAME_VERSION,
         coins: 88888,
         xp: 88888,
         level: 88,
@@ -1794,6 +1807,7 @@ async function run() {
       body: JSON.stringify({
         roomCodeOrId: advCreateJson.room.roomId,
         playerName: 'ProgGuest',
+        gameVersion: TEST_GAME_VERSION,
       }),
     }),
     fullEnv as never,
@@ -1807,7 +1821,7 @@ async function run() {
 
   const pHostWsRes = (await workerApp.fetch(
     new Request(
-      `https://worker.example/api/multiplayer/ws?roomId=${advCreateJson.room.roomId}&playerId=${advCreateJson.playerId}&token=${advCreateJson.sessionToken}`,
+      `https://worker.example/api/multiplayer/ws?roomId=${advCreateJson.room.roomId}&playerId=${advCreateJson.playerId}&token=${advCreateJson.sessionToken}&${VER_QP}`,
       { headers: { Upgrade: 'websocket', Origin: 'https://abdelhaqelhafidy41-ops.github.io' } },
     ),
     fullEnv as never,
@@ -1815,7 +1829,7 @@ async function run() {
   )) as unknown as { status: number; webSocket: MockWebSocket };
   const pGuestWsRes = (await workerApp.fetch(
     new Request(
-      `https://worker.example/api/multiplayer/ws?roomId=${advCreateJson.room.roomId}&playerId=${advJoinJson.playerId}&token=${advJoinJson.sessionToken}`,
+      `https://worker.example/api/multiplayer/ws?roomId=${advCreateJson.room.roomId}&playerId=${advJoinJson.playerId}&token=${advJoinJson.sessionToken}&${VER_QP}`,
       { headers: { Upgrade: 'websocket', Origin: 'https://abdelhaqelhafidy41-ops.github.io' } },
     ),
     fullEnv as never,
@@ -2028,6 +2042,7 @@ async function run() {
       body: JSON.stringify({
         roomCodeOrId: advCreateJson.room.roomId,
         playerName: 'NewHostPlayer',
+        gameVersion: TEST_GAME_VERSION,
       }),
     }),
     fullEnv as never,
@@ -2138,6 +2153,7 @@ async function run() {
         maxPlayers: 4,
         privacy: 'public',
         seed: 98765,
+        gameVersion: TEST_GAME_VERSION,
       }),
     }),
   );
@@ -2157,6 +2173,7 @@ async function run() {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         playerName: 'RangerAlly',
+        gameVersion: TEST_GAME_VERSION,
       }),
     }),
   );
@@ -2170,7 +2187,7 @@ async function run() {
 
   const pHostWsResPersist = (await persistRoomDO.fetch(
     new Request(
-      `https://internal/ws?playerId=${pCreateJson.playerId}&token=${pCreateJson.sessionToken}`,
+      `https://internal/ws?playerId=${pCreateJson.playerId}&token=${pCreateJson.sessionToken}&${VER_QP}`,
       { headers: { Upgrade: 'websocket' } },
     ),
   )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -2179,7 +2196,7 @@ async function run() {
 
   const pGuestWsResPersist = (await persistRoomDO.fetch(
     new Request(
-      `https://internal/ws?playerId=${pJoinJson.playerId}&token=${pJoinJson.sessionToken}`,
+      `https://internal/ws?playerId=${pJoinJson.playerId}&token=${pJoinJson.sessionToken}&${VER_QP}`,
       { headers: { Upgrade: 'websocket' } },
     ),
   )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -2376,6 +2393,7 @@ async function run() {
       body: JSON.stringify({
         playerName: 'RangerAlly',
         resumeToken: pJoinJson.resumeToken,
+        gameVersion: TEST_GAME_VERSION,
       }),
     }),
   );
@@ -2404,7 +2422,7 @@ async function run() {
 
   const pGuestRejoinWsRes = (await persistRoomDO.fetch(
     new Request(
-      `https://internal/ws?playerId=${pGuestRejoinJson.playerId}&token=${pGuestRejoinJson.sessionToken}`,
+      `https://internal/ws?playerId=${pGuestRejoinJson.playerId}&token=${pGuestRejoinJson.sessionToken}&${VER_QP}`,
       { headers: { Upgrade: 'websocket' } },
     ),
   )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -2481,6 +2499,7 @@ async function run() {
       body: JSON.stringify({
         playerName: 'Founder',
         resumeToken: pCreateJson.resumeToken,
+        gameVersion: TEST_GAME_VERSION,
       }),
     }),
   );
@@ -2492,7 +2511,7 @@ async function run() {
   assert.equal(pHostRejoinJson.playerId, pCreateJson.playerId);
   const pHostRejoinWsRes = (await persistRoomDO.fetch(
     new Request(
-      `https://internal/ws?playerId=${pHostRejoinJson.playerId}&token=${pHostRejoinJson.sessionToken}`,
+      `https://internal/ws?playerId=${pHostRejoinJson.playerId}&token=${pHostRejoinJson.sessionToken}&${VER_QP}`,
       { headers: { Upgrade: 'websocket' } },
     ),
   )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -2570,7 +2589,7 @@ async function run() {
     new Request('https://internal/join', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ playerName: 'Founder', resumeToken: pCreateJson.resumeToken }),
+      body: JSON.stringify({ playerName: 'Founder', resumeToken: pCreateJson.resumeToken, gameVersion: TEST_GAME_VERSION }),
     }),
   );
   assert.equal(expiredJoinAttempt.status, 410, 'Expired room rejects rejoin attempts with 410');
@@ -2597,6 +2616,7 @@ async function run() {
           worldType: 'normal',
           maxPlayers: 4,
           friendlyFire: false,
+          gameVersion: TEST_GAME_VERSION,
         }),
       }),
     )
@@ -2606,7 +2626,7 @@ async function run() {
     await partyRoom.fetch(
       new Request('https://internal/join', {
         method: 'POST',
-        body: JSON.stringify({ playerName: 'RangerBravo' }),
+        body: JSON.stringify({ playerName: 'RangerBravo', gameVersion: TEST_GAME_VERSION }),
       }),
     )
   ).json()) as { playerId: string; sessionToken: string; resumeToken: string };
@@ -2615,7 +2635,7 @@ async function run() {
     await partyRoom.fetch(
       new Request('https://internal/join', {
         method: 'POST',
-        body: JSON.stringify({ playerName: 'ScoutCharlie' }),
+        body: JSON.stringify({ playerName: 'ScoutCharlie', gameVersion: TEST_GAME_VERSION }),
       }),
     )
   ).json()) as { playerId: string; sessionToken: string; resumeToken: string };
@@ -2625,17 +2645,17 @@ async function run() {
   const pCId = partyJoinCRes.playerId;
 
   const pAWs = ((await partyRoom.fetch(
-    new Request(`https://internal/ws?playerId=${pAId}&token=${partyInitRes.sessionToken}`, {
+    new Request(`https://internal/ws?playerId=${pAId}&token=${partyInitRes.sessionToken}&${VER_QP}`, {
       headers: { Upgrade: 'websocket' },
     }),
   )) as unknown as { webSocket: MockWebSocket }).webSocket;
   const pBWs = ((await partyRoom.fetch(
-    new Request(`https://internal/ws?playerId=${pBId}&token=${partyJoinBRes.sessionToken}`, {
+    new Request(`https://internal/ws?playerId=${pBId}&token=${partyJoinBRes.sessionToken}&${VER_QP}`, {
       headers: { Upgrade: 'websocket' },
     }),
   )) as unknown as { webSocket: MockWebSocket }).webSocket;
   const pCWs = ((await partyRoom.fetch(
-    new Request(`https://internal/ws?playerId=${pCId}&token=${partyJoinCRes.sessionToken}`, {
+    new Request(`https://internal/ws?playerId=${pCId}&token=${partyJoinCRes.sessionToken}&${VER_QP}`, {
       headers: { Upgrade: 'websocket' },
     }),
   )) as unknown as { webSocket: MockWebSocket }).webSocket;
@@ -3239,7 +3259,7 @@ async function run() {
   const restartedPartyDO = new MultiplayerRoomDO(partyStateStorage as never, partyEnv as never);
   const pBRejoinWsRes = (await restartedPartyDO.fetch(
     new Request(
-      `https://internal/ws?playerId=${pBId}&token=${partyJoinBRes.sessionToken}`,
+      `https://internal/ws?playerId=${pBId}&token=${partyJoinBRes.sessionToken}&${VER_QP}`,
       { headers: { Upgrade: 'websocket' } },
     ),
   )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -3406,6 +3426,7 @@ async function run() {
         worldType: 'normal',
         privacy: 'private',
         allowFriends: false,
+        gameVersion: TEST_GAME_VERSION,
       }),
     }),
     fullEnv as never,
@@ -3428,6 +3449,7 @@ async function run() {
       body: JSON.stringify({
         roomCodeOrId: acRoomId,
         playerName: 'RoleSpoofer',
+        gameVersion: TEST_GAME_VERSION,
         isHost: true,
         role: 'host',
       }),
@@ -3444,6 +3466,7 @@ async function run() {
       body: JSON.stringify({
         roomCodeOrId: acRoomId,
         playerName: 'ACGuest',
+        gameVersion: TEST_GAME_VERSION,
       }),
     }),
     fullEnv as never,
@@ -3480,7 +3503,7 @@ async function run() {
   // Connect both host & guest via WS and start game
   const acHostWsRes = (await workerApp.fetch(
     new Request(
-      `https://worker.example/api/multiplayer/ws?roomId=${encodeURIComponent(acRoomId)}&playerId=${encodeURIComponent(acHostId)}&token=${encodeURIComponent(acCreateJson.sessionToken)}`,
+      `https://worker.example/api/multiplayer/ws?roomId=${encodeURIComponent(acRoomId)}&playerId=${encodeURIComponent(acHostId)}&token=${encodeURIComponent(acCreateJson.sessionToken)}&${VER_QP}`,
       { headers: { Upgrade: 'websocket', 'CF-Connecting-IP': '198.51.100.210' } },
     ),
     fullEnv as never,
@@ -3488,7 +3511,7 @@ async function run() {
   )) as unknown as { status: number; webSocket: MockWebSocket };
   const acGuestWsRes = (await workerApp.fetch(
     new Request(
-      `https://worker.example/api/multiplayer/ws?roomId=${encodeURIComponent(acRoomId)}&playerId=${encodeURIComponent(acGuestId)}&token=${encodeURIComponent(acJoinJson.sessionToken)}`,
+      `https://worker.example/api/multiplayer/ws?roomId=${encodeURIComponent(acRoomId)}&playerId=${encodeURIComponent(acGuestId)}&token=${encodeURIComponent(acJoinJson.sessionToken)}&${VER_QP}`,
       { headers: { Upgrade: 'websocket', 'CF-Connecting-IP': '198.51.100.211' } },
     ),
     fullEnv as never,
@@ -3719,7 +3742,7 @@ async function run() {
       new Request('https://worker.example/api/multiplayer/rooms/join', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'CF-Connecting-IP': '198.51.100.250' },
-        body: JSON.stringify({ roomCodeOrId: 'INVALID99', playerName: 'FloodBot' }),
+        body: JSON.stringify({ roomCodeOrId: 'INVALID99', playerName: 'FloodBot', gameVersion: TEST_GAME_VERSION }),
       }),
       fullEnv as never,
       ctxStub,
@@ -3751,6 +3774,7 @@ async function run() {
         maxPlayers: 8,
         privacy: 'public',
         requireAllReady: false,
+        gameVersion: TEST_GAME_VERSION,
       }),
     }),
     fullEnv as never,
@@ -3778,7 +3802,7 @@ async function run() {
   const openScaleWs = async (pid: string, tok: string) => {
     const res = (await workerApp.fetch(
       new Request(
-        `https://worker.example/api/multiplayer/ws?roomId=${scaleRoomId}&playerId=${pid}&token=${tok}`,
+        `https://worker.example/api/multiplayer/ws?roomId=${scaleRoomId}&playerId=${pid}&token=${tok}&${VER_QP}`,
         { headers: { Upgrade: 'websocket', Origin: 'https://abdelhaqelhafidy41-ops.github.io' } },
       ),
       fullEnv as never,
@@ -3825,6 +3849,7 @@ async function run() {
         body: JSON.stringify({
           roomCodeOrId: scaleRoomId,
           playerName: `Player${idx}`,
+          gameVersion: TEST_GAME_VERSION,
         }),
       }),
       fullEnv as never,
@@ -3860,7 +3885,7 @@ async function run() {
     new Request('https://worker.example/api/multiplayer/rooms/join', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'CF-Connecting-IP': '198.51.100.240' },
-      body: JSON.stringify({ roomCodeOrId: scaleRoomId, playerName: 'Player9' }),
+      body: JSON.stringify({ roomCodeOrId: scaleRoomId, playerName: 'Player9', gameVersion: TEST_GAME_VERSION }),
     }),
     fullEnv as never,
     ctxStub,
@@ -4313,6 +4338,7 @@ async function run() {
         playerName: 'RidgeGuard',
         worldType: 'normal',
         maxPlayers: 4,
+        gameVersion: TEST_GAME_VERSION,
       }),
     }),
     fullEnv as never,
@@ -4349,6 +4375,7 @@ async function run() {
         playerName: 'IgnoredSpoof',
         worldType: 'normal',
         maxPlayers: 4,
+        gameVersion: TEST_GAME_VERSION,
       }),
     }),
     fullEnv as never,
@@ -4379,6 +4406,7 @@ async function run() {
             worldType: 'normal',
             difficulty: 'normal',
             maxPlayers: 4,
+            gameVersion: TEST_GAME_VERSION,
           }),
         }),
       )
@@ -4389,7 +4417,7 @@ async function run() {
       await farmRoomDO.fetch(
         new Request('https://internal/join', {
           method: 'POST',
-          body: JSON.stringify({ playerName: 'VillageGuest' }),
+          body: JSON.stringify({ playerName: 'VillageGuest', gameVersion: TEST_GAME_VERSION }),
         }),
       )
     ).json()) as { ok: boolean; playerId: string; sessionToken: string };
@@ -4397,7 +4425,7 @@ async function run() {
 
     const fHostWsRes = (await farmRoomDO.fetch(
       new Request(
-        `https://internal/ws?playerId=${fCreate.playerId}&token=${fCreate.sessionToken}`,
+        `https://internal/ws?playerId=${fCreate.playerId}&token=${fCreate.sessionToken}&${VER_QP}`,
         { headers: { Upgrade: 'websocket' } },
       ),
     )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -4406,7 +4434,7 @@ async function run() {
 
     const fGuestWsRes = (await farmRoomDO.fetch(
       new Request(
-        `https://internal/ws?playerId=${fJoin.playerId}&token=${fJoin.sessionToken}`,
+        `https://internal/ws?playerId=${fJoin.playerId}&token=${fJoin.sessionToken}&${VER_QP}`,
         { headers: { Upgrade: 'websocket' } },
       ),
     )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -4636,7 +4664,7 @@ async function run() {
     // Reconnect snapshot retains villagesDev & farm plot state
     const fReconnect = (await farmRoomDO.fetch(
       new Request(
-        `https://internal/ws?playerId=${fJoin.playerId}&token=${fJoin.sessionToken}`,
+        `https://internal/ws?playerId=${fJoin.playerId}&token=${fJoin.sessionToken}&${VER_QP}`,
         { headers: { Upgrade: 'websocket' } },
       ),
     )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -4726,6 +4754,7 @@ async function run() {
           worldType: 'creative',
           difficulty: 'normal',
           maxPlayers: 8,
+          gameVersion: TEST_GAME_VERSION,
         }),
       }),
     );
@@ -4741,7 +4770,7 @@ async function run() {
     const peers: TestPeer[] = [];
     {
       const wsRes = (await tRoomDO.fetch(
-        new Request(`https://internal/ws?playerId=${tCreate.playerId}&token=${tCreate.sessionToken}`, {
+        new Request(`https://internal/ws?playerId=${tCreate.playerId}&token=${tCreate.sessionToken}&${VER_QP}`, {
           headers: { Upgrade: 'websocket' },
         }),
       )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -4756,13 +4785,13 @@ async function run() {
       const jRes = await tRoomDO.fetch(
         new Request('https://internal/join', {
           method: 'POST',
-          body: JSON.stringify({ playerName: `Rider${i}` }),
+          body: JSON.stringify({ playerName: `Rider${i}`, gameVersion: TEST_GAME_VERSION }),
         }),
       );
       const jJson = (await jRes.json()) as { ok: boolean; playerId: string; sessionToken: string };
       assert.equal(jJson.ok, true);
       const wsRes = (await tRoomDO.fetch(
-        new Request(`https://internal/ws?playerId=${jJson.playerId}&token=${jJson.sessionToken}`, {
+        new Request(`https://internal/ws?playerId=${jJson.playerId}&token=${jJson.sessionToken}&${VER_QP}`, {
           headers: { Upgrade: 'websocket' },
         }),
       )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -5004,7 +5033,7 @@ async function run() {
 
     // Reconnect host and inspect WORLD_SNAPSHOT cart seats
     const hostReconn = (await tRoomDO.fetch(
-      new Request(`https://internal/ws?playerId=${peers[0].playerId}&token=${peers[0].token}`, {
+      new Request(`https://internal/ws?playerId=${peers[0].playerId}&token=${peers[0].token}&${VER_QP}`, {
         headers: { Upgrade: 'websocket' },
       }),
     )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -5070,7 +5099,7 @@ async function run() {
     hostReconn.webSocket.close();
     await flush();
     const hostReconn2 = (await tRoomDO.fetch(
-      new Request(`https://internal/ws?playerId=${peers[0].playerId}&token=${peers[0].token}`, {
+      new Request(`https://internal/ws?playerId=${peers[0].playerId}&token=${peers[0].token}&${VER_QP}`, {
         headers: { Upgrade: 'websocket' },
       }),
     )) as unknown as { status: number; webSocket: MockWebSocket };
@@ -5165,7 +5194,7 @@ async function run() {
         const jr = await fetch(`http://127.0.0.1:${lanPort}/api/multiplayer/rooms/join`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ roomCodeOrId: lanRoomId, playerName: `LanGuest${i}` }),
+          body: JSON.stringify({ roomCodeOrId: lanRoomId, playerName: `LanGuest${i}`, gameVersion: TEST_GAME_VERSION }),
         });
         const jj = (await jr.json()) as {
           ok: boolean;
@@ -5358,6 +5387,573 @@ async function run() {
     } finally {
       await lanSrv.stop();
     }
+  }
+
+  // =========================================================================
+  // 39. STRICT EXACT GAME VERSION COMPATIBILITY VERIFICATION
+  // =========================================================================
+  {
+    const verCreate = async (
+      roomName: string,
+      playerName: string,
+      gameVersion: string,
+      ip: string,
+    ) => {
+      const res = await workerApp.fetch(
+        new Request('https://worker.example/api/multiplayer/rooms', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'CF-Connecting-IP': ip },
+          body: JSON.stringify({
+            roomName,
+            playerName,
+            worldType: 'normal',
+            privacy: 'public',
+            maxPlayers: 4,
+            gameVersion,
+          }),
+        }),
+        fullEnv as never,
+        ctxStub,
+      );
+      return {
+        status: res.status,
+        data: (await res.json()) as {
+          ok: boolean;
+          error?: string;
+          hostVersion?: string;
+          clientVersion?: string;
+          playerId: string;
+          sessionToken: string;
+          wsPath: string;
+          room: { roomId: string; roomCode: string; gameVersion?: string };
+        },
+      };
+    };
+
+    // Reject missing / empty / malformed version on room create
+    const noVerCreate = await verCreate('BadVerRoom', 'HostNoVer', '', '198.51.100.180');
+    assert.equal(noVerCreate.status, 400, 'Empty gameVersion rejected on online room create');
+
+    // Create Room A (1.1.35) and Room B (1.1.32)
+    const roomA = await verCreate('Room Version 35', 'Host35', '1.1.35', '198.51.100.181');
+    assert.equal(roomA.status, 200);
+    assert.equal(roomA.data.room.gameVersion, '1.1.35');
+    assert.ok(roomA.data.wsPath.includes('gameVersion=1.1.35'));
+
+    const roomB = await verCreate('Room Version 32', 'Host32', '1.1.32', '198.51.100.182');
+    assert.equal(roomB.status, 200);
+    assert.equal(roomB.data.room.gameVersion, '1.1.32');
+
+    // Room list exposes room.gameVersion
+    const listVerRes = await workerApp.fetch(
+      new Request('https://worker.example/api/multiplayer/rooms', {
+        headers: { 'CF-Connecting-IP': '198.51.100.183' },
+      }),
+      fullEnv as never,
+      ctxStub,
+    );
+    const listVerJson = (await listVerRes.json()) as {
+      rooms: Array<{ roomId: string; gameVersion?: string }>;
+    };
+    assert.equal(listVerJson.rooms.find((r) => r.roomId === roomA.data.room.roomId)?.gameVersion, '1.1.35');
+    assert.equal(listVerJson.rooms.find((r) => r.roomId === roomB.data.room.roomId)?.gameVersion, '1.1.32');
+
+    // Exact match 'v1.1.35' allowed into Room A, '1.1.35' rejected from Room B
+    const exactMatchJoin = await workerApp.fetch(
+      new Request('https://worker.example/api/multiplayer/rooms/join', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'CF-Connecting-IP': '198.51.100.184' },
+        body: JSON.stringify({
+          roomCodeOrId: roomA.data.room.roomCode,
+          playerName: 'GuestExact35',
+          gameVersion: 'v1.1.35',
+        }),
+      }),
+      fullEnv as never,
+      ctxStub,
+    );
+    assert.equal(exactMatchJoin.status, 200, 'Canonicalized v1.1.35 joins 1.1.35 room');
+    const exactMatchJson = (await exactMatchJoin.json()) as {
+      playerId: string;
+      sessionToken: string;
+      room: { gameVersion?: string };
+    };
+    assert.equal(exactMatchJson.room.gameVersion, '1.1.35');
+
+    for (const badVer of ['1.1.32', '1.1.34', '1.1.36', '1.1.35-dev', '1.1.35+build1', '', 'bad']) {
+      const rejRes = await workerApp.fetch(
+        new Request('https://worker.example/api/multiplayer/rooms/join', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'CF-Connecting-IP': '198.51.100.185' },
+          body: JSON.stringify({
+            roomCodeOrId: roomA.data.room.roomId,
+            playerName: 'GuestMismatch',
+            gameVersion: badVer,
+          }),
+        }),
+        fullEnv as never,
+        ctxStub,
+      );
+      assert.equal(rejRes.status, 409, `Player version "${badVer}" rejected from 1.1.35 room`);
+      const rejJson = (await rejRes.json()) as {
+        error: string;
+        hostVersion?: string;
+        clientVersion?: string;
+      };
+      assert.equal(rejJson.error, 'VERSION_MISMATCH');
+      assert.equal(rejJson.hostVersion, '1.1.35');
+    }
+
+    // Verify endpoint enforces version mismatch when gameVersion query param supplied
+    const verifyMismatch = await workerApp.fetch(
+      new Request(
+        `https://worker.example/api/multiplayer/rooms/verify?codeOrId=${roomA.data.room.roomCode}&gameVersion=1.1.34`,
+        { headers: { 'CF-Connecting-IP': '198.51.100.186' } },
+      ),
+      fullEnv as never,
+      ctxStub,
+    );
+    assert.equal(verifyMismatch.status, 409);
+    const verifyMismatchJson = (await verifyMismatch.json()) as {
+      error: string;
+      hostVersion: string;
+      clientVersion: string;
+    };
+    assert.equal(verifyMismatchJson.error, 'VERSION_MISMATCH');
+    assert.equal(verifyMismatchJson.hostVersion, '1.1.35');
+    assert.equal(verifyMismatchJson.clientVersion, '1.1.34');
+
+    const verifyMatch = await workerApp.fetch(
+      new Request(
+        `https://worker.example/api/multiplayer/rooms/verify?codeOrId=${roomA.data.room.roomCode}&gameVersion=1.1.35`,
+        { headers: { 'CF-Connecting-IP': '198.51.100.186' } },
+      ),
+      fullEnv as never,
+      ctxStub,
+    );
+    assert.equal(verifyMatch.status, 200);
+    const verifyMatchJson = (await verifyMatch.json()) as { room: { gameVersion?: string } };
+    assert.equal(verifyMatchJson.room.gameVersion, '1.1.35');
+
+    // Quick-join filters strictly by exact gameVersion & rejects 1.1.34 with 409 VERSION_MISMATCH
+    const qj32Res = await workerApp.fetch(
+      new Request('https://worker.example/api/multiplayer/rooms/quick-join', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'CF-Connecting-IP': '198.51.100.187' },
+        body: JSON.stringify({ playerName: 'QuickJoin32', gameVersion: '1.1.32' }),
+      }),
+      fullEnv as never,
+      ctxStub,
+    );
+    assert.equal(qj32Res.status, 200);
+    const qj32Json = (await qj32Res.json()) as { room: { roomId: string; gameVersion: string } };
+    assert.equal(qj32Json.room.roomId, roomB.data.room.roomId, 'Quick-join 1.1.32 matches ONLY Room B (1.1.32)');
+
+    const qj34Res = await workerApp.fetch(
+      new Request('https://worker.example/api/multiplayer/rooms/quick-join', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'CF-Connecting-IP': '198.51.100.188' },
+        body: JSON.stringify({ playerName: 'QuickJoin34', gameVersion: '1.1.34' }),
+      }),
+      fullEnv as never,
+      ctxStub,
+    );
+    assert.equal(qj34Res.status, 409, 'Quick-join with unmatched version returns 409 VERSION_MISMATCH');
+
+    // Invite includes gameVersion and /invites/accept rejects mismatched player version
+    const invVerRes = await workerApp.fetch(
+      new Request('https://worker.example/api/multiplayer/invites', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'CF-Connecting-IP': '198.51.100.181' },
+        body: JSON.stringify({
+          roomId: roomA.data.room.roomId,
+          fromPlayerId: roomA.data.playerId,
+          sessionToken: roomA.data.sessionToken,
+          toPlayerName: 'InvitedPeer35',
+        }),
+      }),
+      fullEnv as never,
+      ctxStub,
+    );
+    assert.equal(invVerRes.status, 200);
+    const invVerJson = (await invVerRes.json()) as { invite: { inviteId: string; gameVersion?: string } };
+    assert.equal(invVerJson.invite.gameVersion, '1.1.35');
+
+    const badAcceptRes = await workerApp.fetch(
+      new Request('https://worker.example/api/multiplayer/invites/accept', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'CF-Connecting-IP': '198.51.100.189' },
+        body: JSON.stringify({
+          inviteId: invVerJson.invite.inviteId,
+          playerName: 'InvitedPeer35',
+          gameVersion: '1.1.34',
+        }),
+      }),
+      fullEnv as never,
+      ctxStub,
+    );
+    assert.equal(badAcceptRes.status, 409, 'Invite accept rejects mismatched player version');
+
+    // WebSocket upgrade rejects mismatched query gameVersion, and WS CONNECT rejects mismatched payload gameVersion with close 4009
+    const wsUpgradeMismatch = await workerApp.fetch(
+      new Request(
+        `https://worker.example/api/multiplayer/ws?roomId=${roomA.data.room.roomId}&playerId=${exactMatchJson.playerId}&token=${exactMatchJson.sessionToken}&gameVersion=1.1.34`,
+        { headers: { Upgrade: 'websocket', 'CF-Connecting-IP': '198.51.100.184' } },
+      ),
+      fullEnv as never,
+      ctxStub,
+    );
+    assert.equal(wsUpgradeMismatch.status, 409, 'WS upgrade rejects mismatched gameVersion query param');
+
+    const wsUpgradeOk = (await workerApp.fetch(
+      new Request(
+        `https://worker.example/api/multiplayer/ws?roomId=${roomA.data.room.roomId}&playerId=${exactMatchJson.playerId}&token=${exactMatchJson.sessionToken}&gameVersion=1.1.35`,
+        { headers: { Upgrade: 'websocket', 'CF-Connecting-IP': '198.51.100.184' } },
+      ),
+      fullEnv as never,
+      ctxStub,
+    )) as unknown as { status: number; webSocket: MockWebSocket };
+    assert.equal(wsUpgradeOk.status, 101);
+    const wsMsgsVer = collectMessages(wsUpgradeOk.webSocket);
+    let wsCloseCode = 0;
+    wsUpgradeOk.webSocket.addEventListener('close', (ev) => {
+      wsCloseCode = (ev as unknown as { code?: number }).code ?? 0;
+    });
+    wsUpgradeOk.webSocket.send(
+      JSON.stringify({
+        v: 1,
+        type: 'CONNECT',
+        roomId: roomA.data.room.roomId,
+        playerId: exactMatchJson.playerId,
+        timestamp: Date.now(),
+        payload: { sessionToken: exactMatchJson.sessionToken, gameVersion: '1.1.34' },
+      }),
+    );
+    await flush();
+    const wsErrVer = wsMsgsVer.find((m) => m.type === 'ERROR' && m.payload?.code === 'VERSION_MISMATCH');
+    assert.ok(wsErrVer, 'WS CONNECT with mismatched gameVersion sends ERROR VERSION_MISMATCH');
+    assert.equal(wsErrVer?.payload?.hostVersion, '1.1.35');
+    assert.equal(wsErrVer?.payload?.clientVersion, '1.1.34');
+    assert.equal(wsCloseCode, 4009, 'WS CONNECT version mismatch closes socket with 4009');
+
+    // Electron OfflineLanServer exact version enforcement (host 1.1.35)
+    const nodeRequire = createRequire(import.meta.url);
+    const { OfflineLanServer } = nodeRequire('./electron/lanServer.cjs') as {
+      OfflineLanServer: new (opts?: { gameVersion?: string }) => {
+        start: (
+          port: number,
+          opts: Record<string, unknown>,
+        ) => Promise<{
+          ok: boolean;
+          port: number;
+          hostSession: {
+            room: { roomId: string; roomCode: string; gameVersion?: string };
+            playerId: string;
+            sessionToken: string;
+            wsPath: string;
+          };
+        }>;
+        stop: () => Promise<void>;
+      };
+    };
+    const RealWs = nodeRequire('ws') as new (url: string) => {
+      on: (ev: string, cb: (...args: unknown[]) => void) => void;
+      send: (data: string) => void;
+      close: () => void;
+    };
+
+    const verLanPort = 41891;
+    const verLanSrv = new OfflineLanServer({ gameVersion: '1.1.35' });
+    try {
+      const lanStart = await verLanSrv.start(verLanPort, {
+        roomName: 'LAN Exact 35',
+        playerName: 'LanHost35',
+        worldName: 'Oakhollow',
+        worldType: 'normal',
+      });
+      assert.equal(lanStart.hostSession.room.gameVersion, '1.1.35');
+
+      const lanHealthRes = await fetch(`http://127.0.0.1:${verLanPort}/health`);
+      const lanHealth = (await lanHealthRes.json()) as { gameVersion?: string };
+      assert.equal(lanHealth.gameVersion, '1.1.35');
+
+      const lanVerifyBad = await fetch(
+        `http://127.0.0.1:${verLanPort}/api/multiplayer/rooms/verify?codeOrId=${lanStart.hostSession.room.roomCode}&gameVersion=1.1.36`,
+      );
+      assert.equal(lanVerifyBad.status, 409);
+
+      for (const badVer of ['1.1.32', '1.1.34', '1.1.36', '1.1.35-dev', '']) {
+        const lanJoinBad = await fetch(`http://127.0.0.1:${verLanPort}/api/multiplayer/rooms/join`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            roomCodeOrId: lanStart.hostSession.room.roomId,
+            playerName: 'BadLanPeer',
+            gameVersion: badVer,
+          }),
+        });
+        assert.equal(lanJoinBad.status, 409, `LAN rejects player "${badVer}" from 1.1.35 host`);
+        const badBody = (await lanJoinBad.json()) as { error: string; hostVersion: string };
+        assert.equal(badBody.error, 'VERSION_MISMATCH');
+        assert.equal(badBody.hostVersion, '1.1.35');
+      }
+
+      const lanJoinOk = await fetch(`http://127.0.0.1:${verLanPort}/api/multiplayer/rooms/join`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roomCodeOrId: lanStart.hostSession.room.roomId,
+          playerName: 'OkLanPeer',
+          gameVersion: '1.1.35',
+        }),
+      });
+      assert.equal(lanJoinOk.status, 200);
+      const lanJoinOkJson = (await lanJoinOk.json()) as {
+        playerId: string;
+        sessionToken: string;
+      };
+
+      // Reject mismatched WS upgrade on LAN server
+      await assert.rejects(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            const ws = new RealWs(
+              `ws://127.0.0.1:${verLanPort}/api/multiplayer/ws?roomId=${encodeURIComponent(lanStart.hostSession.room.roomId)}&playerId=${encodeURIComponent(lanJoinOkJson.playerId)}&token=${encodeURIComponent(lanJoinOkJson.sessionToken)}&gameVersion=1.1.34`,
+            );
+            ws.on('open', () => {
+              ws.close();
+              resolve();
+            });
+            ws.on('error', (e: unknown) => reject(e));
+          }),
+        'LAN WS upgrade rejects mismatched gameVersion',
+      );
+
+      // Connect matching WS then send mismatched CONNECT -> expect ERROR VERSION_MISMATCH + close 4009
+      const lanWsEvents: { errCode?: string; closeCode?: number } = {};
+      await new Promise<void>((resolve, reject) => {
+        const ws = new RealWs(
+          `ws://127.0.0.1:${verLanPort}/api/multiplayer/ws?roomId=${encodeURIComponent(lanStart.hostSession.room.roomId)}&playerId=${encodeURIComponent(lanJoinOkJson.playerId)}&token=${encodeURIComponent(lanJoinOkJson.sessionToken)}&gameVersion=1.1.35`,
+        );
+        ws.on('open', () => {
+          ws.send(
+            JSON.stringify({
+              v: 1,
+              type: 'CONNECT',
+              roomId: lanStart.hostSession.room.roomId,
+              playerId: lanJoinOkJson.playerId,
+              timestamp: Date.now(),
+              payload: { sessionToken: lanJoinOkJson.sessionToken, gameVersion: '1.1.34' },
+            }),
+          );
+        });
+        ws.on('message', (raw: unknown) => {
+          const parsed = JSON.parse(String(raw)) as Envelope;
+          if (parsed.type === 'ERROR') {
+            lanWsEvents.errCode = String(parsed.payload?.code ?? '');
+          }
+        });
+        ws.on('close', (code: unknown) => {
+          lanWsEvents.closeCode = Number(code);
+          resolve();
+        });
+        ws.on('error', (err: unknown) => reject(err));
+      });
+      assert.equal(lanWsEvents.errCode, 'VERSION_MISMATCH');
+      assert.equal(lanWsEvents.closeCode, 4009);
+    } finally {
+      await verLanSrv.stop();
+    }
+
+    // MultiplayerService client behavior: throws MultiplayerJoinError('VERSION_MISMATCH'), preserves versions, and disables auto-reconnect on 4009
+    const origFetch = globalThis.fetch;
+    const origWebSocket = (globalThis as { WebSocket?: unknown }).WebSocket;
+    const origWindow = (globalThis as { window?: unknown }).window;
+    if (!origWindow) {
+      (globalThis as { window?: unknown }).window = {
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+        setInterval: globalThis.setInterval.bind(globalThis),
+        clearInterval: globalThis.clearInterval.bind(globalThis),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+    }
+    const svc = new MultiplayerService('http://127.0.0.1:9999');
+    let wsAttempts = 0;
+    let closeBeforeOpen = true;
+    try {
+      globalThis.fetch = (async () =>
+        new OrigResponse(
+          JSON.stringify({
+            ok: false,
+            error: 'VERSION_MISMATCH',
+            hostVersion: '1.1.35',
+            clientVersion: TEST_GAME_VERSION,
+          }),
+          { status: 409, headers: { 'content-type': 'application/json' } },
+        )) as typeof fetch;
+
+      await assert.rejects(
+        () => svc.joinRoom({ roomCodeOrId: 'ABC123', playerName: 'ClientTester' }),
+        (err: unknown) =>
+          err instanceof MultiplayerJoinError &&
+          err.code === 'VERSION_MISMATCH' &&
+          err.hostVersion === '1.1.35' &&
+          err.clientVersion === TEST_GAME_VERSION,
+      );
+
+      class StubClientWs extends EventTarget {
+        static OPEN = 1;
+        readyState = 0;
+        constructor(_url: string) {
+          super();
+          wsAttempts += 1;
+          setTimeout(() => {
+            if (closeBeforeOpen) {
+              this.readyState = 3;
+              this.dispatchEvent(Object.assign(new Event('close'), { code: 4009, reason: 'VERSION_MISMATCH' }));
+            } else {
+              this.readyState = 1;
+              this.dispatchEvent(new Event('open'));
+            }
+          }, 5);
+        }
+        send(raw: string): void {
+          const parsed = JSON.parse(raw) as { type?: string };
+          if (parsed.type !== 'CONNECT') return;
+          setTimeout(() => {
+            this.dispatchEvent(
+              new MessageEvent('message', {
+                data: JSON.stringify({
+                  v: 1,
+                  type: 'ERROR',
+                  roomId: 'room_stub_1234',
+                  playerId: 'p1',
+                  timestamp: Date.now(),
+                  payload: {
+                    code: 'VERSION_MISMATCH',
+                    message: 'Version mismatch',
+                    hostVersion: '1.1.35',
+                    clientVersion: '1.1.34',
+                  },
+                }),
+              }),
+            );
+            this.readyState = 3;
+            this.dispatchEvent(Object.assign(new Event('close'), { code: 4009, reason: 'VERSION_MISMATCH' }));
+          }, 5);
+        }
+        close(): void {
+          this.readyState = 3;
+        }
+      }
+      (globalThis as { WebSocket?: unknown }).WebSocket = StubClientWs;
+
+      // Case A: close 4009 before open -> connect() rejects with MultiplayerJoinError('VERSION_MISMATCH')
+      closeBeforeOpen = true;
+      await assert.rejects(
+        () =>
+          svc.connect({
+            roomId: 'room_stub_1234',
+            playerId: 'p1',
+            sessionToken: 'tok_stub',
+            wsPath: '/api/multiplayer/ws?roomId=room_stub_1234&playerId=p1&token=tok_stub',
+            gameVersion: '1.1.34',
+          }),
+        (err: unknown) =>
+          err instanceof MultiplayerJoinError &&
+          err.code === 'VERSION_MISMATCH' &&
+          err.clientVersion === '1.1.34',
+      );
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(wsAttempts, 1, 'MultiplayerService must NOT auto-reconnect after close 4009 before open');
+
+      // Case B: join sets currentRoom, WS opens and sends CONNECT, then receives ERROR VERSION_MISMATCH + close 4009
+      closeBeforeOpen = false;
+      wsAttempts = 0;
+      const stubRoomSnap = {
+        roomId: 'room_stub_1234',
+        roomCode: 'STB123',
+        roomName: 'Stub Room',
+        hostId: 'host_1',
+        hostName: 'Host',
+        maxPlayers: 4,
+        status: 'waiting',
+        privacy: 'public',
+        gameVersion: '1.1.34',
+        createdAt: Date.now(),
+        lastActivityAt: Date.now(),
+        expiresAt: Date.now() + 3600_000,
+        gameState: {
+          worldName: 'Oakhollow',
+          worldType: 'normal',
+          difficulty: 'normal',
+          seed: 123,
+          worldSettingsPermission: 'HOST_ONLY',
+        },
+        players: [
+          {
+            playerId: 'p1',
+            displayName: 'Tester',
+            isHost: false,
+            isReady: false,
+            joinedAt: Date.now(),
+            avatarColor: '#3b82f6',
+          },
+        ],
+      };
+      globalThis.fetch = (async () =>
+        new OrigResponse(
+          JSON.stringify({
+            ok: true,
+            playerId: 'p1',
+            sessionToken: 'tok_stub',
+            wsPath: '/api/multiplayer/ws?roomId=room_stub_1234&playerId=p1&token=tok_stub',
+            room: stubRoomSnap,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )) as typeof fetch;
+
+      const emittedErrors: Array<{ code?: string; hostVersion?: string; clientVersion?: string }> = [];
+      const unsub = svc.subscribe((ev) => {
+        if (ev.type === 'error') {
+          emittedErrors.push({
+            code: ev.code,
+            hostVersion: ev.hostVersion,
+            clientVersion: ev.clientVersion,
+          });
+        }
+      });
+      await svc.joinRoom({
+        roomCodeOrId: 'room_stub_1234',
+        playerName: 'Tester',
+        gameVersion: '1.1.34',
+      });
+      await new Promise((r) => setTimeout(r, 120));
+      unsub();
+      assert.equal(wsAttempts, 1, 'MultiplayerService must NOT auto-reconnect after ERROR VERSION_MISMATCH + close 4009');
+      assert.ok(
+        emittedErrors.some(
+          (e) =>
+            e.code === 'VERSION_MISMATCH' &&
+            e.hostVersion === '1.1.35' &&
+            e.clientVersion === '1.1.34',
+        ),
+        'MultiplayerService emits error event with hostVersion & clientVersion on VERSION_MISMATCH',
+      );
+    } finally {
+      globalThis.fetch = origFetch;
+      (globalThis as { WebSocket?: unknown }).WebSocket = origWebSocket;
+      svc.disconnect();
+      (globalThis as { window?: unknown }).window = origWindow;
+    }
+
+    // Localized EN & AR error messages display both versions cleanly
+    const enMsg = UI_TEXT.en.mpErrorVersionMismatch('1.1.34', '1.1.35');
+    const arMsg = UI_TEXT.ar.mpErrorVersionMismatch('1.1.34', '1.1.35');
+    assert.ok(enMsg.includes('1.1.34') && enMsg.includes('1.1.35'));
+    assert.ok(arMsg.includes('1.1.34') && arMsg.includes('1.1.35'));
   }
 
   console.log('ALL MULTIPLAYER, PERSISTENCE, PROFILE, PARTY/CO-OP, ANTI-CHEAT & OPTIMIZATION TESTS PASSED');

@@ -8,6 +8,7 @@ export type WorldType = MultiplayerWorldType;
 export type DifficultyLevel = MultiplayerDifficultyLevel;
 
 export const MULTIPLAYER_PROTOCOL_VERSION = 1 as const;
+export const WS_CLOSE_VERSION_MISMATCH = 4009 as const;
 export const MAX_WS_MESSAGE_BYTES = 4096;
 export const MAX_PLAYERS_PER_ROOM = 32;
 export const ALLOWED_MAX_PLAYER_COUNTS = [2, 4, 8, 16, 32] as const;
@@ -2183,6 +2184,7 @@ export interface AuthoritativeRoomSnapshot {
   roomId: string;
   roomCode: string;
   roomName: string;
+  gameVersion?: string;
   hostId: string;
   hostName: string;
   players: NetworkPlayerRecord[];
@@ -2216,6 +2218,7 @@ export interface NetworkEnvelope<
 export interface JoinRoomPayload {
   displayName: string;
   characterId?: string;
+  gameVersion?: string;
   token?: string;
 }
 
@@ -2258,6 +2261,7 @@ export interface MultiplayerInviteRecord {
   roomId: string;
   roomCode: string;
   roomName: string;
+  gameVersion?: string;
   partyId?: string;
   fromPlayerId: string;
   fromPublicProfileId?: string;
@@ -2324,6 +2328,8 @@ export interface ReportAckPayload {
 export interface ErrorPayload {
   code: string;
   message: string;
+  hostVersion?: string;
+  clientVersion?: string;
 }
 
 export const CLIENT_COORDINATE_EVENTS = new Set<string>([

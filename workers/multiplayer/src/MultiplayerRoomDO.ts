@@ -26,6 +26,7 @@ import {
   MAX_WEATHER_DURATION_MS,
   MIN_PLAYERS_PER_ROOM,
   MULTIPLAYER_PROTOCOL_VERSION,
+  WS_CLOSE_VERSION_MISMATCH,
   PARTY_PALETTE_COLORS,
   PLAYER_RECONNECT_GRACE_MS,
   QUEST_SERVER_REWARDS,
@@ -118,6 +119,10 @@ import {
   type ProfileStatsDelta,
 } from '../../../shared/profileTypes';
 import {
+  isExactGameVersionMatch,
+  normalizeExactGameVersion,
+} from '../../../shared/gameVersion.ts';
+import {
   createCfWebSocketPair,
   makeWebSocketUpgradeResponse,
   type CfDurableObjectState,
@@ -144,6 +149,7 @@ interface StoredRoomLayer {
   roomId: string;
   roomCode: string;
   roomName: string;
+  gameVersion?: string;
   hostPlayerId: string;
   players: Record<string, NetworkPlayerRecord>;
   maxPlayers: number;
@@ -2302,6 +2308,7 @@ export class MultiplayerRoomDO {
       roomId: rl.roomId,
       roomCode: rl.roomCode,
       roomName: rl.roomName,
+      ...(rl.gameVersion ? { gameVersion: rl.gameVersion } : {}),
       hostId: rl.hostPlayerId,
       hostName:
         hostPlayer?.displayName ?? (playerList.length === 0 ? 'Open Room' : 'Host'),
@@ -2348,6 +2355,7 @@ export class MultiplayerRoomDO {
           roomId: snap.roomId,
           roomCode: snap.roomCode,
           roomName: snap.roomName,
+          ...(snap.gameVersion ? { gameVersion: snap.gameVersion } : {}),
           hostName: snap.hostName,
           worldName: snap.gameState.worldName,
           worldType: snap.gameState.worldType,
@@ -3436,6 +3444,19 @@ export class MultiplayerRoomDO {
       );
     }
 
+    const hostGameVersion = normalizeExactGameVersion(body.gameVersion);
+    if (!hostGameVersion) {
+      return Response.json(
+        {
+          ok: false,
+          error: 'INVALID_GAME_VERSION',
+          reason: 'INVALID_GAME_VERSION',
+          message: 'Missing or invalid gameVersion.',
+        },
+        { status: 400 },
+      );
+    }
+
     const verifiedIdentity =
       body.verifiedIdentity &&
       typeof body.verifiedIdentity === 'object' &&
@@ -3543,6 +3564,7 @@ export class MultiplayerRoomDO {
       roomId: body.roomId,
       roomCode: requestedRoomCode,
       roomName,
+      gameVersion: hostGameVersion,
       hostPlayerId: hostId,
       players: { [hostId]: hostPlayer },
       maxPlayers,
@@ -3709,6 +3731,26 @@ export class MultiplayerRoomDO {
       return Response.json(
         { ok: false, error: 'ROOM_EXPIRED', message: 'ROOM EXPIRED' },
         { status: 410 },
+      );
+    }
+
+    const rawClientVersion = body.gameVersion;
+    const normalizedClientVersion = normalizeExactGameVersion(rawClientVersion);
+    if (!isExactGameVersionMatch(normalizedClientVersion, rl.gameVersion)) {
+      const displayClient =
+        normalizedClientVersion ??
+        (typeof rawClientVersion === 'string' ? rawClientVersion.trim() : '');
+      return Response.json(
+        {
+          ok: false,
+          accepted: false,
+          error: 'VERSION_MISMATCH',
+          reason: 'VERSION_MISMATCH',
+          hostVersion: rl.gameVersion ?? 'unknown',
+          clientVersion: displayClient,
+          message: `Game version mismatch. Your version: ${displayClient || 'unknown'}, Room version: ${rl.gameVersion ?? 'unknown'}.`,
+        },
+        { status: 409 },
       );
     }
 
@@ -4616,6 +4658,24 @@ export class MultiplayerRoomDO {
 
       case 'CONNECT':
       case 'JOIN_ROOM': {
+        if (!isExactGameVersionMatch(msg.gameVersion, this.roomLayer.gameVersion)) {
+          const hostVer = this.roomLayer.gameVersion ?? 'unknown';
+          const clientVer = msg.gameVersion ?? '';
+          this.sendToSocket(session.ws, 'ERROR', session.playerId, {
+            code: 'VERSION_MISMATCH',
+            hostVersion: hostVer,
+            clientVersion: clientVer,
+            message: `Game version mismatch. Your version: ${clientVer || 'unknown'}, Room version: ${hostVer}.`,
+          });
+          session.cleanDisconnect = true;
+          this.sessions.delete(session.ws);
+          try {
+            session.ws.close(WS_CLOSE_VERSION_MISMATCH, 'Game version mismatch.');
+          } catch {
+            // Ignore close errors
+          }
+          return;
+        }
         let profileUpdated = false;
         const pData = this.ensurePlayerDataForPlayer(session.playerId);
         if (msg.displayName) {
@@ -10689,6 +10749,23 @@ export class MultiplayerRoomDO {
       );
     }
 
+    const rawWsVersion = url.searchParams.get('gameVersion');
+    const normWsVersion = normalizeExactGameVersion(rawWsVersion);
+    if (!isExactGameVersionMatch(normWsVersion, rl.gameVersion)) {
+      const displayClient = normWsVersion ?? (rawWsVersion ? rawWsVersion.trim() : '');
+      return Response.json(
+        {
+          ok: false,
+          error: 'VERSION_MISMATCH',
+          reason: 'VERSION_MISMATCH',
+          hostVersion: rl.gameVersion ?? 'unknown',
+          clientVersion: displayClient,
+          message: `Game version mismatch. Your version: ${displayClient || 'unknown'}, Room version: ${rl.gameVersion ?? 'unknown'}.`,
+        },
+        { status: 409 },
+      );
+    }
+
     const clientIp =
       request.headers.get('X-Client-IP') ??
       request.headers.get('CF-Connecting-IP') ??
@@ -10929,6 +11006,26 @@ export class MultiplayerRoomDO {
         return Response.json(
           { ok: false, error: 'ROOM_EXPIRED', message: 'ROOM EXPIRED' },
           { status: 410 },
+        );
+      }
+      const verifyClientVer = url.searchParams.get('gameVersion');
+      if (
+        verifyClientVer !== null &&
+        !isExactGameVersionMatch(verifyClientVer, this.roomLayer.gameVersion)
+      ) {
+        const displayClient =
+          normalizeExactGameVersion(verifyClientVer) ?? verifyClientVer.trim();
+        return Response.json(
+          {
+            ok: false,
+            error: 'VERSION_MISMATCH',
+            reason: 'VERSION_MISMATCH',
+            hostVersion: this.roomLayer.gameVersion ?? 'unknown',
+            clientVersion: displayClient,
+            message: `Game version mismatch. Your version: ${displayClient || 'unknown'}, Room version: ${this.roomLayer.gameVersion ?? 'unknown'}.`,
+            room: this.buildSnapshot(),
+          },
+          { status: 409 },
         );
       }
       if (Object.keys(this.roomLayer.players).length >= this.roomLayer.maxPlayers) {

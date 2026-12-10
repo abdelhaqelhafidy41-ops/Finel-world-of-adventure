@@ -38,6 +38,58 @@ export function normalizeReleaseTag(raw: unknown): string | null {
   return `${match[1]}.${match[2]}.${match[3]}${pre}${build}`;
 }
 
+/**
+ * Normalizes a game version string for STRICT EXACT multiplayer compatibility.
+ * Strips only whitespace and an optional leading "v"/"V" prefix.
+ * Preserves pre-release suffixes (e.g. "-dev", "-beta") and build metadata verbatim.
+ * Returns null if missing, empty, or malformed.
+ */
+export function normalizeExactGameVersion(raw: unknown): string | null {
+  return normalizeReleaseTag(raw);
+}
+
+/**
+ * Strict multiplayer version match:
+ * Players may share a room ONLY if both versions are valid and canonically identical.
+ * Never uses compatibility ranges or strips "-dev" / "-beta" suffixes.
+ */
+export function isExactGameVersionMatch(
+  playerVersion: unknown,
+  roomVersion: unknown,
+): boolean {
+  const normalizedPlayer = normalizeExactGameVersion(playerVersion);
+  const normalizedRoom = normalizeExactGameVersion(roomVersion);
+  return (
+    normalizedPlayer !== null &&
+    normalizedRoom !== null &&
+    normalizedPlayer === normalizedRoom
+  );
+}
+
+/**
+ * Helper used ONLY to decide whether to offer an optional "Update Game" link
+ * when a join is rejected due to VERSION_MISMATCH. Never used for room compatibility.
+ */
+export function isClientVersionOlderThanRoom(
+  clientVersion: unknown,
+  roomVersion: unknown,
+): boolean {
+  const a = normalizeExactGameVersion(clientVersion);
+  const b = normalizeExactGameVersion(roomVersion);
+  if (!a || !b) return false;
+  const ma = STRICT_SEMVER_CORE_REGEX.exec(a);
+  const mb = STRICT_SEMVER_CORE_REGEX.exec(b);
+  if (!ma || !mb) return false;
+  for (let i = 1; i <= 3; i += 1) {
+    const na = Number.parseInt(ma[i], 10);
+    const nb = Number.parseInt(mb[i], 10);
+    if (na < nb) return true;
+    if (na > nb) return false;
+  }
+  // If core numeric versions match and client is a pre-release while room is stable release
+  return Boolean(ma[4]) && !mb[4];
+}
+
 function isValidVersionCore(value: unknown): value is string {
   return normalizeReleaseTag(value) !== null;
 }

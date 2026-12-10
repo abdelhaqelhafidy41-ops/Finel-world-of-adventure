@@ -1243,6 +1243,10 @@ export interface UiStrings {
   mpErrorGameAlreadyStarted: string;
   mpErrorUnableToConnect: string;
   mpErrorRoomCreationFailed: string;
+  mpRoomVersionLabel: string;
+  mpVersionMismatchBadge: string;
+  mpErrorVersionMismatch: (yourVersion: string, roomVersion: string) => string;
+  mpUpdateGameBtn: string;
   mpVerifyingRoom: string;
   mpRemoveFriendBtn: string;
   // Multiplayer Lobby Extensions (Connection Quality, Ready Policy, Host Transfer, Authoritative World)
@@ -2638,6 +2642,11 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     mpErrorGameAlreadyStarted: 'GAME ALREADY STARTED',
     mpErrorUnableToConnect: 'Unable to connect to multiplayer server.',
     mpErrorRoomCreationFailed: 'Room creation failed.',
+    mpRoomVersionLabel: 'Version',
+    mpVersionMismatchBadge: 'Version mismatch',
+    mpErrorVersionMismatch: (yourVersion, roomVersion) =>
+      `Cannot join this room: incompatible game version.\nYour version: ${yourVersion}\nRoom version: ${roomVersion}`,
+    mpUpdateGameBtn: 'Update Game',
     mpVerifyingRoom: 'Verifying room...',
     mpRemoveFriendBtn: 'Remove',
     mpRequireAllReadyLabel: 'REQUIRE ALL PLAYERS READY',
@@ -4122,6 +4131,11 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     mpErrorGameAlreadyStarted: 'اللعبة قد بدأت بالفعل',
     mpErrorUnableToConnect: 'تعذّر الاتصال بخادم اللعب الجماعي.',
     mpErrorRoomCreationFailed: 'فشل إنشاء الغرفة.',
+    mpRoomVersionLabel: 'الإصدار',
+    mpVersionMismatchBadge: 'عدم تطابق الإصدار',
+    mpErrorVersionMismatch: (yourVersion, roomVersion) =>
+      `تعذّر الانضمام إلى الغرفة: إصدار اللعبة غير متطابق.\nإصدارك: ${yourVersion}\nإصدار الغرفة: ${roomVersion}`,
+    mpUpdateGameBtn: 'تحديث اللعبة',
     mpVerifyingRoom: 'جارٍ التحقق من الغرفة...',
     mpRemoveFriendBtn: 'إزالة',
     mpRequireAllReadyLabel: 'اشتراط جاهزية جميع اللاعبين',

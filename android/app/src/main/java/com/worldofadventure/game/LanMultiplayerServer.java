@@ -52,10 +52,52 @@ public class LanMultiplayerServer {
     public static final int MAX_LAN_PLAYERS = 4;
     public static final int DEFAULT_LAN_PORT = 41234;
     public static final int DISCOVERY_PORT = 41235;
+    private static final int WS_CLOSE_VERSION_MISMATCH = 4009;
     private static final int MAX_PLAYER_COINS = 99999;
     private static final int MAX_PLAYER_LEVEL = 50;
     private static final String DISCOVERY_MAGIC = "WOA_LAN_V1";
     private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    private static final Pattern GAME_VERSION_PATTERN = Pattern.compile(
+            "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+    );
+
+    private static String normalizeExactGameVersion(String raw) {
+        if (raw == null) return null;
+        String cleaned = raw.trim();
+        if (cleaned.startsWith("v") || cleaned.startsWith("V")) {
+            cleaned = cleaned.substring(1).trim();
+        }
+        if (cleaned.isEmpty()) return null;
+        return GAME_VERSION_PATTERN.matcher(cleaned).matches() ? cleaned : null;
+    }
+
+    private static boolean isExactGameVersionMatch(String playerVersion, String roomVersion) {
+        String a = normalizeExactGameVersion(playerVersion);
+        String b = normalizeExactGameVersion(roomVersion);
+        return a != null && b != null && a.equals(b);
+    }
+
+    private static String getHostGameVersion() {
+        String normalized = normalizeExactGameVersion(BuildConfig.GAME_VERSION);
+        return normalized != null ? normalized : "0.0.0-dev";
+    }
+
+    private static JSONObject buildVersionMismatchJson(String clientVersionRaw, String hostVersion) throws Exception {
+        String normalizedClient = normalizeExactGameVersion(clientVersionRaw);
+        String rawTrimmed = (clientVersionRaw != null && !clientVersionRaw.trim().isEmpty()) ? clientVersionRaw.trim() : null;
+        String displayClient = normalizedClient != null ? normalizedClient : rawTrimmed;
+        JSONObject err = new JSONObject();
+        err.put("ok", false);
+        err.put("accepted", false);
+        err.put("error", "VERSION_MISMATCH");
+        err.put("reason", "VERSION_MISMATCH");
+        err.put("hostVersion", hostVersion != null ? hostVersion : JSONObject.NULL);
+        err.put("clientVersion", displayClient != null ? displayClient : JSONObject.NULL);
+        err.put("message", hostVersion != null
+                ? "Version mismatch: host is running " + hostVersion + ", player is running " + (displayClient != null ? displayClient : "unknown") + "."
+                : "Game version mismatch.");
+        return err;
+    }
     private static final String[] AVATAR_COLORS = {"#6ab06e", "#e5a93c", "#58b4d1", "#d96b6b"};
     private static final String[] PARTY_MARKER_COLORS = {"#3b82f6", "#10b981", "#f59e0b", "#ec4899"};
     private static final String CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -701,6 +743,7 @@ public class LanMultiplayerServer {
         String roomId;
         String roomCode;
         String roomName;
+        String gameVersion;
         String worldName;
         String worldType;
         String difficulty;
@@ -2440,6 +2483,7 @@ public class LanMultiplayerServer {
                         announce.put("roomId", room.roomId);
                         announce.put("roomCode", room.roomCode);
                         announce.put("roomName", room.roomName);
+                        announce.put("gameVersion", room.gameVersion);
                         announce.put("hostName", room.hostName);
                         announce.put("worldName", room.worldName);
                         announce.put("worldType", room.worldType);
@@ -2533,6 +2577,7 @@ public class LanMultiplayerServer {
                 res.put("mode", "offline-lan");
                 res.put("maxPlayers", MAX_LAN_PLAYERS);
                 synchronized (roomLock) {
+                    res.put("gameVersion", room != null ? room.gameVersion : getHostGameVersion());
                     res.put("playerCount", room != null ? room.players.size() : 0);
                     res.put("roomCode", room != null ? room.roomCode : JSONObject.NULL);
                     res.put("roomName", room != null ? room.roomName : JSONObject.NULL);
@@ -2551,6 +2596,8 @@ public class LanMultiplayerServer {
                 sendHttp(out, 200, res.toString());
             } else if ("GET".equalsIgnoreCase(method) && "/api/multiplayer/rooms/verify".equals(path)) {
                 String codeOrId = queryParams.getOrDefault("codeOrId", "").trim();
+                boolean hasGameVersionParam = queryParams.containsKey("gameVersion");
+                String reqGameVersion = queryParams.getOrDefault("gameVersion", "");
                 synchronized (roomLock) {
                     if (room == null) {
                         sendHttp(out, 404, "{\"ok\":false,\"error\":\"ROOM_NOT_FOUND\",\"message\":\"LAN game not found.\"}");
@@ -2560,6 +2607,8 @@ public class LanMultiplayerServer {
                         sendHttp(out, 404, "{\"ok\":false,\"error\":\"ROOM_NOT_FOUND\",\"message\":\"Invalid LAN code.\"}");
                     } else if (room.players.size() >= MAX_LAN_PLAYERS) {
                         sendHttp(out, 409, "{\"ok\":false,\"error\":\"ROOM_FULL\",\"message\":\"LAN GAME FULL (4 / 4 players).\"}");
+                    } else if (hasGameVersionParam && !isExactGameVersionMatch(reqGameVersion, room.gameVersion)) {
+                        sendHttp(out, 409, buildVersionMismatchJson(reqGameVersion, room.gameVersion).toString());
                     } else {
                         JSONObject res = new JSONObject();
                         res.put("ok", true);
@@ -2599,15 +2648,25 @@ public class LanMultiplayerServer {
         String roomId = queryParams.getOrDefault("roomId", "");
         String playerId = queryParams.getOrDefault("playerId", "");
         String token = queryParams.getOrDefault("token", "");
+        String clientVersion = queryParams.getOrDefault("gameVersion", "");
         String wsKey = headers.get("sec-websocket-key");
 
         PlayerSession session = sessions.get(playerId);
         boolean valid;
+        boolean versionMatches;
+        String roomVersion = null;
         synchronized (roomLock) {
             valid = room != null && room.roomId.equals(roomId) && session != null && session.token.equals(token) && wsKey != null;
+            roomVersion = room != null ? room.gameVersion : null;
+            versionMatches = room != null && isExactGameVersionMatch(clientVersion, room.gameVersion);
         }
         if (!valid) {
             sendHttp(out, 403, "{\"ok\":false,\"error\":\"FORBIDDEN\"}");
+            socket.close();
+            return;
+        }
+        if (!versionMatches) {
+            sendHttp(out, 409, buildVersionMismatchJson(clientVersion, roomVersion).toString());
             socket.close();
             return;
         }
@@ -2687,6 +2746,7 @@ public class LanMultiplayerServer {
             RoomRecord r = new RoomRecord();
             r.roomId = randomId("lan", 9);
             r.roomCode = generateLanCode();
+            r.gameVersion = getHostGameVersion();
             r.hostName = sanitizeText(options.optString("playerName", "Host"), 24, "Host");
             r.roomName = sanitizeText(options.optString("roomName", "World of Adventure LAN"), 36, "World of Adventure LAN");
             r.worldName = sanitizeText(options.optString("worldName", r.roomName), 36, r.roomName);
@@ -2911,7 +2971,7 @@ public class LanMultiplayerServer {
             res.put("room", buildRoomSnapshot());
             res.put("playerId", host.playerId);
             res.put("sessionToken", token);
-            res.put("wsPath", "/api/multiplayer/ws?roomId=" + r.roomId + "&playerId=" + host.playerId + "&token=" + token);
+            res.put("wsPath", "/api/multiplayer/ws?roomId=" + r.roomId + "&playerId=" + host.playerId + "&token=" + token + "&gameVersion=" + r.gameVersion);
             return res;
         }
     }
@@ -2940,6 +3000,12 @@ public class LanMultiplayerServer {
                 res.put("error", "ROOM_FULL");
                 res.put("message", "LAN GAME FULL (4 / 4 players).");
                 return res;
+            }
+            String clientVersion = options.optString("gameVersion", "");
+            if (!isExactGameVersionMatch(clientVersion, room.gameVersion)) {
+                JSONObject mismatch = buildVersionMismatchJson(clientVersion, room.gameVersion);
+                mismatch.put("_status", 409);
+                return mismatch;
             }
 
             PlayerRecord p = new PlayerRecord();
@@ -2973,7 +3039,7 @@ public class LanMultiplayerServer {
             res.put("room", snap);
             res.put("playerId", p.playerId);
             res.put("sessionToken", token);
-            res.put("wsPath", "/api/multiplayer/ws?roomId=" + room.roomId + "&playerId=" + p.playerId + "&token=" + token);
+            res.put("wsPath", "/api/multiplayer/ws?roomId=" + room.roomId + "&playerId=" + p.playerId + "&token=" + token + "&gameVersion=" + room.gameVersion);
             return res;
         }
     }
@@ -3540,6 +3606,22 @@ public class LanMultiplayerServer {
 
                 switch (type) {
                     case "CONNECT": {
+                        String clientVersion = payload.optString("gameVersion", "");
+                        if (!isExactGameVersionMatch(clientVersion, room.gameVersion)) {
+                            JSONObject mismatch = buildVersionMismatchJson(clientVersion, room.gameVersion);
+                            JSONObject errPayload = new JSONObject();
+                            errPayload.put("code", "VERSION_MISMATCH");
+                            errPayload.put("hostVersion", mismatch.opt("hostVersion"));
+                            errPayload.put("clientVersion", mismatch.opt("clientVersion"));
+                            errPayload.put("message", mismatch.optString("message", "Game version mismatch."));
+                            sendTo(playerId, "ERROR", errPayload);
+                            PlayerSession badSess = sessions.get(playerId);
+                            if (badSess != null) {
+                                badSess.close(WS_CLOSE_VERSION_MISMATCH, "VERSION_MISMATCH");
+                            }
+                            removePlayer(playerId, "version_mismatch");
+                            return;
+                        }
                         String name = sanitizeText(payload.optString("displayName", ""), 24, "");
                         if (!name.isEmpty()) player.displayName = name;
                         if (payload.has("characterId")) {
@@ -5379,6 +5461,7 @@ public class LanMultiplayerServer {
         snap.put("roomId", room.roomId);
         snap.put("roomCode", room.roomCode);
         snap.put("roomName", room.roomName);
+        snap.put("gameVersion", room.gameVersion);
         snap.put("hostId", room.hostId);
         snap.put("hostName", room.hostName);
         snap.put("maxPlayers", MAX_LAN_PLAYERS);

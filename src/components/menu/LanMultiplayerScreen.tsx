@@ -61,6 +61,13 @@ import type {
   WorldType,
 } from '../../game/save/saveTypes';
 import { RoomChatPanel } from '../multiplayer/RoomChatPanel';
+import {
+  getCurrentGameVersion,
+  isClientVersionOlderThanRoom,
+  isExactGameVersionMatch,
+} from '../../../shared/gameVersion';
+import { OFFICIAL_RELEASES_URL } from '../../game/settings/AppUpdateService';
+import { openSafeExternalUrl } from '../../utils/platformExit';
 import { MainMenuButton } from './MainMenuButton';
 
 type LanSubView = 'lanHub' | 'lanCreate' | 'lanJoin' | 'lanLobby';
@@ -94,6 +101,7 @@ export const LanMultiplayerScreen: React.FC<LanMultiplayerScreenProps> = ({
   const isAr = lang === 'ar';
   const caps = useMemo(() => getLanCapabilities(), []);
   const transport = isSwitchingMultiplayerTransport(service) ? service : null;
+  const localGameVersion = useMemo(() => getCurrentGameVersion(), []);
 
   const initialLanRoom =
     transport?.getActiveMode() === 'lan' ? service.getRoomState() : null;
@@ -189,11 +197,24 @@ export const LanMultiplayerScreen: React.FC<LanMultiplayerScreenProps> = ({
   const [copiedCode, setCopiedCode] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
+  const [versionMismatchInfo, setVersionMismatchInfo] = useState<{
+    clientVersion: string;
+    hostVersion: string;
+  } | null>(null);
 
   const clearNotices = useCallback(() => {
     setStatusNotice(null);
     setErrorNotice(null);
+    setVersionMismatchInfo(null);
   }, []);
+
+  const showVersionMismatchError = useCallback(
+    (yourVersion: string, hostVersion: string) => {
+      setVersionMismatchInfo({ clientVersion: yourVersion, hostVersion });
+      setErrorNotice(t.mpErrorVersionMismatch(yourVersion, hostVersion));
+    },
+    [t],
+  );
 
   // Fetch local Wi-Fi IP & any running host address for display
   useEffect(() => {
@@ -253,11 +274,21 @@ export const LanMultiplayerScreen: React.FC<LanMultiplayerScreenProps> = ({
         onStartMultiplayerWorld?.(ev.info);
       } else if (ev.type === 'error') {
         setStartingGame(false);
-        setErrorNotice(ev.message);
+        if (ev.code === 'VERSION_MISMATCH') {
+          setActiveRoom(null);
+          setSubView((prev) => (prev === 'lanLobby' ? 'lanJoin' : prev));
+          showVersionMismatchError(
+            ev.clientVersion || localGameVersion,
+            ev.hostVersion || activeRoom?.gameVersion || '?',
+          );
+        } else {
+          setVersionMismatchInfo(null);
+          setErrorNotice(ev.message);
+        }
       }
     });
     return unsub;
-  }, [isAr, onStartMultiplayerWorld, service]);
+  }, [activeRoom?.gameVersion, isAr, localGameVersion, onStartMultiplayerWorld, service, showVersionMismatchError, transport]);
 
   const scanForLanGames = useCallback(async () => {
     if (!caps.canAutoDiscover) return;
@@ -450,6 +481,14 @@ export const LanMultiplayerScreen: React.FC<LanMultiplayerScreenProps> = ({
         }
 
         if (
+          probe.gameVersion &&
+          !isExactGameVersionMatch(localGameVersion, probe.gameVersion)
+        ) {
+          showVersionMismatchError(localGameVersion, probe.gameVersion);
+          return;
+        }
+
+        if (
           typeof probe.playerCount === 'number' &&
           typeof probe.maxPlayers === 'number' &&
           probe.playerCount >= probe.maxPlayers
@@ -487,7 +526,12 @@ export const LanMultiplayerScreen: React.FC<LanMultiplayerScreenProps> = ({
         setActiveRoom(joined);
         setSubView('lanLobby');
       } catch (err) {
-        if (err instanceof MultiplayerJoinError && err.code === 'ROOM_FULL') {
+        if (err instanceof MultiplayerJoinError && err.code === 'VERSION_MISMATCH') {
+          showVersionMismatchError(
+            err.clientVersion || localGameVersion,
+            err.hostVersion || '?',
+          );
+        } else if (err instanceof MultiplayerJoinError && err.code === 'ROOM_FULL') {
           setErrorNotice(
             isAr
               ? 'لعبة الشبكة المحلية ممتلئة (الحد الأقصى 4 لاعبين).'
@@ -524,7 +568,7 @@ export const LanMultiplayerScreen: React.FC<LanMultiplayerScreenProps> = ({
         setJoiningLan(false);
       }
     },
-    [clearNotices, isAr, joiningLan, onPrepareHostWorld, playerName, service, transport],
+    [clearNotices, isAr, joiningLan, localGameVersion, onPrepareHostWorld, playerName, service, showVersionMismatchError, transport],
   );
 
   const handleManualJoinSubmit = async (e: React.FormEvent) => {
@@ -660,14 +704,22 @@ export const LanMultiplayerScreen: React.FC<LanMultiplayerScreenProps> = ({
             </p>
           </div>
         </div>
-        {localIpHint && (
-          <div
+        <div className="flex items-center gap-2 flex-wrap">
+          <span
             dir="ltr"
             className="text-[11px] font-mono-num px-2.5 py-1 rounded-lg bg-[#0b1811] border border-white/10 text-[#9db1a1]"
           >
-            Wi-Fi IP: <span className="text-[#e8efe5]">{localIpHint}</span>
-          </div>
-        )}
+            v{localGameVersion}
+          </span>
+          {localIpHint && (
+            <div
+              dir="ltr"
+              className="text-[11px] font-mono-num px-2.5 py-1 rounded-lg bg-[#0b1811] border border-white/10 text-[#9db1a1]"
+            >
+              Wi-Fi IP: <span className="text-[#e8efe5]">{localIpHint}</span>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Notices */}
@@ -675,18 +727,35 @@ export const LanMultiplayerScreen: React.FC<LanMultiplayerScreenProps> = ({
         <div
           role="status"
           data-testid="lan-status-banner"
-          className={`p-3 rounded-xl border text-xs sm:text-sm flex items-start gap-2.5 ${
+          className={`p-3 rounded-xl border text-xs sm:text-sm flex items-start justify-between gap-3 flex-wrap ${
             errorNotice
               ? 'bg-[#2a1618]/90 border-[#e05a47]/40 text-[#f6d5d0]'
               : 'bg-[#13291e]/90 border-[#7fe094]/35 text-[#dcf5e3]'
           }`}
         >
-          {errorNotice ? (
-            <ShieldAlert className="w-4 h-4 mt-0.5 shrink-0 text-[#f28b7d]" />
-          ) : (
-            <Info className="w-4 h-4 mt-0.5 shrink-0 text-[#7fe094]" />
-          )}
-          <span className="leading-snug whitespace-pre-line">{errorNotice ?? statusNotice}</span>
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            {errorNotice ? (
+              <ShieldAlert className="w-4 h-4 mt-0.5 shrink-0 text-[#f28b7d]" />
+            ) : (
+              <Info className="w-4 h-4 mt-0.5 shrink-0 text-[#7fe094]" />
+            )}
+            <span className="leading-snug whitespace-pre-line">{errorNotice ?? statusNotice}</span>
+          </div>
+          {errorNotice &&
+            versionMismatchInfo &&
+            isClientVersionOlderThanRoom(
+              versionMismatchInfo.clientVersion,
+              versionMismatchInfo.hostVersion,
+            ) && (
+              <button
+                type="button"
+                data-testid="lan-version-update-btn"
+                onClick={() => void openSafeExternalUrl(OFFICIAL_RELEASES_URL)}
+                className="min-h-[34px] px-3 py-1.5 rounded-lg bg-[#e5a93c] hover:bg-[#eeb750] text-[#111914] font-display font-bold text-xs cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {t.mpUpdateGameBtn}
+              </button>
+            )}
         </div>
       )}
 
@@ -1037,6 +1106,10 @@ export const LanMultiplayerScreen: React.FC<LanMultiplayerScreenProps> = ({
               <div className="space-y-2">
                 {discoveredHosts.map((host) => {
                   const isFull = host.playerCount >= host.maxPlayers;
+                  const isVersionMismatch = Boolean(
+                    host.gameVersion &&
+                      !isExactGameVersionMatch(localGameVersion, host.gameVersion),
+                  );
                   return (
                     <div
                       key={`${host.ip}:${host.port}:${host.roomCode}`}
@@ -1050,6 +1123,23 @@ export const LanMultiplayerScreen: React.FC<LanMultiplayerScreenProps> = ({
                           <span className="px-1.5 py-0.5 rounded bg-[#183926] border border-[#7fe094]/45 text-[10px] font-bold text-[#9ef0b0]">
                             LAN
                           </span>
+                          {host.gameVersion && (
+                            <span
+                              dir="ltr"
+                              className={`px-1.5 py-0.5 rounded border text-[10px] font-mono-num font-bold ${
+                                isVersionMismatch
+                                  ? 'bg-[#2a1618] border-[#e05a47]/45 text-[#f28b7d]'
+                                  : 'bg-[#15281e] border-[#2f4d3d] text-[#9ec7a6]'
+                              }`}
+                            >
+                              v{host.gameVersion}
+                            </span>
+                          )}
+                          {isVersionMismatch && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#2a1618] border border-[#e05a47]/45 text-[10px] font-bold text-[#f28b7d]">
+                              {t.mpVersionMismatchBadge}
+                            </span>
+                          )}
                           <span className="text-[11px] font-mono-num text-[#e5a93c]">
                             {host.playerCount} / {host.maxPlayers}
                           </span>
@@ -1068,19 +1158,21 @@ export const LanMultiplayerScreen: React.FC<LanMultiplayerScreenProps> = ({
                       </div>
                       <button
                         type="button"
-                        disabled={isFull || joiningLan}
+                        disabled={isFull || isVersionMismatch || joiningLan}
                         onClick={() =>
                           void connectToLanTarget(host.baseUrl, host.roomCode)
                         }
-                        className="min-h-[38px] px-3.5 rounded-lg bg-[#276d46] hover:bg-[#318656] disabled:bg-[#2a1a1c] disabled:text-[#f28b7d] disabled:border-[#e05a47]/40 border border-[#7fe094]/55 text-xs font-display font-bold text-white cursor-pointer"
+                        className="min-h-[38px] px-3.5 rounded-lg bg-[#276d46] hover:bg-[#318656] disabled:bg-[#2a1a1c] disabled:text-[#f28b7d] disabled:border-[#e05a47]/40 disabled:cursor-not-allowed border border-[#7fe094]/55 text-xs font-display font-bold text-white cursor-pointer"
                       >
-                        {isFull
-                          ? isAr
-                            ? 'ممتلئ (4/4)'
-                            : 'LAN GAME FULL'
-                          : isAr
-                            ? 'انضمام'
-                            : 'JOIN'}
+                        {isVersionMismatch
+                          ? t.mpVersionMismatchBadge
+                          : isFull
+                            ? isAr
+                              ? 'ممتلئ (4/4)'
+                              : 'LAN GAME FULL'
+                            : isAr
+                              ? 'انضمام'
+                              : 'JOIN'}
                       </button>
                     </div>
                   );
@@ -1194,7 +1286,11 @@ export const LanMultiplayerScreen: React.FC<LanMultiplayerScreenProps> = ({
                 </h3>
                 <p className="text-xs text-[#9db1a1]">
                   {isAr ? 'المضيف:' : 'Host:'} {activeRoom.hostName} ·{' '}
-                  {isAr ? 'اللاعبون:' : 'Players:'}{' '}
+                  {t.mpRoomVersionLabel}:{' '}
+                  <span dir="ltr" className="font-mono-num text-[#c9e6d0]">
+                    v{activeRoom.gameVersion || localGameVersion}
+                  </span>{' '}
+                  · {isAr ? 'اللاعبون:' : 'Players:'}{' '}
                   <span className="font-mono-num text-[#7fe094] font-bold">
                     {activeRoom.players.length} / {Math.min(MAX_LAN_PLAYERS, activeRoom.maxPlayers)}
                   </span>

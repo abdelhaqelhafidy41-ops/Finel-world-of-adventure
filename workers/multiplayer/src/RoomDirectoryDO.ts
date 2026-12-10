@@ -17,10 +17,16 @@ import {
   type WorldType,
 } from '../../../shared/multiplayerProtocol';
 
+import {
+  isExactGameVersionMatch,
+  normalizeExactGameVersion,
+} from '../../../shared/gameVersion.ts';
+
 export interface DirectoryRoomEntry {
   roomId: string;
   roomCode: string;
   roomName: string;
+  gameVersion?: string;
   hostName: string;
   worldName: string;
   worldType: WorldType;
@@ -179,7 +185,28 @@ export class RoomDirectoryDO {
     }
 
     if ((request.method === 'GET' || request.method === 'POST') && url.pathname === '/quick-join') {
-      const candidates = Array.from(this.rooms.values())
+      let rawClientVersion: unknown = url.searchParams.get('gameVersion');
+      if (request.method === 'POST') {
+        const body = (await request.json().catch(() => null)) as { gameVersion?: unknown } | null;
+        if (body && body.gameVersion !== undefined) {
+          rawClientVersion = body.gameVersion;
+        }
+      }
+      const clientVersion = normalizeExactGameVersion(rawClientVersion);
+      if (!clientVersion) {
+        return Response.json(
+          {
+            ok: false,
+            error: 'VERSION_MISMATCH',
+            reason: 'VERSION_MISMATCH',
+            clientVersion: typeof rawClientVersion === 'string' ? rawClientVersion.trim() : '',
+            message: 'Missing or invalid game version.',
+          },
+          { status: 400 },
+        );
+      }
+
+      const openRooms = Array.from(this.rooms.values())
         .filter(
           (r) =>
             !this.isEntryExpired(r, now) &&
@@ -191,7 +218,24 @@ export class RoomDirectoryDO {
         )
         .sort((a, b) => b.playerCount - a.playerCount || b.updatedAt - a.updatedAt);
 
+      const candidates = openRooms.filter((r) =>
+        isExactGameVersionMatch(clientVersion, r.gameVersion),
+      );
+
       if (candidates.length === 0) {
+        if (openRooms.length > 0) {
+          return Response.json(
+            {
+              ok: false,
+              error: 'VERSION_MISMATCH',
+              reason: 'VERSION_MISMATCH',
+              clientVersion,
+              hostVersion: openRooms[0].gameVersion ?? 'unknown',
+              message: `Version mismatch: your version is ${clientVersion}, available room requires ${openRooms[0].gameVersion ?? 'unknown'}.`,
+            },
+            { status: 409 },
+          );
+        }
         return Response.json({ ok: false, error: 'NO_OPEN_ROOMS' }, { status: 404 });
       }
 
@@ -233,8 +277,10 @@ export class RoomDirectoryDO {
         typeof body.expiresAt === 'number' && Number.isFinite(body.expiresAt)
           ? body.expiresAt
           : lastActivityAt + ROOM_INACTIVE_TIMEOUT_MS;
+      const normalizedGameVersion = normalizeExactGameVersion(body.gameVersion);
       const entry: DirectoryRoomEntry = {
         ...body,
+        ...(normalizedGameVersion ? { gameVersion: normalizedGameVersion } : {}),
         roomCode: body.roomCode.trim().toUpperCase(),
         roomName: sanitizeRoomName(body.roomName, 'World of Adventure'),
         hostName: body.hostName ? sanitizeDisplayName(body.hostName, 'Open') : '',
@@ -314,11 +360,15 @@ export class RoomDirectoryDO {
           this.invites.delete(oldestInvite.inviteId);
         }
       }
+      const normalizedInviteGameVersion = normalizeExactGameVersion(body.gameVersion);
       const invite: MultiplayerInviteRecord = {
         inviteId: generateInviteId(),
         roomId: body.roomId,
         roomCode: body.roomCode.trim().toUpperCase(),
         roomName: sanitizeRoomName(body.roomName, 'World of Adventure'),
+        ...(normalizedInviteGameVersion
+          ? { gameVersion: normalizedInviteGameVersion }
+          : {}),
         ...(typeof body.partyId === 'string' && body.partyId.trim().length > 0
           ? { partyId: body.partyId.trim().slice(0, 64) }
           : {}),
@@ -375,6 +425,9 @@ export class RoomDirectoryDO {
         }
         matching.push({
           ...inv,
+          ...(room.gameVersion ?? inv.gameVersion
+            ? { gameVersion: room.gameVersion ?? inv.gameVersion }
+            : {}),
           playerCount: room.playerCount,
           maxPlayers: room.maxPlayers,
         });

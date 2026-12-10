@@ -1,6 +1,10 @@
 import { detectRuntimePlatform, type RuntimePlatform } from '../../utils/platformExit';
 import type { DifficultyLevel, WorldType } from '../save/saveTypes';
 import { DEFAULT_CHARACTER_ID, resolveSafeCharacterId } from '../../../shared/characters';
+import {
+  getCurrentGameVersion,
+  normalizeExactGameVersion,
+} from '../../../shared/gameVersion';
 import { loadExtendedSettings } from '../settings/GameSettingsStore';
 
 export const MAX_LAN_PLAYERS = 4;
@@ -23,6 +27,7 @@ export interface DiscoveredLanHost {
   roomId: string;
   roomCode: string;
   roomName: string;
+  gameVersion?: string;
   hostName: string;
   worldName: string;
   worldType: WorldType;
@@ -59,6 +64,7 @@ export interface LanProbeResult {
   baseUrl: string;
   roomCode?: string;
   roomName?: string;
+  gameVersion?: string;
   hostName?: string;
   playerCount?: number;
   maxPlayers?: number;
@@ -169,6 +175,7 @@ export async function startLanHost(
   );
   const hostRoomOptions = {
     ...roomOptions,
+    gameVersion: getCurrentGameVersion(),
     characterId: resolvedHostCharacterId,
     maxPlayers: MAX_LAN_PLAYERS,
   };
@@ -372,6 +379,8 @@ function normalizeDiscoveredHost(raw: Record<string, unknown>): DiscoveredLanHos
     raw.status === 'in-game' || raw.status === 'closed' ? raw.status : 'waiting'
   ) as 'waiting' | 'in-game' | 'closed';
 
+  const announcedVersion = normalizeExactGameVersion(raw.gameVersion) ?? undefined;
+
   return {
     ip,
     port,
@@ -379,6 +388,7 @@ function normalizeDiscoveredHost(raw: Record<string, unknown>): DiscoveredLanHos
     roomId: typeof raw.roomId === 'string' ? raw.roomId : '',
     roomCode: typeof raw.roomCode === 'string' ? raw.roomCode : '',
     roomName: typeof raw.roomName === 'string' ? raw.roomName : 'LAN World',
+    ...(announcedVersion ? { gameVersion: announcedVersion } : {}),
     hostName: typeof raw.hostName === 'string' ? raw.hostName : 'Host',
     worldName: typeof raw.worldName === 'string' ? raw.worldName : 'LAN World',
     worldType,
@@ -445,11 +455,13 @@ export async function probeLanHost(
       };
     }
     const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    const probedVersion = normalizeExactGameVersion(data?.gameVersion) ?? undefined;
     return {
       ok: Boolean(data?.ok !== false),
       baseUrl,
       roomCode: typeof data?.roomCode === 'string' ? data.roomCode : undefined,
       roomName: typeof data?.roomName === 'string' ? data.roomName : undefined,
+      ...(probedVersion ? { gameVersion: probedVersion } : {}),
       hostName: typeof data?.hostName === 'string' ? data.hostName : undefined,
       playerCount:
         typeof data?.playerCount === 'number' ? data.playerCount : undefined,

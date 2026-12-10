@@ -128,6 +128,7 @@ export interface MultiplayerRoomSummary {
   roomId: string;
   roomCode: string;
   roomName: string;
+  gameVersion?: string;
   hostName: string;
   worldName: string;
   worldType: WorldType;
@@ -244,6 +245,7 @@ export interface MultiplayerInvite {
   roomId: string;
   roomCode: string;
   roomName: string;
+  gameVersion?: string;
   fromPlayerId: string;
   fromPublicProfileId?: string;
   fromPlayerName: string;
@@ -272,6 +274,7 @@ export interface CreateRoomOptions {
   region?: string;
   seed?: number;
   characterId?: string;
+  gameVersion?: string;
   worldTime?: AuthoritativeWorldTimeState;
   worldWeather?: AuthoritativeWorldWeatherState;
   savedWorldState?: Partial<RoomWorldSnapshotPayload>;
@@ -281,6 +284,7 @@ export interface JoinRoomOptions {
   roomCodeOrId: string;
   playerName: string;
   characterId?: string;
+  gameVersion?: string;
   password?: string;
   resumeToken?: string;
 }
@@ -289,6 +293,7 @@ export interface MultiplayerConnectOptions {
   roomId: string;
   playerId: string;
   sessionToken: string;
+  gameVersion?: string;
   wsPath?: string;
 }
 
@@ -304,15 +309,24 @@ export type MultiplayerJoinErrorCode =
   | 'GAME_ALREADY_STARTED'
   | 'PASSWORD_REQUIRED'
   | 'INVALID_PASSWORD'
+  | 'VERSION_MISMATCH'
   | 'UNKNOWN';
 
 export class MultiplayerJoinError extends Error {
   public readonly code: MultiplayerJoinErrorCode;
+  public readonly hostVersion?: string;
+  public readonly clientVersion?: string;
 
-  constructor(code: MultiplayerJoinErrorCode, message?: string) {
+  constructor(
+    code: MultiplayerJoinErrorCode,
+    message?: string,
+    details?: { hostVersion?: string; clientVersion?: string },
+  ) {
     super(message || code);
     this.name = 'MultiplayerJoinError';
     this.code = code;
+    this.hostVersion = details?.hostVersion;
+    this.clientVersion = details?.clientVersion;
   }
 }
 
@@ -406,7 +420,13 @@ export type MultiplayerServiceEvent =
   | { type: 'coop-quest-updated'; coopQuest: CoopQuestStateRecord }
   | { type: 'boss-state-updated'; boss: BossEncounterState }
   | { type: 'loot-granted'; loot: LootGrantPayload }
-  | { type: 'error'; code?: string; message: string };
+  | {
+      type: 'error';
+      code?: string;
+      message: string;
+      hostVersion?: string;
+      clientVersion?: string;
+    };
 
 export class MultiplayerServiceUnavailableError extends Error {
   public readonly code = 'MULTIPLAYER_BACKEND_NOT_CONNECTED';

@@ -11,7 +11,10 @@ import {
   UNTAGGED_DEV_GAME_VERSION,
   getBuildVersionInfo,
   getCurrentGameVersion,
+  isClientVersionOlderThanRoom,
   isDevelopmentBuildVersion,
+  isExactGameVersionMatch,
+  normalizeExactGameVersion,
   normalizeReleaseTag,
 } from './shared/gameVersion';
 import {
@@ -313,18 +316,53 @@ async function run(): Promise<void> {
     fs.rmSync(tmpDistRoot, { recursive: true, force: true });
   }
 
-  // 2. Electron LAN server authoritative game version sync
+  // 2. Electron LAN server authoritative game version sync & exact match helpers
   const req = createRequire(import.meta.url);
   const lanServer = req('./electron/lanServer.cjs') as {
     PACKAGE_GAME_VERSION: string;
     getCurrentGameVersion: () => string;
     MINIMUM_SUPPORTED_GAME_VERSION: string;
+    isExactLanGameVersionMatch: (playerVersion: unknown, hostVersion: unknown) => boolean;
   };
   assert.equal(lanServer.getCurrentGameVersion(), CURRENT_GAME_VERSION);
   if (!process.env.GAME_VERSION) {
     assert.equal(lanServer.PACKAGE_GAME_VERSION, buildMeta.gameVersion);
   }
   assert.equal(lanServer.MINIMUM_SUPPORTED_GAME_VERSION, '1.1.24');
+
+  // 3. Strict exact game version compatibility rules
+  assert.equal(normalizeExactGameVersion(' 1.1.35 '), '1.1.35');
+  assert.equal(normalizeExactGameVersion('v1.1.35'), '1.1.35');
+  assert.equal(normalizeExactGameVersion('V1.1.35-dev'), '1.1.35-dev');
+  assert.equal(normalizeExactGameVersion('1.1.35+build.7'), '1.1.35+build.7');
+  assert.equal(normalizeExactGameVersion(''), null);
+  assert.equal(normalizeExactGameVersion('1.1'), null);
+  assert.equal(normalizeExactGameVersion('invalid'), null);
+
+  assert.equal(isExactGameVersionMatch('1.1.35', '1.1.35'), true);
+  assert.equal(isExactGameVersionMatch('v1.1.35', '1.1.35'), true);
+  assert.equal(isExactGameVersionMatch(' 1.1.35 ', 'V1.1.35'), true);
+  assert.equal(isExactGameVersionMatch('1.1.35-dev', '1.1.35-dev'), true);
+
+  assert.equal(isExactGameVersionMatch('1.1.32', '1.1.35'), false);
+  assert.equal(isExactGameVersionMatch('1.1.34', '1.1.35'), false);
+  assert.equal(isExactGameVersionMatch('1.1.36', '1.1.35'), false);
+  assert.equal(isExactGameVersionMatch('1.1.35-dev', '1.1.35'), false);
+  assert.equal(isExactGameVersionMatch('1.1.35+2', '1.1.35'), false);
+  assert.equal(isExactGameVersionMatch('', '1.1.35'), false);
+  assert.equal(isExactGameVersionMatch(null, '1.1.35'), false);
+  assert.equal(isExactGameVersionMatch(undefined, '1.1.35'), false);
+  assert.equal(isExactGameVersionMatch('invalid', 'invalid'), false);
+
+  assert.equal(lanServer.isExactLanGameVersionMatch('v1.1.35', '1.1.35'), true);
+  assert.equal(lanServer.isExactLanGameVersionMatch('1.1.35-dev', '1.1.35'), false);
+  assert.equal(lanServer.isExactLanGameVersionMatch('1.1.34', '1.1.35'), false);
+
+  assert.equal(isClientVersionOlderThanRoom('1.1.32', '1.1.35'), true);
+  assert.equal(isClientVersionOlderThanRoom('1.1.35', '1.1.35'), false);
+  assert.equal(isClientVersionOlderThanRoom('1.1.36', '1.1.35'), false);
+  assert.equal(isClientVersionOlderThanRoom('1.1.35-dev', '1.1.35'), true);
+  assert.equal(isClientVersionOlderThanRoom('1.1.35', '1.1.35-dev'), false);
 
   console.log('ALL VERSION VERIFICATION CHECKS PASSED:', {
     currentGameVersion: CURRENT_GAME_VERSION,

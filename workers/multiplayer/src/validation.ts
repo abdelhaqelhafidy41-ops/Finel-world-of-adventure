@@ -29,6 +29,7 @@ import {
   type WorldWeatherState,
 } from '../../../shared/multiplayerProtocol';
 import { isValidCharacterId } from '../../../shared/characters';
+import { normalizeExactGameVersion } from '../../../shared/gameVersion.ts';
 
 const VALID_TIME_PRESETS = new Set<WorldTimePreset>(['sunrise', 'noon', 'sunset', 'midnight']);
 const VALID_WEATHER_STATES = new Set<WorldWeatherState>([
@@ -54,6 +55,7 @@ export interface ValidatedClientEnvelope {
   ready?: boolean;
   displayName?: string;
   characterId?: string;
+  gameVersion?: string;
   targetPlayerId?: string;
   roomSettings?: UpdateRoomSettingsPayload;
   worldSettingsUpdate?: WorldSettingsUpdatePayload;
@@ -518,7 +520,9 @@ export function validateClientMessage(
       }
     }
   } else if (env.type === 'JOIN_ROOM' || env.type === 'CONNECT') {
-    const payload = env.payload as { displayName?: unknown; characterId?: unknown } | undefined;
+    const payload = env.payload as
+      | { displayName?: unknown; characterId?: unknown; gameVersion?: unknown }
+      | undefined;
     if (payload?.displayName !== undefined) {
       msg.displayName = sanitizeDisplayName(payload.displayName);
     }
@@ -531,6 +535,13 @@ export function validateClientMessage(
         };
       }
       msg.characterId = payload.characterId;
+    }
+    if (payload?.gameVersion !== undefined) {
+      msg.gameVersion =
+        normalizeExactGameVersion(payload.gameVersion) ??
+        (typeof payload.gameVersion === 'string'
+          ? payload.gameVersion.trim().slice(0, 48)
+          : '');
     }
   } else if (env.type === 'PARTY_INVITE') {
     const payload = env.payload as Record<string, unknown> | undefined;

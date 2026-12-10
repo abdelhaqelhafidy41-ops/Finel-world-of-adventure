@@ -53,7 +53,32 @@ function getCurrentGameVersion() {
 
 const PACKAGE_GAME_VERSION = getCurrentGameVersion();
 const MINIMUM_SUPPORTED_GAME_VERSION = '1.1.24';
+const WS_CLOSE_VERSION_MISMATCH = 4009;
 const MAX_LAN_PLAYERS = 4;
+
+function isExactLanGameVersionMatch(playerVersion, roomVersion) {
+  const normalizedPlayer = normalizeLanBuildVersion(playerVersion);
+  const normalizedRoom = normalizeLanBuildVersion(roomVersion);
+  if (!normalizedPlayer || !normalizedRoom) return false;
+  return normalizedPlayer === normalizedRoom;
+}
+
+function buildLanVersionMismatchPayload(clientVersionRaw, hostVersion) {
+  const normalizedClient = normalizeLanBuildVersion(clientVersionRaw);
+  const trimmedRaw = typeof clientVersionRaw === 'string' && clientVersionRaw.trim() ? clientVersionRaw.trim() : null;
+  const displayClient = normalizedClient || trimmedRaw;
+  return {
+    ok: false,
+    accepted: false,
+    error: 'VERSION_MISMATCH',
+    reason: 'VERSION_MISMATCH',
+    hostVersion: hostVersion || null,
+    clientVersion: displayClient,
+    message: hostVersion
+      ? `Version mismatch: host is running ${hostVersion}, player is running ${displayClient || 'unknown'}.`
+      : 'Game version mismatch.',
+  };
+}
 const DEFAULT_LAN_PORT = 41234;
 const DISCOVERY_PORT = 41235;
 const DISCOVERY_MAGIC = 'WOA_LAN_V1';
@@ -808,7 +833,9 @@ function createWsSocketWrapper(rawSocket) {
 }
 
 class OfflineLanServer {
-  constructor() {
+  constructor(options = {}) {
+    const opts = options && typeof options === 'object' ? options : {};
+    this.hostGameVersionOverride = normalizeLanBuildVersion(opts.gameVersion);
     this.httpServer = null;
     this.discoverySocket = null;
     this.timeSyncTimer = null;
@@ -817,6 +844,10 @@ class OfflineLanServer {
     this.sessions = new Map(); // playerId -> { token, ws, player }
     this.chatHistory = [];
     this.seqCounter = 0;
+  }
+
+  getHostGameVersion() {
+    return this.hostGameVersionOverride || getCurrentGameVersion();
   }
 
   materializeWorldTime(now = Date.now()) {
@@ -1954,6 +1985,7 @@ class OfflineLanServer {
       roomId: this.room.roomId,
       roomCode: this.room.roomCode,
       roomName: this.room.roomName,
+      gameVersion: this.room.gameVersion,
       hostId: this.room.hostId,
       hostName: this.room.hostName,
       maxPlayers: MAX_LAN_PLAYERS,
@@ -2311,10 +2343,13 @@ class OfflineLanServer {
       }
     }
 
+    const hostGameVersion = this.getHostGameVersion();
+
     this.room = {
       roomId,
       roomCode,
       roomName,
+      gameVersion: hostGameVersion,
       worldName,
       worldType,
       difficulty,
@@ -2383,7 +2418,7 @@ class OfflineLanServer {
       room: this.buildRoomSnapshot(),
       playerId: hostId,
       sessionToken: hostToken,
-      wsPath: `/api/multiplayer/ws?roomId=${encodeURIComponent(roomId)}&playerId=${encodeURIComponent(hostId)}&token=${encodeURIComponent(hostToken)}`,
+      wsPath: `/api/multiplayer/ws?roomId=${encodeURIComponent(roomId)}&playerId=${encodeURIComponent(hostId)}&token=${encodeURIComponent(hostToken)}&gameVersion=${encodeURIComponent(hostGameVersion)}`,
     };
   }
 
@@ -2403,6 +2438,12 @@ class OfflineLanServer {
       return {
         status: 409,
         body: { ok: false, error: 'ROOM_FULL', message: 'LAN GAME FULL (4 / 4 players).' },
+      };
+    }
+    if (!isExactLanGameVersionMatch(options.gameVersion, this.room.gameVersion)) {
+      return {
+        status: 409,
+        body: buildLanVersionMismatchPayload(options.gameVersion, this.room.gameVersion),
       };
     }
 
@@ -2484,7 +2525,7 @@ class OfflineLanServer {
         room: snap,
         playerId,
         sessionToken: token,
-        wsPath: `/api/multiplayer/ws?roomId=${encodeURIComponent(this.room.roomId)}&playerId=${encodeURIComponent(playerId)}&token=${encodeURIComponent(token)}`,
+        wsPath: `/api/multiplayer/ws?roomId=${encodeURIComponent(this.room.roomId)}&playerId=${encodeURIComponent(playerId)}&token=${encodeURIComponent(token)}&gameVersion=${encodeURIComponent(this.room.gameVersion)}`,
       },
     };
   }
@@ -3009,6 +3050,21 @@ class OfflineLanServer {
 
     switch (msg.type) {
       case 'CONNECT': {
+        if (!isExactLanGameVersionMatch(payload.gameVersion, this.room.gameVersion)) {
+          const mismatch = buildLanVersionMismatchPayload(payload.gameVersion, this.room.gameVersion);
+          this.sendTo(playerId, 'ERROR', {
+            code: 'VERSION_MISMATCH',
+            hostVersion: mismatch.hostVersion,
+            clientVersion: mismatch.clientVersion,
+            message: mismatch.message,
+          });
+          const sess = this.sessions.get(playerId);
+          if (sess && sess.ws && sess.ws.isOpen()) {
+            sess.ws.close(WS_CLOSE_VERSION_MISMATCH, 'VERSION_MISMATCH');
+          }
+          this.removePlayer(playerId, 'version_mismatch');
+          return;
+        }
         if (typeof payload.displayName === 'string' && payload.displayName.trim()) {
           player.displayName = sanitizeText(payload.displayName, 24, player.displayName);
         }
@@ -4965,6 +5021,7 @@ class OfflineLanServer {
           ok: true,
           service: 'world-of-adventure-lan',
           mode: 'offline-lan',
+          gameVersion: this.room ? this.room.gameVersion : this.getHostGameVersion(),
           maxPlayers: MAX_LAN_PLAYERS,
           playerCount: this.room ? this.room.players.size : 0,
           roomCode: this.room ? this.room.roomCode : null,
@@ -5002,6 +5059,13 @@ class OfflineLanServer {
             message: 'LAN GAME FULL (4 / 4 players).',
           });
           return;
+        }
+        if (url.searchParams.has('gameVersion')) {
+          const reqVer = url.searchParams.get('gameVersion');
+          if (!isExactLanGameVersionMatch(reqVer, this.room.gameVersion)) {
+            this.sendJson(res, 409, buildLanVersionMismatchPayload(reqVer, this.room.gameVersion));
+            return;
+          }
         }
         this.sendJson(res, 200, { ok: true, room: this.buildRoomSnapshot() });
         return;
@@ -5047,10 +5111,27 @@ class OfflineLanServer {
       const roomId = url.searchParams.get('roomId') || '';
       const playerId = url.searchParams.get('playerId') || '';
       const token = url.searchParams.get('token') || '';
+      const gameVersion = url.searchParams.get('gameVersion') || '';
       const sess = this.sessions.get(playerId);
 
       if (!this.room || this.room.roomId !== roomId || !sess || sess.token !== token) {
         socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+
+      if (!isExactLanGameVersionMatch(gameVersion, this.room.gameVersion)) {
+        const mismatchBody = JSON.stringify(buildLanVersionMismatchPayload(gameVersion, this.room.gameVersion));
+        socket.write(
+          [
+            'HTTP/1.1 409 Conflict',
+            'Content-Type: application/json; charset=utf-8',
+            `Content-Length: ${Buffer.byteLength(mismatchBody, 'utf8')}`,
+            'Connection: close',
+            '',
+            mismatchBody,
+          ].join('\r\n'),
+        );
         socket.destroy();
         return;
       }
@@ -5145,6 +5226,7 @@ class OfflineLanServer {
           roomId: this.room.roomId,
           roomCode: this.room.roomCode,
           roomName: this.room.roomName,
+          gameVersion: this.room.gameVersion,
           hostName: this.room.hostName,
           worldName: this.room.worldName,
           worldType: this.room.worldType,
@@ -5229,6 +5311,7 @@ function discoverLanHosts(timeoutMs = 1500) {
           const data = JSON.parse(msg.toString('utf8'));
           if (data && data.magic === DISCOVERY_MAGIC && data.type === 'ANNOUNCE' && data.roomId) {
             const hostIp = rinfo.address || data.ip;
+            const announcedVersion = normalizeLanBuildVersion(data.gameVersion);
             found.set(`${hostIp}:${data.port}`, {
               ip: hostIp,
               port: Number(data.port) || DEFAULT_LAN_PORT,
@@ -5237,6 +5320,7 @@ function discoverLanHosts(timeoutMs = 1500) {
               roomId: String(data.roomId),
               roomCode: String(data.roomCode || ''),
               roomName: String(data.roomName || 'World of Adventure'),
+              ...(announcedVersion ? { gameVersion: announcedVersion } : {}),
               hostName: String(data.hostName || 'Host'),
               worldName: String(data.worldName || 'World of Adventure'),
               worldType: ['normal', 'survival', 'adventure', 'creative'].includes(data.worldType)
@@ -5290,4 +5374,6 @@ module.exports = {
   PACKAGE_GAME_VERSION,
   getCurrentGameVersion,
   MINIMUM_SUPPORTED_GAME_VERSION,
+  normalizeLanBuildVersion,
+  isExactLanGameVersionMatch,
 };
