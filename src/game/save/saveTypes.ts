@@ -76,6 +76,7 @@ export interface SavedInventoryState {
   capacity: number;
   slots: SavedInventorySlot[];
   equippedBySlot: Partial<Record<EquipSlot, string>>;
+  weaponHotbar?: Array<number | null>;
 }
 
 export interface SavedQuestActiveEntry {

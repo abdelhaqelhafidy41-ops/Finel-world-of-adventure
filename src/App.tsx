@@ -2427,6 +2427,12 @@ export default function App() {
               onDropSlot={(slotIndex, count) =>
                 engineRef.current?.dropInventorySlot(slotIndex, count)
               }
+              onAssignWeaponHotbar={(slotIndex, hotbarIndex) =>
+                engineRef.current?.assignWeaponToHotbar(slotIndex, hotbarIndex)
+              }
+              onRemoveWeaponHotbar={(hotbarIndex) =>
+                engineRef.current?.removeWeaponFromHotbar(hotbarIndex)
+              }
               onCraftRecipe={(recipeId) => engineRef.current?.craftRecipe(recipeId)}
               onClose={() => setActiveModal('none')}
             />

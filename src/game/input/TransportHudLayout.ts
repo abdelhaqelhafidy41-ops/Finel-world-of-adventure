@@ -10,6 +10,7 @@ import {
   type ResolvedControlBox,
   type SafeAreaRect,
 } from './MobileLayoutStore';
+import { computeWeaponHudPlacement } from './WeaponHudLayout';
 
 export interface LayoutBox {
   left: number;
@@ -251,22 +252,18 @@ export function computeTransportHudPlacement(
         return { left: right - w, top, right, bottom: top + h, width: w, height: h };
       })();
 
-  // Estimate Weapon HUD box
-  const weaponHudBox: LayoutBox = isPortrait
-    ? (() => {
-        const left = Math.max(10, Math.round(safeRect.insets.left));
-        const bottom = viewportHeight - Math.max(10, Math.round(safeRect.insets.bottom));
-        const w = Math.round(Math.min(164, viewportWidth * 0.46));
-        const h = 90;
-        return { left, top: bottom - h, right: left + w, bottom, width: w, height: h };
-      })()
-    : (() => {
-        const bottom = viewportHeight - Math.max(12, Math.round(safeRect.insets.bottom));
-        const w = 196;
-        const h = 88;
-        const left = Math.round(viewportWidth * 0.5 - w * 0.5);
-        return { left, top: bottom - h, right: left + w, bottom, width: w, height: h };
-      })();
+  // Compute exact Weapon HUD box using shared non-overlapping layout solver
+  const weaponHudBox: LayoutBox = computeWeaponHudPlacement({
+    viewportWidth,
+    viewportHeight,
+    safeRect,
+    showMobileControls,
+    isPortrait,
+    mobileSettings: effSettings,
+    collapsed: false,
+    hasEquippedDurability: true,
+    hasEquippedRangedArrows: false,
+  }).box;
 
   const veryCompact = isPortrait ? viewportWidth < 380 : viewportHeight < 380 || viewportWidth < 680;
   const estHeight = estimateTransportCardHeight(transport, true, veryCompact);

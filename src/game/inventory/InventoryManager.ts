@@ -1,13 +1,14 @@
 import { ItemManager } from './ItemManager';
-import type {
-  CraftingIngredient,
-  EquipSlot,
-  EquippedItemStatTotals,
-  InventorySlotState,
-  InventorySlotView,
-  InventorySnapshot,
-  ItemDefinition,
-  ToolKind,
+import {
+  WEAPON_HOTBAR_SIZE,
+  type CraftingIngredient,
+  type EquipSlot,
+  type EquippedItemStatTotals,
+  type InventorySlotState,
+  type InventorySlotView,
+  type InventorySnapshot,
+  type ItemDefinition,
+  type ToolKind,
 } from './inventoryTypes';
 import type { SavedInventoryState } from '../save/saveTypes';
 
@@ -73,12 +74,14 @@ export class InventoryManager {
   private readonly baseCapacity: number;
   private readonly maxCapacityLimit: number;
   private readonly slots: Array<InventorySlotState | null>;
+  private readonly weaponHotbar: Array<number | null>;
 
   constructor(itemManager = new ItemManager(), capacity = 32) {
     this.itemManager = itemManager;
     this.baseCapacity = Math.max(1, capacity);
     this.maxCapacityLimit = Math.max(48, this.baseCapacity + 16);
     this.slots = new Array<InventorySlotState | null>(this.maxCapacityLimit).fill(null);
+    this.weaponHotbar = new Array<number | null>(WEAPON_HOTBAR_SIZE).fill(null);
   }
 
   public get capacity(): number {
@@ -167,6 +170,9 @@ export class InventoryManager {
           equipped: false,
           ...(maxDur !== undefined ? { durability: dur, maxDurability: maxDur } : {}),
         };
+        if (def.category === 'weapon') {
+          this.autoAssignWeaponSlotToHotbar(i);
+        }
         remaining -= add;
       }
     }
@@ -187,6 +193,10 @@ export class InventoryManager {
       if (slot.count <= 0) {
         this.slots[i] = null;
       }
+    }
+
+    if (remaining < count) {
+      this.sanitizeWeaponHotbar();
     }
 
     return count - remaining;
@@ -473,6 +483,7 @@ export class InventoryManager {
     slot.count -= dropQty;
     if (slot.count <= 0) {
       this.slots[slotIndex] = null;
+      this.sanitizeWeaponHotbar();
     } else if (slot.equipped && slot.count === 0) {
       slot.equipped = false;
     }
@@ -557,6 +568,7 @@ export class InventoryManager {
 
     if (next <= 0) {
       this.slots[slot.slotIndex] = null;
+      this.sanitizeWeaponHotbar();
       return {
         damaged: true,
         brokenItemName: def.name,
@@ -604,6 +616,152 @@ export class InventoryManager {
       });
     }
     return result;
+  }
+
+  private isWeaponSlotIndex(slotIndex: number | null | undefined): slotIndex is number {
+    if (
+      typeof slotIndex !== 'number' ||
+      !Number.isInteger(slotIndex) ||
+      slotIndex < 0 ||
+      slotIndex >= this.slots.length
+    ) {
+      return false;
+    }
+    const slot = this.slots[slotIndex];
+    if (!slot || slot.count <= 0) return false;
+    const def = this.itemManager.getItem(slot.itemId);
+    return Boolean(def && def.category === 'weapon');
+  }
+
+  private sanitizeWeaponHotbar(): void {
+    const seen = new Set<number>();
+    for (let h = 0; h < WEAPON_HOTBAR_SIZE; h++) {
+      const idx = this.weaponHotbar[h];
+      if (this.isWeaponSlotIndex(idx) && !seen.has(idx)) {
+        seen.add(idx);
+        this.weaponHotbar[h] = idx;
+      } else {
+        this.weaponHotbar[h] = null;
+      }
+    }
+  }
+
+  private autoAssignWeaponSlotToHotbar(slotIndex: number): void {
+    this.sanitizeWeaponHotbar();
+    if (!this.isWeaponSlotIndex(slotIndex)) return;
+    if (this.weaponHotbar.includes(slotIndex)) return;
+    const emptyIdx = this.weaponHotbar.findIndex((entry) => entry === null);
+    if (emptyIdx !== -1) {
+      this.weaponHotbar[emptyIdx] = slotIndex;
+    }
+  }
+
+  public getWeaponHotbarAssignments(): Array<number | null> {
+    this.sanitizeWeaponHotbar();
+    return [...this.weaponHotbar];
+  }
+
+  public getHotbarSlotForInventorySlot(slotIndex: number): number | null {
+    this.sanitizeWeaponHotbar();
+    const idx = this.weaponHotbar.indexOf(slotIndex);
+    return idx >= 0 ? idx : null;
+  }
+
+  public getWeaponHotbarSlots(): Array<InventorySlotView | null> {
+    this.sanitizeWeaponHotbar();
+    return this.weaponHotbar.map((slotIndex) => {
+      if (slotIndex === null) return null;
+      const slot = this.slots[slotIndex];
+      if (!slot) return null;
+      const def = this.itemManager.getItem(slot.itemId);
+      if (!def || def.category !== 'weapon') return null;
+      return {
+        slotIndex: slot.slotIndex,
+        itemId: slot.itemId,
+        count: slot.count,
+        equipped: slot.equipped,
+        durability: slot.durability ?? def.maxDurability,
+        maxDurability: slot.maxDurability ?? def.maxDurability,
+        definition: def,
+      };
+    });
+  }
+
+  public assignWeaponToHotbar(
+    slotIndex: number,
+    hotbarIndex: number,
+  ): {
+    ok: boolean;
+    swappedFromHotbarIndex?: number | null;
+    replacedSlotIndex?: number | null;
+  } {
+    if (
+      !Number.isInteger(hotbarIndex) ||
+      hotbarIndex < 0 ||
+      hotbarIndex >= WEAPON_HOTBAR_SIZE
+    ) {
+      return { ok: false };
+    }
+    this.sanitizeWeaponHotbar();
+    if (!this.isWeaponSlotIndex(slotIndex)) {
+      return { ok: false };
+    }
+
+    const existingIdx = this.weaponHotbar.indexOf(slotIndex);
+    if (existingIdx === hotbarIndex) {
+      return { ok: true, swappedFromHotbarIndex: null, replacedSlotIndex: null };
+    }
+
+    const previousTarget = this.weaponHotbar[hotbarIndex];
+    if (existingIdx !== -1) {
+      this.weaponHotbar[existingIdx] = previousTarget;
+      this.weaponHotbar[hotbarIndex] = slotIndex;
+      return {
+        ok: true,
+        swappedFromHotbarIndex: existingIdx,
+        replacedSlotIndex: previousTarget,
+      };
+    }
+
+    this.weaponHotbar[hotbarIndex] = slotIndex;
+    return {
+      ok: true,
+      swappedFromHotbarIndex: null,
+      replacedSlotIndex: previousTarget,
+    };
+  }
+
+  public swapWeaponHotbarSlots(fromIndex: number, toIndex: number): boolean {
+    if (
+      !Number.isInteger(fromIndex) ||
+      !Number.isInteger(toIndex) ||
+      fromIndex < 0 ||
+      fromIndex >= WEAPON_HOTBAR_SIZE ||
+      toIndex < 0 ||
+      toIndex >= WEAPON_HOTBAR_SIZE
+    ) {
+      return false;
+    }
+    this.sanitizeWeaponHotbar();
+    if (fromIndex === toIndex) return true;
+    const tmp = this.weaponHotbar[fromIndex];
+    this.weaponHotbar[fromIndex] = this.weaponHotbar[toIndex];
+    this.weaponHotbar[toIndex] = tmp;
+    return true;
+  }
+
+  public removeWeaponFromHotbar(hotbarIndex: number): boolean {
+    if (
+      !Number.isInteger(hotbarIndex) ||
+      hotbarIndex < 0 ||
+      hotbarIndex >= WEAPON_HOTBAR_SIZE
+    ) {
+      return false;
+    }
+    this.sanitizeWeaponHotbar();
+    if (this.weaponHotbar[hotbarIndex] === null) return false;
+    this.weaponHotbar[hotbarIndex] = null;
+    return true;
   }
 
   public equipItemById(itemId: string): UseSlotResult {
@@ -676,6 +834,7 @@ export class InventoryManager {
       slots: views,
       equippedBySlot,
       bonuses: this.getEquippedBonuses(),
+      weaponHotbar: this.getWeaponHotbarAssignments(),
     };
   }
 
@@ -708,6 +867,7 @@ export class InventoryManager {
       capacity: this.getEffectiveCapacity(),
       slots,
       equippedBySlot,
+      weaponHotbar: this.getWeaponHotbarAssignments(),
     };
   }
 
@@ -715,6 +875,7 @@ export class InventoryManager {
     for (let i = 0; i < this.slots.length; i++) {
       this.slots[i] = null;
     }
+    this.weaponHotbar.fill(null);
 
     const equippedSlotsSeen = new Set<EquipSlot>();
     for (const saved of state.slots) {
@@ -744,6 +905,26 @@ export class InventoryManager {
         equipped: shouldEquip,
         ...(maxDur !== undefined ? { durability: dur, maxDurability: maxDur } : {}),
       };
+    }
+
+    if (Array.isArray(state.weaponHotbar)) {
+      const seen = new Set<number>();
+      for (let h = 0; h < WEAPON_HOTBAR_SIZE; h++) {
+        const rawIdx = state.weaponHotbar[h];
+        if (this.isWeaponSlotIndex(rawIdx) && !seen.has(rawIdx)) {
+          seen.add(rawIdx);
+          this.weaponHotbar[h] = rawIdx;
+        } else {
+          this.weaponHotbar[h] = null;
+        }
+      }
+    } else {
+      // Legacy saves without explicit hotbar assignments: populate up to 4 owned weapons
+      const ownedWeapons = this.getOwnedWeaponSlots();
+      const ordered = [...ownedWeapons].sort((a, b) => Number(b.equipped) - Number(a.equipped));
+      for (let h = 0; h < Math.min(WEAPON_HOTBAR_SIZE, ordered.length); h++) {
+        this.weaponHotbar[h] = ordered[h].slotIndex;
+      }
     }
   }
 }

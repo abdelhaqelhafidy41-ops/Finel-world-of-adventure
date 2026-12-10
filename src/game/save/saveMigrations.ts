@@ -274,6 +274,17 @@ export function migrateSaveData(
         .filter((s) => s.itemId.length > 0)
     : [];
 
+  const hasWeaponHotbar = Array.isArray(invRaw.weaponHotbar);
+  const weaponHotbarArray: Array<number | null> | undefined = hasWeaponHotbar
+    ? Array.from({ length: 4 }, (_, idx) => {
+        const rawEntry = (invRaw.weaponHotbar as unknown[])[idx];
+        if (typeof rawEntry === 'number' && Number.isFinite(rawEntry) && rawEntry >= 0) {
+          return Math.floor(rawEntry);
+        }
+        return null;
+      })
+    : undefined;
+
   const activeQuestsArray = Array.isArray(questsRaw?.active)
     ? questsRaw.active
         .filter((q): q is Record<string, unknown> => isRecord(q))
@@ -825,6 +836,7 @@ export function migrateSaveData(
       equippedBySlot: isRecord(invRaw.equippedBySlot)
         ? (invRaw.equippedBySlot as SaveGameData['inventory']['equippedBySlot'])
         : {},
+      ...(weaponHotbarArray ? { weaponHotbar: weaponHotbarArray } : {}),
     },
     quests: {
       active: activeQuestsArray,

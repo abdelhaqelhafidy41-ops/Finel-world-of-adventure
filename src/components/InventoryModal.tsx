@@ -5,11 +5,13 @@ import {
   Lock,
   ScrollText,
   Shield,
+  Swords,
   Trash2,
   X,
 } from 'lucide-react';
-import type {
-  CraftingLockReason,
+import {
+  WEAPON_HOTBAR_SIZE,
+  type CraftingLockReason,
   CraftingRecipe,
   CraftingRecipeView,
   CraftingStationType,
@@ -38,6 +40,8 @@ interface InventoryModalProps {
   lang: Language;
   onUseSlot: (slotIndex: number) => void;
   onDropSlot: (slotIndex: number, count?: number) => void;
+  onAssignWeaponHotbar?: (slotIndex: number, hotbarIndex: number) => void;
+  onRemoveWeaponHotbar?: (hotbarIndex: number) => void;
   onCraftRecipe?: (recipeId: string) => void;
   onClose: () => void;
 }
@@ -85,6 +89,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   lang,
   onUseSlot,
   onDropSlot,
+  onAssignWeaponHotbar,
+  onRemoveWeaponHotbar,
   onCraftRecipe,
   onClose,
 }) => {
@@ -125,6 +131,27 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     snapshot.slots[selectedSlotIdx] ??
     snapshot.slots.find((s) => s !== null) ??
     null;
+
+  const weaponHotbar = useMemo<Array<number | null>>(() => {
+    const raw = snapshot.weaponHotbar ?? [];
+    return Array.from({ length: WEAPON_HOTBAR_SIZE }, (_, h) => {
+      const idx = raw[h];
+      if (typeof idx === 'number' && snapshot.slots[idx]?.definition.category === 'weapon') {
+        return idx;
+      }
+      return null;
+    });
+  }, [snapshot.weaponHotbar, snapshot.slots]);
+
+  const hotbarByInventorySlot = useMemo(() => {
+    const map = new Map<number, number>();
+    weaponHotbar.forEach((invSlotIdx, hIdx) => {
+      if (invSlotIdx !== null && !map.has(invSlotIdx)) {
+        map.set(invSlotIdx, hIdx);
+      }
+    });
+    return map;
+  }, [weaponHotbar]);
 
   const getItemName = (slot: InventorySlotView) =>
     isRtl ? slot.definition.nameAr : slot.definition.name;
@@ -530,6 +557,83 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
               </div>
             </div>
 
+            {/* 4-Slot Weapon Hotbar Overview */}
+            <div
+              className="mb-4 p-3 rounded-xl bg-[#14231b] border border-[#263c2f]"
+              data-testid="inventory-hotbar-overview"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <div className="flex items-center gap-1.5">
+                  <Swords className="w-3.5 h-3.5 text-[#e5a93c]" />
+                  <span className="text-xs font-semibold text-[#e6efe4]">
+                    {t.weaponHotbarTitle}
+                  </span>
+                </div>
+                <span className="text-[10px] text-[#9cb0a0]">
+                  {t.weaponHotbarManageHint}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {weaponHotbar.map((invSlotIdx, hIdx) => {
+                  const occupant =
+                    invSlotIdx !== null ? snapshot.slots[invSlotIdx] ?? null : null;
+                  return (
+                    <div
+                      key={`hotbar-overview-${hIdx}`}
+                      data-testid={`inventory-hotbar-slot-${hIdx}`}
+                      className={`px-2 py-1.5 rounded-lg border flex items-center justify-between gap-1.5 transition-colors ${
+                        occupant
+                          ? occupant.equipped
+                            ? 'bg-[#21382b] border-[#e5a93c]/75'
+                            : 'bg-[#1a2f23] border-[#325140]'
+                          : 'bg-[#111e17] border-dashed border-[#24392d] text-[#6d8274]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (occupant) setSelectedSlotIdx(occupant.slotIndex);
+                        }}
+                        disabled={!occupant}
+                        className={`flex items-center gap-2 min-w-0 flex-1 text-start ${
+                          occupant ? 'cursor-pointer' : 'cursor-default'
+                        }`}
+                      >
+                        <span className="font-mono-num text-[10px] font-bold text-[#e5a93c] shrink-0">
+                          {hIdx + 1}
+                        </span>
+                        <div className="w-6 h-6 rounded-md bg-[#0f1b15] border border-white/10 flex items-center justify-center shrink-0">
+                          {occupant ? (
+                            <ModAwareItemIcon
+                              icon={occupant.definition.icon}
+                              className="w-3.5 h-3.5"
+                            />
+                          ) : (
+                            <Swords className="w-3 h-3 opacity-25" />
+                          )}
+                        </div>
+                        <span className="text-[11px] font-medium truncate text-[#eef4eb]">
+                          {occupant ? getItemName(occupant) : t.weaponHotbarEmpty}
+                        </span>
+                      </button>
+                      {occupant && onRemoveWeaponHotbar && (
+                        <button
+                          type="button"
+                          data-testid={`inventory-hotbar-overview-remove-${hIdx}`}
+                          onClick={() => onRemoveWeaponHotbar(hIdx)}
+                          aria-label={t.removeFromHotbar}
+                          title={t.removeFromHotbar}
+                          className="p-1 rounded bg-[#271b19] hover:bg-[#3a2421] border border-[#5e3731] text-[#f2b3aa] cursor-pointer shrink-0"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Category Filter Tabs */}
             <div className="flex flex-wrap gap-1.5 mb-3.5">
               {CATEGORY_TABS.map((cat) => (
@@ -565,6 +669,9 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                       const slot = snapshot.slots[slotIdx];
                       const isSelected = selectedSlot?.slotIndex === slotIdx;
                       const isQuest = slot?.definition.category === 'quest';
+                      const assignedHotbarIdx = slot
+                        ? hotbarByInventorySlot.get(slot.slotIndex)
+                        : undefined;
                       const durPct =
                         slot?.maxDurability && slot.durability !== undefined
                           ? Math.max(0, Math.min(100, (slot.durability / slot.maxDurability) * 100))
@@ -600,6 +707,15 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                               {slot.count > 1 && (
                                 <span className="absolute top-1 end-1 px-1 py-0.5 rounded bg-[#0c1510]/90 border border-white/15 font-mono-num text-[10px] font-bold text-[#f4f7f0] leading-none">
                                   ×{slot.count}
+                                </span>
+                              )}
+
+                              {assignedHotbarIdx !== undefined && (
+                                <span
+                                  data-testid={`inventory-slot-hotbar-${slotIdx}`}
+                                  className="absolute top-1 end-1 px-1 py-0.5 rounded bg-[#15291f] border border-[#e5a93c]/75 text-[#f7d88c] font-mono-num text-[9px] font-bold leading-none"
+                                >
+                                  {assignedHotbarIdx + 1}
                                 </span>
                               )}
 
@@ -746,6 +862,87 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                             )}
                         </div>
                       )}
+
+                      {/* Weapon Hotbar Slot Assignment (1–4) */}
+                      {selectedSlot.definition.category === 'weapon' &&
+                        onAssignWeaponHotbar && (
+                          <div
+                            className="p-2.5 rounded-lg bg-[#121f18] border border-[#243b2e] mb-3"
+                            data-testid="inventory-weapon-hotbar-controls"
+                          >
+                            <div className="flex items-center justify-between gap-2 mb-2">
+                              <span className="text-[11px] font-semibold text-[#e6efe4]">
+                                {t.weaponHotbarTitle}
+                              </span>
+                              {hotbarByInventorySlot.has(selectedSlot.slotIndex) && (
+                                <span className="text-[10px] font-semibold text-[#e5a93c]">
+                                  {t.assignedToHotbarSlot(
+                                    (hotbarByInventorySlot.get(selectedSlot.slotIndex) ?? 0) + 1,
+                                  )}
+                                </span>
+                              )}
+                            </div>
+                            <div className="space-y-1.5">
+                              {weaponHotbar.map((invIdx, hIdx) => {
+                                const isHere = invIdx === selectedSlot.slotIndex;
+                                const occupant =
+                                  invIdx !== null ? snapshot.slots[invIdx] ?? null : null;
+                                const alreadyInOtherSlot =
+                                  hotbarByInventorySlot.has(selectedSlot.slotIndex) &&
+                                  !isHere;
+
+                                return (
+                                  <div
+                                    key={`inspector-hotbar-${hIdx}`}
+                                    className={`flex items-center justify-between gap-2 px-2 py-1 rounded-md border text-[11px] ${
+                                      isHere
+                                        ? 'bg-[#20382b] border-[#e5a93c]/70'
+                                        : 'bg-[#16261d] border-[#263c2f]'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span className="font-mono-num font-bold text-[#e5a93c] shrink-0">
+                                        {hIdx + 1}
+                                      </span>
+                                      <span className="truncate text-[#d9e4d7]">
+                                        {occupant
+                                          ? getItemName(occupant)
+                                          : t.weaponHotbarEmpty}
+                                      </span>
+                                    </div>
+                                    {isHere ? (
+                                      onRemoveWeaponHotbar && (
+                                        <button
+                                          type="button"
+                                          data-testid={`hotbar-remove-${hIdx}`}
+                                          onClick={() => onRemoveWeaponHotbar(hIdx)}
+                                          className="px-2 py-0.5 rounded bg-[#2c1d1a] hover:bg-[#3e2723] border border-[#683a33] text-[#f5bdb6] text-[10px] font-semibold cursor-pointer shrink-0"
+                                        >
+                                          {t.removeFromHotbar}
+                                        </button>
+                                      )
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        data-testid={`hotbar-assign-${hIdx}`}
+                                        onClick={() =>
+                                          onAssignWeaponHotbar(selectedSlot.slotIndex, hIdx)
+                                        }
+                                        className="px-2 py-0.5 rounded bg-[#1d3427] hover:bg-[#284736] border border-[#3a634b] text-[#e5f2e6] text-[10px] font-semibold cursor-pointer shrink-0"
+                                      >
+                                        {alreadyInOtherSlot
+                                          ? t.swapHotbarSlot
+                                          : occupant
+                                            ? t.replaceHotbarSlot
+                                            : t.assignToHotbar}
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
                     </div>
 
                     {/* Actions */}

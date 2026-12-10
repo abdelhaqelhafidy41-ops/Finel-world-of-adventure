@@ -345,6 +345,7 @@ export interface PlayerHudSnapshot {
   equippedWeapon?: WeaponSlotHudView | null;
   weaponCooldownRatio?: number;
   ownedWeapons?: WeaponSlotHudView[];
+  weaponHotbarSlots?: Array<WeaponSlotHudView | null>;
   timeSnapshot?: TimeSnapshot;
   weatherSnapshot?: WeatherSnapshot;
   isSleeping?: boolean;

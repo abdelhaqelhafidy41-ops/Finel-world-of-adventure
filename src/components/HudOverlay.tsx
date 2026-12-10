@@ -45,6 +45,8 @@ import {
   measureSafeAreaRect,
 } from '../game/input/MobileLayoutStore';
 import { computeTransportHudPlacement } from '../game/input/TransportHudLayout';
+import { computeWeaponHudPlacement } from '../game/input/WeaponHudLayout';
+import { WEAPON_HOTBAR_SIZE } from '../game/inventory/inventoryTypes';
 import {
   formatActionHint,
   formatInteractPromptParts,
@@ -218,6 +220,33 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     }
   }, [hudPanelCollapsed]);
 
+  const [weaponPanelCollapsed, setWeaponPanelCollapsed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      const saved = window.localStorage.getItem('woa_weapon_hud_collapsed_v1');
+      if (saved === 'true') return true;
+      if (saved === 'false') return false;
+    } catch {
+      // Ignore storage access errors
+    }
+    return false;
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'woa_weapon_hud_collapsed_v1',
+        weaponPanelCollapsed ? 'true' : 'false',
+      );
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [weaponPanelCollapsed]);
+
+  const toggleWeaponPanelCollapsed = () => {
+    setWeaponPanelCollapsed((prev) => !prev);
+  };
+
   const toggleHudPanelCollapsed = () => {
     setHudPanelCollapsed((prev) => !prev);
   };
@@ -240,6 +269,43 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       controllerSnapshot?.anyControllerConnected &&
       onToggleHideTouchWithController,
   );
+
+  const weaponHudPlacement = useMemo(() => {
+    const safeRect = measureSafeAreaRect();
+    return computeWeaponHudPlacement({
+      viewportWidth: vpWidth,
+      viewportHeight: vpHeight,
+      safeRect,
+      showMobileControls,
+      isPortrait,
+      mobileSettings,
+      collapsed: weaponPanelCollapsed,
+      hasEquippedDurability: Boolean(
+        hud.equippedWeapon?.maxDurability &&
+          hud.equippedWeapon.durability !== undefined,
+      ),
+      hasEquippedRangedArrows: Boolean(hud.equippedWeapon?.isRanged),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    vpWidth,
+    vpHeight,
+    orientation,
+    isPortrait,
+    showMobileControls,
+    mobileSettings,
+    weaponPanelCollapsed,
+    hud.equippedWeapon?.maxDurability,
+    hud.equippedWeapon?.durability,
+    hud.equippedWeapon?.isRanged,
+  ]);
+
+  const fixedWeaponHotbarSlots = useMemo<Array<WeaponSlotHudView | null>>(() => {
+    const source = hud.weaponHotbarSlots
+      ? hud.weaponHotbarSlots
+      : (hud.ownedWeapons ?? []).slice(0, WEAPON_HOTBAR_SIZE);
+    return Array.from({ length: WEAPON_HOTBAR_SIZE }, (_, idx) => source[idx] ?? null);
+  }, [hud.weaponHotbarSlots, hud.ownedWeapons]);
 
   const transportPlacement = useMemo(() => {
     const safeRect = measureSafeAreaRect();
@@ -2502,143 +2568,203 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       )}
 
-      {/* Modular Weapon Loadout & Cooldown HUD */}
-      {!hud.buildMode?.active && (
-      <div
-        dir={isRtl ? 'rtl' : 'ltr'}
-        data-testid="weapon-hud"
-        className={`${
-          customizeMode ? 'pointer-events-none' : 'pointer-events-auto'
-        } absolute rounded-xl bg-[#0d1712]/86 border border-white/14 shadow-lg ${
-          isPortraitMobile
-            ? 'w-[min(164px,46vw)] px-2 py-1.5'
-            : showMobileControls
-              ? 'px-2.5 py-2 min-w-[180px] -translate-x-1/2'
-              : 'px-3 py-2.5 min-w-[238px]'
-        }`}
-        style={
-          isPortraitMobile
-            ? {
-                bottom: 'max(10px, env(safe-area-inset-bottom, 0px))',
-                left: 'max(10px, env(safe-area-inset-left, 0px))',
-              }
-            : showMobileControls
-              ? {
-                  bottom: 'max(12px, env(safe-area-inset-bottom, 0px))',
-                  left: '50%',
-                }
-              : {
-                  bottom: 'max(14px, env(safe-area-inset-bottom, 0px))',
-                  right: 'max(14px, env(safe-area-inset-right, 0px))',
-                }
-        }
-      >
-        <div className="flex items-center justify-between gap-3 mb-1.5">
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-[#f3f7f0] truncate">
-              {hud.equippedWeapon
-                ? isRtl
-                  ? hud.equippedWeapon.nameAr
-                  : hud.equippedWeapon.name
-                : t.unarmedLabel}
-            </div>
-            <div className="text-[10px] font-mono-num text-[#a8bca9]">
-              {hud.equippedWeapon
-                ? `${hud.equippedWeapon.damage} ${t.damageShort} · ${hud.equippedWeapon.cooldown.toFixed(2)}s ${t.cooldownShort}`
-                : `9 ${t.damageShort} · 0.38s ${t.cooldownShort}`}
-            </div>
-            {hud.equippedWeapon?.isRanged && (
+      {/* Fixed 4-Slot Weapon Loadout & Cooldown HUD */}
+      {!hud.buildMode?.active && (() => {
+        const isWeaponHudCompact =
+          weaponPanelCollapsed || weaponHudPlacement.forceCompactStats;
+        return (
+        <div
+          dir={isRtl ? 'rtl' : 'ltr'}
+          data-testid="weapon-hud"
+          data-collapsed={isWeaponHudCompact ? 'true' : 'false'}
+          className={`${
+            customizeMode ? 'pointer-events-none' : 'pointer-events-auto'
+          } absolute rounded-xl bg-[#0d1712]/88 border border-white/14 shadow-lg overflow-hidden ${
+            isWeaponHudCompact
+              ? showMobileControls
+                ? 'px-1.5 py-1'
+                : 'px-2.5 py-1.5'
+              : isPortraitMobile
+                ? 'px-2 py-1.5'
+                : showMobileControls
+                  ? 'px-2 py-1.5'
+                  : 'px-3 py-2.5'
+          }`}
+          style={weaponHudPlacement.style}
+        >
+          {/* Header Row: Weapon Info + Remove + Collapse/Expand Toggle */}
+          <div
+            className={`flex items-center justify-between gap-1.5 ${
+              isWeaponHudCompact ? 'mb-1' : 'mb-1.5'
+            }`}
+          >
+            <div className="min-w-0 flex-1">
               <div
-                data-testid="weapon-arrow-count"
-                className={`text-[10px] font-medium mt-0.5 ${
-                  hud.worldType !== 'creative' && (hud.arrowCount ?? 0) <= 0
-                    ? 'text-[#f87171]'
-                    : 'text-[#d9e7d6]'
-                }`}
+                className={`${
+                  isWeaponHudCompact ? 'text-[11px]' : 'text-xs'
+                } font-semibold text-[#f3f7f0] truncate`}
               >
-                {hud.worldType !== 'creative' && (hud.arrowCount ?? 0) <= 0
-                  ? t.bowNoArrowsShort
-                  : `${t.arrowsLabel}: ${hud.worldType === 'creative' ? '∞' : (hud.arrowCount ?? 0)}`}
+                {hud.equippedWeapon
+                  ? isRtl
+                    ? hud.equippedWeapon.nameAr
+                    : hud.equippedWeapon.name
+                  : t.unarmedLabel}
               </div>
-            )}
+
+              {!isWeaponHudCompact && (
+                <>
+                  <div className="text-[10px] font-mono-num text-[#a8bca9] truncate">
+                    {hud.equippedWeapon
+                      ? `${hud.equippedWeapon.damage} ${t.damageShort} · ${hud.equippedWeapon.cooldown.toFixed(2)}s ${t.cooldownShort}`
+                      : `9 ${t.damageShort} · 0.38s ${t.cooldownShort}`}
+                  </div>
+                  {hud.equippedWeapon?.isRanged && (
+                    <div
+                      data-testid="weapon-arrow-count"
+                      className={`text-[10px] font-medium mt-0.5 truncate ${
+                        hud.worldType !== 'creative' && (hud.arrowCount ?? 0) <= 0
+                          ? 'text-[#f87171]'
+                          : 'text-[#d9e7d6]'
+                      }`}
+                    >
+                      {hud.worldType !== 'creative' && (hud.arrowCount ?? 0) <= 0
+                        ? t.bowNoArrowsShort
+                        : `${t.arrowsLabel}: ${hud.worldType === 'creative' ? '∞' : (hud.arrowCount ?? 0)}`}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              {hud.equippedWeapon && onUnequipWeapon && (
+                <button
+                  type="button"
+                  data-testid="weapon-unequip-btn"
+                  onClick={onUnequipWeapon}
+                  className={`${
+                    isWeaponHudCompact ? 'px-1.5 py-0.5' : 'px-2 py-1'
+                  } rounded-md bg-[#1a2921] hover:bg-[#24392e] border border-white/12 text-[10px] font-medium text-[#d7e2d5] cursor-pointer shrink-0`}
+                  title={t.unequipItem}
+                >
+                  {t.unequipShort}
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-testid="weapon-hud-collapse-btn"
+                onClick={toggleWeaponPanelCollapsed}
+                aria-expanded={!weaponPanelCollapsed}
+                aria-label={
+                  weaponPanelCollapsed ? t.expandWeaponBar : t.collapseWeaponBar
+                }
+                title={
+                  weaponPanelCollapsed ? t.expandWeaponBar : t.collapseWeaponBar
+                }
+                className="p-1 rounded-md bg-[#1a2921] hover:bg-[#24392e] border border-white/12 text-[#d7e2d5] flex items-center justify-center cursor-pointer shrink-0"
+              >
+                {weaponPanelCollapsed ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
           </div>
 
-          {hud.equippedWeapon && onUnequipWeapon && (
-            <button
-              type="button"
-              data-testid="weapon-unequip-btn"
-              onClick={onUnequipWeapon}
-              className="px-2 py-1 rounded-md bg-[#1a2921] hover:bg-[#24392e] border border-white/12 text-[10px] font-medium text-[#d7e2d5] cursor-pointer shrink-0"
-              title={t.unequipItem}
-            >
-              {t.unequipShort}
-            </button>
-          )}
-        </div>
-
-        {/* Attack Cooldown Bar */}
-        <div className="h-1 rounded-full bg-[#1a2a21] overflow-hidden mb-1.5">
-          <div
-            className="h-full bg-[#e5a93c] transition-[width] duration-75 ease-linear"
-            style={{
-              width: `${Math.round((1 - (hud.weaponCooldownRatio ?? 0)) * 100)}%`,
-            }}
-          />
-        </div>
-
-        {/* Equipped Weapon Durability */}
-        {hud.equippedWeapon?.maxDurability &&
-          hud.equippedWeapon.durability !== undefined && (
-            <div className="flex items-center gap-2 mb-2">
-              <div className="flex-1 h-1 rounded-full bg-[#1a2a21] overflow-hidden">
-                <div
-                  className={`h-full transition-[width] duration-150 ${
-                    hud.equippedWeapon.durability / hud.equippedWeapon.maxDurability < 0.25
-                      ? 'bg-[#e05a47]'
-                      : 'bg-[#7cd6b8]'
-                  }`}
-                  style={{
-                    width: `${Math.max(
-                      0,
-                      Math.min(
-                        100,
-                        (hud.equippedWeapon.durability / hud.equippedWeapon.maxDurability) *
-                          100,
-                      ),
-                    )}%`,
-                  }}
-                />
-              </div>
-              <span className="font-mono-num text-[9px] text-[#9fb5a3]">
-                {hud.equippedWeapon.durability}/{hud.equippedWeapon.maxDurability}
-              </span>
+          {/* Attack Cooldown Bar (Expanded only) */}
+          {!isWeaponHudCompact && (
+            <div className="h-1 rounded-full bg-[#1a2a21] overflow-hidden mb-1.5">
+              <div
+                className="h-full bg-[#e5a93c] transition-[width] duration-75 ease-linear"
+                style={{
+                  width: `${Math.round((1 - (hud.weaponCooldownRatio ?? 0)) * 100)}%`,
+                }}
+              />
             </div>
           )}
 
-        {/* Owned Weapon Quick-Switch Slots */}
-        {hud.ownedWeapons && hud.ownedWeapons.length > 0 && (
-          <div className="flex items-center gap-1 sm:gap-1.5">
-            {hud.ownedWeapons.map((weapon, idx) => {
+          {/* Equipped Weapon Durability (Expanded only) */}
+          {!isWeaponHudCompact &&
+            hud.equippedWeapon?.maxDurability &&
+            hud.equippedWeapon.durability !== undefined && (
+              <div className="flex items-center gap-2 mb-1.5">
+                <div className="flex-1 h-1 rounded-full bg-[#1a2a21] overflow-hidden">
+                  <div
+                    className={`h-full transition-[width] duration-150 ${
+                      hud.equippedWeapon.durability / hud.equippedWeapon.maxDurability < 0.25
+                        ? 'bg-[#e05a47]'
+                        : 'bg-[#7cd6b8]'
+                    }`}
+                    style={{
+                      width: `${Math.max(
+                        0,
+                        Math.min(
+                          100,
+                          (hud.equippedWeapon.durability /
+                            hud.equippedWeapon.maxDurability) *
+                            100,
+                        ),
+                      )}%`,
+                    }}
+                  />
+                </div>
+                <span className="font-mono-num text-[9px] text-[#9fb5a3]">
+                  {hud.equippedWeapon.durability}/{hud.equippedWeapon.maxDurability}
+                </span>
+              </div>
+            )}
+
+          {/* Strict Fixed 4-Slot Weapon Hotbar */}
+          <div
+            data-testid="weapon-hotbar-grid"
+            className="grid grid-cols-4 gap-1"
+          >
+            {fixedWeaponHotbarSlots.map((weapon, idx) => {
+              const slotHeightClass = isWeaponHudCompact
+                ? 'h-8'
+                : showMobileControls
+                  ? weaponHudPlacement.compactSlots
+                    ? 'h-8'
+                    : 'h-9'
+                  : 'h-10';
+
+              if (!weapon) {
+                return (
+                  <div
+                    key={`hotbar-empty-${idx}`}
+                    data-testid={`weapon-hotbar-slot-${idx}`}
+                    aria-label={t.weaponHotbarSlotLabel(idx + 1)}
+                    className={`${slotHeightClass} min-w-0 rounded-lg border border-dashed border-white/12 bg-[#0a140f]/75 flex items-center justify-center text-[10px] font-mono-num text-[#58705e] select-none`}
+                  >
+                    {idx + 1}
+                  </div>
+                );
+              }
+
               const active = weapon.equipped;
               return (
                 <button
-                  key={weapon.itemId}
+                  key={`hotbar-slot-${idx}`}
                   type="button"
                   data-testid={`weapon-slot-btn-${weapon.itemId}`}
+                  data-hotbar-slot={idx}
                   onClick={() => {
                     if (!weapon.equipped) {
                       onSelectWeaponSlot?.(weapon.slotIndex);
                     }
                   }}
                   aria-pressed={active}
-                  className={`flex-1 min-w-[38px] sm:min-w-[54px] px-1.5 sm:px-2 py-1 sm:py-1.5 rounded-lg border text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  title={isRtl ? weapon.nameAr : weapon.name}
+                  className={`${slotHeightClass} min-w-0 px-1 rounded-lg border text-[11px] font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
                     active
-                      ? 'bg-[#22392c] border-[#e5a93c]/85 text-[#ffffff]'
-                      : 'bg-[#121f18] border-white/10 text-[#b7c8b8] hover:bg-[#192b21]'
+                      ? 'bg-[#22392c] border-[#e5a93c]/85 text-[#ffffff] shadow-[0_0_0_1px_rgba(229,169,60,0.3)]'
+                      : 'bg-[#121f18] border-white/12 text-[#b7c8b8] hover:bg-[#192b21]'
                   }`}
                 >
                   {!showMobileControls && (
-                    <span className="font-mono-num text-[10px] text-[#e5a93c]">
+                    <span className="font-mono-num text-[10px] text-[#e5a93c] shrink-0">
                       {idx + 1}
                     </span>
                   )}
@@ -2651,15 +2777,15 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               );
             })}
           </div>
-        )}
 
-        {!showMobileControls && (
-          <div className="mt-1.5 text-[10px] text-[#8fa593] text-center">
-            {t.weaponSwitchKeyHint}
-          </div>
-        )}
-      </div>
-      )}
+          {!isWeaponHudCompact && !showMobileControls && (
+            <div className="mt-1.5 text-[10px] text-[#8fa593] text-center">
+              {t.weaponSwitchKeyHint}
+            </div>
+          )}
+        </div>
+        );
+      })()}
 
       {/* Exact 5.0-Second Sleep Fade-To-Black Overlay */}
       {hud.isSleeping && (

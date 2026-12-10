@@ -22,12 +22,14 @@ import {
 import { ItemManager } from '../inventory/ItemManager';
 import { InventoryManager } from '../inventory/InventoryManager';
 import { CraftingManager } from '../inventory/CraftingManager';
-import type {
-  CraftingContext,
-  CraftingRecipeView,
-  CraftingStationType,
-  InventorySnapshot,
-  ToolKind,
+import {
+  WEAPON_HOTBAR_SIZE,
+  type CraftingContext,
+  type CraftingRecipeView,
+  type CraftingStationType,
+  type InventorySlotView,
+  type InventorySnapshot,
+  type ToolKind,
 } from '../inventory/inventoryTypes';
 import {
   CARDINAL_LABELS,
@@ -3010,7 +3012,7 @@ export class GameEngine {
           },
           onWeaponSelect: (weaponIndex) => {
             if (this.phase === 'playing' && !this.modalOpen && !this.isSleeping) {
-              this.selectOwnedWeapon(weaponIndex);
+              this.selectWeaponHotbarSlot(weaponIndex);
             }
           },
           onWeaponCycle: () => {
@@ -4230,6 +4232,54 @@ export class GameEngine {
     this.emitHud();
   }
 
+  public selectWeaponHotbarSlot(hotbarIndex: number): void {
+    if (
+      !Number.isInteger(hotbarIndex) ||
+      hotbarIndex < 0 ||
+      hotbarIndex >= WEAPON_HOTBAR_SIZE
+    ) {
+      return;
+    }
+    const target = this.inventoryManager.getWeaponHotbarSlots()[hotbarIndex];
+    if (!target) {
+      this.sound.playUiClick();
+      return;
+    }
+    if (!target.equipped) {
+      this.useInventorySlot(target.slotIndex);
+    } else {
+      this.sound.playUiClick();
+    }
+  }
+
+  public assignWeaponToHotbar(slotIndex: number, hotbarIndex: number): void {
+    const res = this.inventoryManager.assignWeaponToHotbar(slotIndex, hotbarIndex);
+    if (!res.ok) return;
+    this.sound.playUiClick();
+    this.emitInventorySnapshot();
+    this.emitHud();
+  }
+
+  public removeWeaponFromHotbar(hotbarIndex: number): void {
+    const current = this.inventoryManager.getWeaponHotbarSlots()[hotbarIndex];
+    const removed = this.inventoryManager.removeWeaponFromHotbar(hotbarIndex);
+    if (!removed) return;
+    if (current?.equipped) {
+      this.inventoryManager.unequipSlotType('weapon');
+      this.syncEquippedWeaponFromInventory();
+    }
+    this.sound.playUiClick();
+    this.emitInventorySnapshot();
+    this.emitHud();
+  }
+
+  public swapWeaponHotbarSlots(fromIndex: number, toIndex: number): void {
+    if (!this.inventoryManager.swapWeaponHotbarSlots(fromIndex, toIndex)) return;
+    this.sound.playUiClick();
+    this.emitInventorySnapshot();
+    this.emitHud();
+  }
+
   public selectOwnedWeapon(weaponIndex: number): void {
     const owned = this.inventoryManager.getOwnedWeaponSlots();
     const target = owned[weaponIndex];
@@ -4243,17 +4293,23 @@ export class GameEngine {
   }
 
   public cycleOwnedWeapon(direction: 1 | -1 = 1): void {
-    const owned = this.inventoryManager.getOwnedWeaponSlots();
-    if (owned.length === 0) return;
+    const hotbarPopulated = this.inventoryManager
+      .getWeaponHotbarSlots()
+      .filter((s): s is InventorySlotView => s !== null);
+    const pool =
+      hotbarPopulated.length > 0
+        ? hotbarPopulated
+        : this.inventoryManager.getOwnedWeaponSlots();
+    if (pool.length === 0) return;
 
-    const currentIdx = owned.findIndex((s) => s.equipped);
+    const currentIdx = pool.findIndex((s) => s.equipped);
     const nextIdx =
       currentIdx === -1
         ? direction > 0
           ? 0
-          : owned.length - 1
-        : (currentIdx + direction + owned.length) % owned.length;
-    const nextSlot = owned[nextIdx];
+          : pool.length - 1
+        : (currentIdx + direction + pool.length) % pool.length;
+    const nextSlot = pool[nextIdx];
     if (!nextSlot.equipped) {
       this.useInventorySlot(nextSlot.slotIndex);
     }
@@ -12812,38 +12868,48 @@ export class GameEngine {
     };
   }
 
+  private toWeaponHudView(slot: InventorySlotView): WeaponSlotHudView {
+    const def = slot.definition;
+    const weaponId = def.weaponId ?? def.id;
+    const kind: WeaponSlotHudView['kind'] =
+      def.icon === 'axe'
+        ? 'axe'
+        : def.icon === 'bow'
+          ? 'bow'
+          : def.icon === 'spear'
+            ? 'spear'
+            : def.icon === 'crossbow'
+              ? 'crossbow'
+              : def.icon === 'knife'
+                ? 'knife'
+                : 'sword';
+    return {
+      slotIndex: slot.slotIndex,
+      itemId: slot.itemId,
+      weaponId,
+      name: def.name,
+      nameAr: def.nameAr,
+      kind,
+      damage: def.weaponStats?.damage ?? 20,
+      cooldown: def.weaponStats?.cooldown ?? 0.5,
+      range: def.weaponStats?.range ?? 2.8,
+      isRanged: Boolean(def.weaponStats?.isRanged),
+      equipped: slot.equipped,
+      durability: slot.durability,
+      maxDurability: slot.maxDurability,
+    };
+  }
+
   private getWeaponHudViews(): WeaponSlotHudView[] {
-    return this.inventoryManager.getOwnedWeaponSlots().map((slot) => {
-      const def = slot.definition;
-      const weaponId = def.weaponId ?? def.id;
-      const kind: WeaponSlotHudView['kind'] =
-        def.icon === 'axe'
-          ? 'axe'
-          : def.icon === 'bow'
-            ? 'bow'
-            : def.icon === 'spear'
-              ? 'spear'
-              : def.icon === 'crossbow'
-                ? 'crossbow'
-                : def.icon === 'knife'
-                  ? 'knife'
-                  : 'sword';
-      return {
-        slotIndex: slot.slotIndex,
-        itemId: slot.itemId,
-        weaponId,
-        name: def.name,
-        nameAr: def.nameAr,
-        kind,
-        damage: def.weaponStats?.damage ?? 20,
-        cooldown: def.weaponStats?.cooldown ?? 0.5,
-        range: def.weaponStats?.range ?? 2.8,
-        isRanged: Boolean(def.weaponStats?.isRanged),
-        equipped: slot.equipped,
-        durability: slot.durability,
-        maxDurability: slot.maxDurability,
-      };
-    });
+    return this.inventoryManager
+      .getOwnedWeaponSlots()
+      .map((slot) => this.toWeaponHudView(slot));
+  }
+
+  private getWeaponHotbarHudViews(): Array<WeaponSlotHudView | null> {
+    return this.inventoryManager
+      .getWeaponHotbarSlots()
+      .map((slot) => (slot ? this.toWeaponHudView(slot) : null));
   }
 
   private emitHud(): void {
@@ -12854,6 +12920,7 @@ export class GameEngine {
       ? this.getLocalizedInteractable(this.nearbyInteractable)
       : null;
     const ownedWeapons = this.getWeaponHudViews();
+    const weaponHotbarSlots = this.getWeaponHotbarHudViews();
     const equippedWeapon = ownedWeapons.find((w) => w.equipped) ?? null;
     const currentBiome = getBiomeAt(pos.x, pos.z);
 
@@ -12937,6 +13004,7 @@ export class GameEngine {
       equippedWeapon,
       weaponCooldownRatio: this.combat ? this.combat.getAttackCooldownRatio() : 0,
       ownedWeapons,
+      weaponHotbarSlots,
       timeSnapshot: this.timeManager.getSnapshot(),
       weatherSnapshot: this.weatherManager.getSnapshot(),
       isSleeping: this.isSleeping,

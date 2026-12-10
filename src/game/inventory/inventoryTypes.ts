@@ -164,12 +164,15 @@ export interface InventorySlotView {
   definition: ItemDefinition;
 }
 
+export const WEAPON_HOTBAR_SIZE = 4;
+
 export interface InventorySnapshot {
   capacity: number;
   usedSlots: number;
   slots: Array<InventorySlotView | null>;
   equippedBySlot: Partial<Record<EquipSlot, InventorySlotView>>;
   bonuses: EquippedItemStatTotals;
+  weaponHotbar?: Array<number | null>;
 }
 
 export interface CraftingIngredient {

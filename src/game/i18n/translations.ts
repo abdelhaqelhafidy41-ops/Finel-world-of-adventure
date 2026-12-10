@@ -595,6 +595,17 @@ export interface UiStrings {
   villageQuests: string;
   emptyCategory: string;
   inventoryFooterHint: string;
+  weaponHotbarTitle: string;
+  weaponHotbarSlotLabel: (n: number) => string;
+  weaponHotbarEmpty: string;
+  assignToHotbar: string;
+  replaceHotbarSlot: string;
+  swapHotbarSlot: string;
+  removeFromHotbar: string;
+  assignedToHotbarSlot: (n: number) => string;
+  weaponHotbarManageHint: string;
+  collapseWeaponBar: string;
+  expandWeaponBar: string;
   // World Map
   worldMap: string;
   positionLabel: string;
@@ -1978,6 +1989,17 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     emptyCategory: 'No items in this category yet.',
     inventoryFooterHint:
       'Press I to toggle Pack · Speak with villagers or explore the valley to find more items.',
+    weaponHotbarTitle: 'Weapon Hotbar (4 Slots)',
+    weaponHotbarSlotLabel: (n) => `Slot ${n}`,
+    weaponHotbarEmpty: 'Empty',
+    assignToHotbar: 'Assign',
+    replaceHotbarSlot: 'Replace',
+    swapHotbarSlot: 'Swap',
+    removeFromHotbar: 'Remove',
+    assignedToHotbarSlot: (n) => `Assigned to Slot ${n}`,
+    weaponHotbarManageHint: 'Choose up to 4 weapons for quick combat access.',
+    collapseWeaponBar: 'Collapse weapon bar',
+    expandWeaponBar: 'Expand weapon bar',
     worldMap: 'World Map',
     positionLabel: 'Position',
     northMountains: 'N · Mountains',
@@ -2070,7 +2092,7 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     rangedTag: 'Ranged',
     meleeTag: 'Melee',
     unequipShort: 'Unequip',
-    weaponSwitchKeyHint: '1–9 Switch · X Unequip',
+    weaponSwitchKeyHint: '1–4 Switch · X Unequip',
     dayLabel: 'Day',
     timeControlsTitle: 'Day & Night Cycle',
     dayLengthLabel: 'Full Day Length',
@@ -3473,6 +3495,17 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     emptyCategory: 'لا توجد عناصر في هذا التصنيف حاليًا.',
     inventoryFooterHint:
       'اضغط I لفتح/إغلاق الحقيبة · تحدّث مع القرويين أو استكشف الوادي لجمع المزيد.',
+    weaponHotbarTitle: 'شريط الأسلحة السريع (4 خانات)',
+    weaponHotbarSlotLabel: (n) => `خانة ${n}`,
+    weaponHotbarEmpty: 'فارغ',
+    assignToHotbar: 'تعيين',
+    replaceHotbarSlot: 'استبدال',
+    swapHotbarSlot: 'تبديل',
+    removeFromHotbar: 'إزالة',
+    assignedToHotbarSlot: (n) => `مُعيّن في الخانة ${n}`,
+    weaponHotbarManageHint: 'اختر حتى 4 أسلحة فقط للوصول السريع أثناء القتال.',
+    collapseWeaponBar: 'طيّ شريط الأسلحة',
+    expandWeaponBar: 'توسيع شريط الأسلحة',
     worldMap: 'خريطة العالم',
     positionLabel: 'الموقع',
     northMountains: 'ش · الجبال',
@@ -3564,7 +3597,7 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     rangedTag: 'بعيد',
     meleeTag: 'قريب',
     unequipShort: 'إزالة',
-    weaponSwitchKeyHint: '1–9 تبديل · X إزالة',
+    weaponSwitchKeyHint: '1–4 تبديل · X إزالة',
     dayLabel: 'اليوم',
     timeControlsTitle: 'دورة الليل والنهار',
     dayLengthLabel: 'مدة اليوم الكامل',
