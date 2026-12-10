@@ -71,7 +71,7 @@ export const OFFICIAL_RELEASES_URL =
 export const OFFICIAL_WEB_APP_URL =
   'https://abdelhaqelhafidy41-ops.github.io/Finel-world-of-adventure/';
 
-export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+export const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 export const DEFAULT_UPDATE_FETCH_TIMEOUT_MS = 5000;
 
 export const PORTRAIT_TIP_DISMISSED_KEY = 'woa_portrait_tip_dismissed_v1';
@@ -91,6 +91,7 @@ const TRUSTED_GITHUB_ASSET_HOSTS = new Set([
 ]);
 
 const memoryStorageFallback = new Map<string, string>();
+const inFlightAutoChecks = new WeakMap<UpdateStorageAdapter, Promise<AppUpdateCheckResult>>();
 let sessionShownUpdateVersion: string | null = null;
 
 function createSafeDefaultStorage(): UpdateStorageAdapter {
@@ -302,7 +303,7 @@ export function setLastUpdateCheckTimestamp(
 
 /**
  * Returns true if no valid check timestamp exists, the clock jumped earlier than stored time,
- * or >= 24 hours have elapsed since the last successful update check.
+ * or >= 6 hours have elapsed since the last successful update check.
  */
 export function shouldPerformUpdateCheck(
   nowMs: number = Date.now(),
@@ -641,7 +642,7 @@ async function fetchGitHubReleaseWithTimeout(
 }
 
 /**
- * Performs a non-blocking, offline-safe, 24-hour-throttled update check against
+ * Performs a non-blocking, offline-safe, 6-hour-throttled update check against
  * official GitHub Releases for abdelhaqelhafidy41-ops/Finel-world-of-adventure.
  */
 export async function checkForAppUpdate(options?: {
@@ -679,8 +680,14 @@ export async function checkForAppUpdate(options?: {
 
   const storage = options?.storage ?? defaultUpdateStorage;
   const nowMs = options?.nowMs ?? Date.now();
-  if (!options?.force && !shouldPerformUpdateCheck(nowMs, storage)) {
-    return { status: 'throttled', hasUpdate: false, updateInfo: null };
+  if (!options?.force) {
+    const inFlight = inFlightAutoChecks.get(storage);
+    if (inFlight) {
+      return inFlight;
+    }
+    if (!shouldPerformUpdateCheck(nowMs, storage)) {
+      return { status: 'throttled', hasUpdate: false, updateInfo: null };
+    }
   }
 
   const fetchFn = options?.fetchFn ?? (typeof fetch === 'function' ? fetch : null);
@@ -690,61 +697,76 @@ export async function checkForAppUpdate(options?: {
 
   const endpoint = options?.endpoint ?? GITHUB_RELEASES_API_URL;
   const timeoutMs = options?.timeoutMs ?? DEFAULT_UPDATE_FETCH_TIMEOUT_MS;
-  const parsedRelease = await fetchGitHubReleaseWithTimeout(endpoint, timeoutMs, fetchFn);
 
-  // Only record lastUpdateCheckTimestamp when a valid GitHub release response succeeded.
-  if (!parsedRelease) {
-    return { status: 'unavailable', hasUpdate: false, updateInfo: null };
-  }
+  const runCheck = async (): Promise<AppUpdateCheckResult> => {
+    const parsedRelease = await fetchGitHubReleaseWithTimeout(endpoint, timeoutMs, fetchFn);
 
-  setLastUpdateCheckTimestamp(nowMs, storage);
+    // Only record lastUpdateCheckTimestamp when a valid GitHub release response succeeded.
+    if (!parsedRelease) {
+      return { status: 'unavailable', hasUpdate: false, updateInfo: null };
+    }
 
-  const latestVersion = parsedRelease.version;
-  if (compareSemver(installedVersion, latestVersion) >= 0) {
-    return { status: 'up_to_date', hasUpdate: false, updateInfo: null };
-  }
+    setLastUpdateCheckTimestamp(nowMs, storage);
 
-  const dismissedVersions =
-    options?.dismissedVersions ??
-    (options?.suppressedVersion
-      ? [options.suppressedVersion]
-      : getDismissedUpdateVersions(storage));
+    const latestVersion = parsedRelease.version;
+    if (compareSemver(installedVersion, latestVersion) >= 0) {
+      return { status: 'up_to_date', hasUpdate: false, updateInfo: null };
+    }
 
-  const sessionShown =
-    options?.sessionShownVersion !== undefined
-      ? options.sessionShownVersion
-      : sessionShownUpdateVersion;
+    const dismissedVersions =
+      options?.dismissedVersions ??
+      (options?.suppressedVersion
+        ? [options.suppressedVersion]
+        : getDismissedUpdateVersions(storage));
 
-  if (
-    !shouldShowUpdateNotification(
+    const sessionShown =
+      options?.sessionShownVersion !== undefined
+        ? options.sessionShownVersion
+        : sessionShownUpdateVersion;
+
+    if (
+      !shouldShowUpdateNotification(
+        installedVersion,
+        latestVersion,
+        dismissedVersions,
+        sessionShown,
+      )
+    ) {
+      return { status: 'suppressed', hasUpdate: false, updateInfo: null };
+    }
+
+    const platform = options?.platform ?? detectAppPlatform();
+    const updateUrl = resolveGitHubReleaseUpdateUrl(parsedRelease, platform);
+
+    const updateInfo: AppUpdateInfo = {
       installedVersion,
       latestVersion,
-      dismissedVersions,
-      sessionShown,
-    )
-  ) {
-    return { status: 'suppressed', hasUpdate: false, updateInfo: null };
+      platform,
+      updateUrl,
+      releasePageUrl: parsedRelease.htmlUrl,
+      releaseNotesSummary: parsedRelease.releaseNotesSummary,
+      releaseNotes: {
+        ar: parsedRelease.releaseNotesSummary || DEFAULT_UPDATE_BODY_AR,
+        en: parsedRelease.releaseNotesSummary || DEFAULT_UPDATE_BODY_EN,
+      },
+    };
+
+    return {
+      status: 'update_available',
+      hasUpdate: true,
+      updateInfo,
+    };
+  };
+
+  if (options?.force) {
+    return runCheck();
   }
 
-  const platform = options?.platform ?? detectAppPlatform();
-  const updateUrl = resolveGitHubReleaseUpdateUrl(parsedRelease, platform);
-
-  const updateInfo: AppUpdateInfo = {
-    installedVersion,
-    latestVersion,
-    platform,
-    updateUrl,
-    releasePageUrl: parsedRelease.htmlUrl,
-    releaseNotesSummary: parsedRelease.releaseNotesSummary,
-    releaseNotes: {
-      ar: parsedRelease.releaseNotesSummary || DEFAULT_UPDATE_BODY_AR,
-      en: parsedRelease.releaseNotesSummary || DEFAULT_UPDATE_BODY_EN,
-    },
-  };
-
-  return {
-    status: 'update_available',
-    hasUpdate: true,
-    updateInfo,
-  };
+  const pendingCheck = runCheck().finally(() => {
+    if (inFlightAutoChecks.get(storage) === pendingCheck) {
+      inFlightAutoChecks.delete(storage);
+    }
+  });
+  inFlightAutoChecks.set(storage, pendingCheck);
+  return pendingCheck;
 }

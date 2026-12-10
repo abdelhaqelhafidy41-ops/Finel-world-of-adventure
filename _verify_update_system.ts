@@ -192,7 +192,8 @@ async function run(): Promise<void> {
     assert.equal(res.updateInfo?.latestVersion, normalizeSemver(futureTag));
   }
 
-  // Test 6, 7, 8: 24-hour check throttle persistence across restarts
+  // Test 6, 7, 8: 6-hour check throttle persistence across restarts & concurrent check deduplication
+  assert.equal(UPDATE_CHECK_INTERVAL_MS, 6 * 60 * 60 * 1000);
   {
     const storage = createMemoryStorage();
     let fetchCount = 0;
@@ -203,7 +204,7 @@ async function run(): Promise<void> {
 
     assert.equal(shouldPerformUpdateCheck(BASE_TIME, storage), true);
 
-    // First launch -> fetches
+    // First launch (no timestamp) -> fetches
     const first = await checkForAppUpdate({
       installedVersion: '1.1.33',
       platform: 'web',
@@ -215,37 +216,116 @@ async function run(): Promise<void> {
     assert.equal(fetchCount, 1);
     assert.equal(storage.getItem(LAST_UPDATE_CHECK_TIMESTAMP_KEY), String(BASE_TIME));
 
-    // Relaunch 12 hours later (< 24h) -> throttled, zero network calls
-    const twelveHoursLater = BASE_TIME + 12 * 60 * 60 * 1000;
-    assert.equal(shouldPerformUpdateCheck(twelveHoursLater, storage), false);
-    const throttled = await checkForAppUpdate({
+    // Relaunch 1 hour later (< 6h) -> throttled, zero network calls
+    const oneHourLater = BASE_TIME + 1 * 60 * 60 * 1000;
+    assert.equal(shouldPerformUpdateCheck(oneHourLater, storage), false);
+    const throttled1h = await checkForAppUpdate({
       installedVersion: '1.1.33',
       platform: 'web',
       storage,
-      nowMs: twelveHoursLater,
+      nowMs: oneHourLater,
       fetchFn,
     });
-    assert.equal(throttled.status, 'throttled');
-    assert.equal(throttled.hasUpdate, false);
+    assert.equal(throttled1h.status, 'throttled');
+    assert.equal(throttled1h.hasUpdate, false);
     assert.equal(fetchCount, 1);
 
-    // Relaunch 23h 59m 59s later -> still throttled
-    const almost24h = BASE_TIME + UPDATE_CHECK_INTERVAL_MS - 1;
-    assert.equal(shouldPerformUpdateCheck(almost24h, storage), false);
+    // Multiple restarts within 6 hours (e.g. 3h and 5h 59m) -> still throttled, zero network calls
+    const threeHoursLater = BASE_TIME + 3 * 60 * 60 * 1000;
+    const fiveHours59MinLater = BASE_TIME + (5 * 60 + 59) * 60 * 1000;
+    const almost6h = BASE_TIME + UPDATE_CHECK_INTERVAL_MS - 1;
+    for (const ts of [threeHoursLater, fiveHours59MinLater, almost6h]) {
+      assert.equal(shouldPerformUpdateCheck(ts, storage), false);
+      const skipped = await checkForAppUpdate({
+        installedVersion: '1.1.33',
+        platform: 'web',
+        storage,
+        nowMs: ts,
+        fetchFn,
+      });
+      assert.equal(skipped.status, 'throttled');
+      assert.equal(skipped.hasUpdate, false);
+    }
+    assert.equal(fetchCount, 1);
 
-    // Relaunch >= 24h -> checks again & updates timestamp
-    const at24h = BASE_TIME + UPDATE_CHECK_INTERVAL_MS;
-    assert.equal(shouldPerformUpdateCheck(at24h, storage), true);
+    // Relaunch at exactly 6 hours -> runs again & updates timestamp
+    const at6h = BASE_TIME + UPDATE_CHECK_INTERVAL_MS;
+    assert.equal(shouldPerformUpdateCheck(at6h, storage), true);
     const second = await checkForAppUpdate({
       installedVersion: '1.1.33',
       platform: 'web',
       storage,
-      nowMs: at24h,
+      nowMs: at6h,
       fetchFn,
     });
     assert.equal(second.status, 'update_available');
     assert.equal(fetchCount, 2);
-    assert.equal(getLastUpdateCheckTimestamp(storage), at24h);
+    assert.equal(getLastUpdateCheckTimestamp(storage), at6h);
+
+    // Relaunch 12 hours after last check (>= 6h) -> runs once & updates timestamp
+    const twelveHoursAfterSecond = at6h + 12 * 60 * 60 * 1000;
+    assert.equal(shouldPerformUpdateCheck(twelveHoursAfterSecond, storage), true);
+    const third = await checkForAppUpdate({
+      installedVersion: '1.1.33',
+      platform: 'web',
+      storage,
+      nowMs: twelveHoursAfterSecond,
+      fetchFn,
+    });
+    assert.equal(third.status, 'update_available');
+    assert.equal(fetchCount, 3);
+    assert.equal(getLastUpdateCheckTimestamp(storage), twelveHoursAfterSecond);
+
+    // Immediate restart after 12h check -> throttled again for the next 6h
+    const shortAfterThird = twelveHoursAfterSecond + 5 * 60 * 1000;
+    const throttledAfterThird = await checkForAppUpdate({
+      installedVersion: '1.1.33',
+      platform: 'web',
+      storage,
+      nowMs: shortAfterThird,
+      fetchFn,
+    });
+    assert.equal(throttledAfterThird.status, 'throttled');
+    assert.equal(fetchCount, 3);
+  }
+
+  // Test 8b: Concurrent in-flight automatic update checks must share one network request
+  {
+    resetSessionUpdateDialogState();
+    const storage = createMemoryStorage();
+    let fetchCount = 0;
+    let resolveFetch!: (res: Response) => void;
+    const pendingFetch = createMockFetch(() => {
+      fetchCount += 1;
+      return new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      });
+    });
+
+    const p1 = checkForAppUpdate({
+      installedVersion: '1.1.33',
+      platform: 'web',
+      storage,
+      nowMs: BASE_TIME,
+      fetchFn: pendingFetch,
+    });
+    const p2 = checkForAppUpdate({
+      installedVersion: '1.1.33',
+      platform: 'web',
+      storage,
+      nowMs: BASE_TIME + 100,
+      fetchFn: pendingFetch,
+    });
+
+    assert.equal(fetchCount, 1);
+    resolveFetch(
+      new Response(JSON.stringify(makeGitHubReleaseJson('v1.1.34')), { status: 200 }),
+    );
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(fetchCount, 1);
+    assert.equal(r1.status, 'update_available');
+    assert.equal(r2.status, 'update_available');
+    assert.equal(getLastUpdateCheckTimestamp(storage), BASE_TIME);
   }
 
   // Test 9: Offline mode -> does NOT call fetch & does NOT update lastUpdateCheckTimestamp
@@ -338,7 +418,7 @@ async function run(): Promise<void> {
       JSON.stringify(['1.1.34']),
     );
 
-    // Same release v1.1.34 even after 24h -> suppressed
+    // Same release v1.1.34 even after 6h -> suppressed
     const suppressed134 = await checkForAppUpdate({
       installedVersion: '1.1.33',
       platform: 'web',
@@ -351,7 +431,7 @@ async function run(): Promise<void> {
     assert.equal(suppressed134.status, 'suppressed');
     assert.equal(suppressed134.hasUpdate, false);
 
-    // Newer release v1.1.35 after 24h -> MUST notify because only 1.1.34 was dismissed
+    // Newer release v1.1.35 after 6h -> MUST notify because only 1.1.34 was dismissed
     const laterTime = BASE_TIME + UPDATE_CHECK_INTERVAL_MS;
     const notify135 = await checkForAppUpdate({
       installedVersion: '1.1.33',
@@ -400,7 +480,7 @@ async function run(): Promise<void> {
     });
     assert.equal(sameSession.status, 'suppressed');
 
-    // Simulated app restart (session reset) + 24h elapsed -> notifies again
+    // Simulated app restart (session reset) + 6h elapsed -> notifies again
     resetSessionUpdateDialogState();
     const nextRestart = await checkForAppUpdate({
       installedVersion: '1.1.33',
