@@ -1056,6 +1056,10 @@ export interface UiStrings {
   updateCloseBtn: string;
   updateDontShowAgainBtn: string;
   updateReleaseNotesLabel: string;
+  checkForUpdatesBtn: string;
+  checkingForUpdatesText: string;
+  updateUpToDateMessage: string;
+  updateCheckErrorMessage: string;
   bedCannotPlaceNotice: string;
   placeBedBtn: string;
   placeStationBtn: string;
@@ -2443,6 +2447,11 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     updateCloseBtn: 'Close',
     updateDontShowAgainBtn: "Don't show this again",
     updateReleaseNotesLabel: "What's new",
+    checkForUpdatesBtn: 'Check for Updates',
+    checkingForUpdatesText: 'Checking for updates...',
+    updateUpToDateMessage: 'You are using the latest version.',
+    updateCheckErrorMessage:
+      'Unable to check for updates. Please check your internet connection and try again.',
     bedCannotPlaceNotice: 'Cannot place bed on water or steep terrain.',
     placeBedBtn: 'Place Bed',
     placeStationBtn: 'Place Station',
@@ -3932,6 +3941,11 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     updateCloseBtn: 'إغلاق',
     updateDontShowAgainBtn: 'لا تظهر هذه الرسالة مرة أخرى',
     updateReleaseNotesLabel: 'ما الجديد',
+    checkForUpdatesBtn: 'التحقق من وجود تحديثات',
+    checkingForUpdatesText: 'جارٍ التحقق من وجود تحديثات...',
+    updateUpToDateMessage: 'أنت تستخدم أحدث إصدار.',
+    updateCheckErrorMessage:
+      'تعذر التحقق من وجود تحديثات. يرجى التحقق من اتصالك بالإنترنت والمحاولة مرة أخرى.',
     bedCannotPlaceNotice: 'لا يمكن وضع السرير فوق الماء أو المنحدرات الحادة.',
     placeBedBtn: 'وضع السرير',
     placeStationBtn: 'وضع المحطة',

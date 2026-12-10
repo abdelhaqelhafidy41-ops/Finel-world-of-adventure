@@ -1,17 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import {
   Accessibility,
+  AlertCircle,
   ArrowLeft,
   Bot,
   Check,
+  CheckCircle2,
   Gamepad2,
   HardDrive,
   Languages,
   Monitor,
+  RefreshCw,
   RotateCcw,
   Sliders,
   Users,
   Volume2,
+  X,
 } from 'lucide-react';
 import { AISettingsSection } from './AISettingsSection';
 import { CharactersSettingsSection } from './CharactersSettingsSection';
@@ -54,6 +58,10 @@ import {
   getCurrentGameVersion,
   isReleaseBuildVersion,
 } from '../../../shared/gameVersion';
+import {
+  checkForManualAppUpdate,
+  type AppUpdateCheckResult,
+} from '../../game/settings/AppUpdateService';
 
 import {
   DEFAULT_CHARACTER_ID,
@@ -89,6 +97,7 @@ interface SettingsScreenProps {
   onPreviewAudio?: (audio: AudioSettings) => void;
   onResetAll: () => void;
   onOpenCustomizeControls: () => void;
+  onCheckForUpdates?: () => Promise<AppUpdateCheckResult>;
   onBack: () => void;
 }
 
@@ -105,6 +114,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onPreviewAudio,
   onResetAll,
   onOpenCustomizeControls,
+  onCheckForUpdates,
   onBack,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
@@ -123,11 +133,27 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     () => controllerSettings ?? getControllerManager().getSettings(),
   );
   const [appliedBanner, setAppliedBanner] = useState(false);
+  const [manualUpdateStatus, setManualUpdateStatus] = useState<
+    'idle' | 'checking' | 'up_to_date' | 'error'
+  >('idle');
+  const isCheckingUpdatesRef = React.useRef(false);
+  const isMountedRef = React.useRef(true);
+  const updateBannerTimerRef = React.useRef<number | null>(null);
   const isAndroidPlatform = detectRuntimePlatform() === 'android';
   const [androidStorageStatus, setAndroidStorageStatus] =
     useState<AndroidStorageStatus | null>(() =>
       isAndroidPlatform ? getAndroidStorageStatus() : null,
     );
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (updateBannerTimerRef.current !== null) {
+        window.clearTimeout(updateBannerTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isAndroidPlatform) return;
@@ -270,6 +296,41 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     onPreviewAudio?.(defExt.audio);
     onResetAll();
   };
+
+  const handleCheckUpdatesClick = React.useCallback(async () => {
+    if (isCheckingUpdatesRef.current) return;
+    isCheckingUpdatesRef.current = true;
+    if (updateBannerTimerRef.current !== null) {
+      window.clearTimeout(updateBannerTimerRef.current);
+      updateBannerTimerRef.current = null;
+    }
+    setManualUpdateStatus('checking');
+    try {
+      const result = await (onCheckForUpdates
+        ? onCheckForUpdates()
+        : checkForManualAppUpdate({ timeoutMs: 5000 }));
+      if (!isMountedRef.current) return;
+
+      if (result.status === 'update_available' && result.hasUpdate) {
+        setManualUpdateStatus('idle');
+      } else if (result.status === 'up_to_date') {
+        setManualUpdateStatus('up_to_date');
+        updateBannerTimerRef.current = window.setTimeout(() => {
+          if (isMountedRef.current) {
+            setManualUpdateStatus((curr) => (curr === 'up_to_date' ? 'idle' : curr));
+          }
+        }, 8000);
+      } else {
+        setManualUpdateStatus('error');
+      }
+    } catch {
+      if (isMountedRef.current) {
+        setManualUpdateStatus('error');
+      }
+    } finally {
+      isCheckingUpdatesRef.current = false;
+    }
+  }, [onCheckForUpdates]);
 
   const cameraPerspectives: Array<{ id: CameraPerspective; label: string }> = [
     { id: 'first-person', label: t.perspectiveFirstPerson },
@@ -1315,9 +1376,43 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           )}
         </div>
 
+        {(manualUpdateStatus === 'up_to_date' || manualUpdateStatus === 'error') && (
+          <div
+            data-testid="settings-update-status-banner"
+            role={manualUpdateStatus === 'error' ? 'alert' : 'status'}
+            className={`px-4 sm:px-5 py-2 border-t flex items-center justify-between gap-2.5 text-xs shrink-0 ${
+              manualUpdateStatus === 'up_to_date'
+                ? 'bg-[#12261b] border-[#2d6243]/60 text-[#9ae8ad]'
+                : 'bg-[#2a1816] border-[#783834]/60 text-[#f6aba3]'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {manualUpdateStatus === 'up_to_date' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-[#7fe094]" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0 text-[#f28b7d]" />
+              )}
+              <span className="leading-snug">
+                {manualUpdateStatus === 'up_to_date'
+                  ? t.updateUpToDateMessage
+                  : t.updateCheckErrorMessage}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setManualUpdateStatus('idle')}
+              aria-label={t.updateCloseBtn}
+              data-testid="settings-update-status-dismiss"
+              className="min-w-[28px] min-h-[28px] rounded-lg hover:bg-white/10 inline-flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Footer Actions: APPLY / RESET / BACK */}
         <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-t border-white/10 bg-[#0c1611]/92 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 shrink-0">
-          <div className="flex flex-col gap-0.5">
+          <div className="flex flex-col gap-1.5">
             {appliedBanner && (
               <span
                 data-testid="settings-applied-banner"
@@ -1327,18 +1422,38 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 {t.settingsAppliedNotice}
               </span>
             )}
-            <span
-              data-testid="settings-game-version"
-              dir="ltr"
-              className="text-[11px] font-mono-num text-[#9ab49e] inline-flex flex-wrap items-center gap-1.5"
-            >
-              <span>
-                {t.gameVersionLabel}: v{getCurrentGameVersion()}
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                data-testid="settings-game-version"
+                dir="ltr"
+                className="text-[11px] font-mono-num text-[#9ab49e] inline-flex flex-wrap items-center gap-1.5"
+              >
+                <span>
+                  {t.gameVersionLabel}: v{getCurrentGameVersion()}
+                </span>
+                {!isReleaseBuildVersion() && (
+                  <span className="text-[#e5a93c]">({t.buildDevBadge})</span>
+                )}
               </span>
-              {!isReleaseBuildVersion() && (
-                <span className="text-[#e5a93c]">({t.buildDevBadge})</span>
-              )}
-            </span>
+              <button
+                type="button"
+                data-testid="settings-check-updates-btn"
+                disabled={manualUpdateStatus === 'checking'}
+                onClick={() => void handleCheckUpdatesClick()}
+                className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#16281f] hover:bg-[#1f372b] disabled:opacity-65 disabled:cursor-not-allowed border border-[#2f493b] text-[11px] sm:text-xs font-medium text-[#e4ece1] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 text-[#e5a93c] shrink-0 ${
+                    manualUpdateStatus === 'checking' ? 'animate-spin' : ''
+                  }`}
+                />
+                <span>
+                  {manualUpdateStatus === 'checking'
+                    ? t.checkingForUpdatesText
+                    : t.checkForUpdatesBtn}
+                </span>
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-col sm:flex-row-reverse gap-2 sm:gap-2.5 w-full sm:w-auto">

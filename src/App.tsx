@@ -88,8 +88,10 @@ import {
 import { UpdateNotificationModal } from './components/menu/UpdateNotificationModal';
 import {
   checkForAppUpdate,
+  checkForManualAppUpdate,
   dismissUpdateVersion,
   markUpdateDialogShownForVersion,
+  type AppUpdateCheckResult,
   type AppUpdateInfo,
 } from './game/settings/AppUpdateService';
 import {
@@ -368,6 +370,14 @@ export default function App() {
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  const handleManualCheckForUpdates = useCallback(async (): Promise<AppUpdateCheckResult> => {
+    const res = await checkForManualAppUpdate({ timeoutMs: 5000 });
+    if (res.hasUpdate && res.updateInfo) {
+      setAvailableUpdate(res.updateInfo);
+    }
+    return res;
   }, []);
   const languageRef = useRef<Language>(language);
   languageRef.current = language;
@@ -2712,6 +2722,7 @@ export default function App() {
           onPreviewAudio={handlePreviewAudio}
           onResetAll={handleResetAllSettings}
           onOpenCustomizeControls={() => handleOpenCustomizeControls('settings')}
+          onCheckForUpdates={handleManualCheckForUpdates}
           onBack={() => {
             engineRef.current?.sound.playUiClick();
             setActiveModal('none');

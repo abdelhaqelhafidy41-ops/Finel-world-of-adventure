@@ -92,6 +92,7 @@ const TRUSTED_GITHUB_ASSET_HOSTS = new Set([
 
 const memoryStorageFallback = new Map<string, string>();
 const inFlightAutoChecks = new WeakMap<UpdateStorageAdapter, Promise<AppUpdateCheckResult>>();
+let inFlightManualCheck: Promise<AppUpdateCheckResult> | null = null;
 let sessionShownUpdateVersion: string | null = null;
 
 function createSafeDefaultStorage(): UpdateStorageAdapter {
@@ -770,3 +771,92 @@ export async function checkForAppUpdate(options?: {
   inFlightAutoChecks.set(storage, pendingCheck);
   return pendingCheck;
 }
+
+/**
+ * Performs an immediate, user-initiated check against official GitHub Releases.
+ * - Bypasses the automatic 6-hour interval without modifying lastUpdateCheckTimestamp.
+ * - Bypasses automatic "Don't show this again" / session suppression filters without deleting stored dismissals.
+ * - Deduplicates concurrent rapid clicks into a single in-flight network request.
+ */
+export async function checkForManualAppUpdate(options?: {
+  installedVersion?: string;
+  platform?: AppPlatform;
+  timeoutMs?: number;
+  endpoint?: string;
+  fetchFn?: typeof fetch;
+  online?: boolean;
+}): Promise<AppUpdateCheckResult> {
+  if (inFlightManualCheck) {
+    return inFlightManualCheck;
+  }
+
+  const isOffline =
+    options?.online === false ||
+    (options?.online === undefined &&
+      typeof navigator !== 'undefined' &&
+      navigator.onLine === false);
+  if (isOffline) {
+    return { status: 'offline', hasUpdate: false, updateInfo: null };
+  }
+
+  const activeVersion = options?.installedVersion ?? getInstalledAppVersion();
+  const installedVersion = normalizeSemver(activeVersion);
+  if (!installedVersion) {
+    return { status: 'unavailable', hasUpdate: false, updateInfo: null };
+  }
+
+  const fetchFn = options?.fetchFn ?? (typeof fetch === 'function' ? fetch : null);
+  if (!fetchFn) {
+    return { status: 'unavailable', hasUpdate: false, updateInfo: null };
+  }
+
+  const endpoint = options?.endpoint ?? GITHUB_RELEASES_API_URL;
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_UPDATE_FETCH_TIMEOUT_MS;
+
+  const runManualCheck = async (): Promise<AppUpdateCheckResult> => {
+    const parsedRelease = await fetchGitHubReleaseWithTimeout(
+      endpoint,
+      timeoutMs,
+      fetchFn,
+    );
+    if (!parsedRelease) {
+      return { status: 'unavailable', hasUpdate: false, updateInfo: null };
+    }
+
+    const latestVersion = parsedRelease.version;
+    if (compareSemver(installedVersion, latestVersion) >= 0) {
+      return { status: 'up_to_date', hasUpdate: false, updateInfo: null };
+    }
+
+    const platform = options?.platform ?? detectAppPlatform();
+    const updateUrl = resolveGitHubReleaseUpdateUrl(parsedRelease, platform);
+
+    const updateInfo: AppUpdateInfo = {
+      installedVersion,
+      latestVersion,
+      platform,
+      updateUrl,
+      releasePageUrl: parsedRelease.htmlUrl,
+      releaseNotesSummary: parsedRelease.releaseNotesSummary,
+      releaseNotes: {
+        ar: parsedRelease.releaseNotesSummary || DEFAULT_UPDATE_BODY_AR,
+        en: parsedRelease.releaseNotesSummary || DEFAULT_UPDATE_BODY_EN,
+      },
+    };
+
+    return {
+      status: 'update_available',
+      hasUpdate: true,
+      updateInfo,
+    };
+  };
+
+  const pendingManualCheck = runManualCheck().finally(() => {
+    if (inFlightManualCheck === pendingManualCheck) {
+      inFlightManualCheck = null;
+    }
+  });
+  inFlightManualCheck = pendingManualCheck;
+  return pendingManualCheck;
+}
+

@@ -9,6 +9,7 @@ import {
   OFFICIAL_RELEASES_URL,
   UPDATE_CHECK_INTERVAL_MS,
   checkForAppUpdate,
+  checkForManualAppUpdate,
   compareSemver,
   dismissUpdateVersion,
   formatGitHubReleaseSummary,
@@ -21,11 +22,17 @@ import {
   resetSessionUpdateDialogState,
   resolveGitHubReleaseUpdateUrl,
   sanitizeTrustedGitHubUrl,
+  setLastUpdateCheckTimestamp,
   shouldPerformUpdateCheck,
   shouldShowUpdateNotification,
   type UpdateStorageAdapter,
 } from './src/game/settings/AppUpdateService';
 import { UpdateNotificationModal } from './src/components/menu/UpdateNotificationModal';
+import { SettingsScreen } from './src/components/menu/SettingsScreen';
+import { UI_TEXT } from './src/game/i18n/translations';
+import { DEFAULT_GRAPHICS_SETTINGS } from './src/game/engine/GraphicsQualityManager';
+import { createDefaultExtendedSettings } from './src/game/settings/GameSettingsStore';
+import { DEFAULT_MOBILE_SETTINGS } from './src/game/types';
 
 function createMemoryStorage(initial: Record<string, string> = {}): UpdateStorageAdapter {
   const map = new Map<string, string>(Object.entries(initial));
@@ -624,7 +631,273 @@ async function run(): Promise<void> {
     assert.ok(htmlEn.includes("Don&#x27;t show this again") || htmlEn.includes("Don't show this again"));
   }
 
-  console.log('ALL 22 UPDATE NOTIFICATION VERIFICATION TESTS PASSED!');
+  // Test 23 (Manual Check Test 1): Installed version == Latest GitHub release -> up_to_date, no dialog
+  {
+    const res = await checkForManualAppUpdate({
+      installedVersion: '1.1.35',
+      platform: 'android',
+      fetchFn: createMockFetch(() =>
+        new Response(JSON.stringify(makeGitHubReleaseJson('v1.1.35')), { status: 200 }),
+      ),
+    });
+    assert.equal(res.status, 'up_to_date');
+    assert.equal(res.hasUpdate, false);
+    assert.equal(res.updateInfo, null);
+
+    // Installed version > Latest release -> still up_to_date
+    const aheadRes = await checkForManualAppUpdate({
+      installedVersion: '1.1.36',
+      platform: 'windows',
+      fetchFn: createMockFetch(() =>
+        new Response(JSON.stringify(makeGitHubReleaseJson('v1.1.35')), { status: 200 }),
+      ),
+    });
+    assert.equal(aheadRes.status, 'up_to_date');
+    assert.equal(aheadRes.hasUpdate, false);
+  }
+
+  // Test 24 (Manual Check Test 2): Newer GitHub release -> immediately detected with dynamic versions & platform URL
+  {
+    for (const [platform, expectedSubstr] of [
+      ['android', 'World-of-Adventure-v1.1.36.apk'],
+      ['windows', 'World-of-Adventure-v1.1.36-Windows-Setup.exe'],
+      ['web', '/releases/tag/v1.1.36'],
+    ] as const) {
+      const res = await checkForManualAppUpdate({
+        installedVersion: '1.1.35',
+        platform,
+        fetchFn: createMockFetch(() =>
+          new Response(JSON.stringify(makeGitHubReleaseJson('v1.1.36')), { status: 200 }),
+        ),
+      });
+      assert.equal(res.status, 'update_available');
+      assert.equal(res.hasUpdate, true);
+      assert.ok(res.updateInfo);
+      assert.equal(res.updateInfo.installedVersion, '1.1.35');
+      assert.equal(res.updateInfo.latestVersion, '1.1.36');
+      assert.ok(res.updateInfo.updateUrl.includes(expectedSubstr));
+
+      const modalAr = renderToStaticMarkup(
+        React.createElement(UpdateNotificationModal, {
+          lang: 'ar',
+          updateInfo: res.updateInfo,
+          onClose: () => {},
+        }),
+      );
+      assert.ok(modalAr.includes('v1.1.35'));
+      assert.ok(modalAr.includes('v1.1.36'));
+    }
+  }
+
+  // Test 25 (Manual Check Test 3): Offline / HTTP error / timeout -> safe error result & retry succeeds
+  {
+    let fetchCalled = false;
+    const offlineRes = await checkForManualAppUpdate({
+      installedVersion: '1.1.35',
+      platform: 'web',
+      online: false,
+      fetchFn: createMockFetch(() => {
+        fetchCalled = true;
+        return new Response('{}', { status: 200 });
+      }),
+    });
+    assert.equal(offlineRes.status, 'offline');
+    assert.equal(offlineRes.hasUpdate, false);
+    assert.equal(fetchCalled, false);
+
+    const httpErrRes = await checkForManualAppUpdate({
+      installedVersion: '1.1.35',
+      platform: 'web',
+      fetchFn: createMockFetch(() => new Response('Server error', { status: 503 })),
+    });
+    assert.equal(httpErrRes.status, 'unavailable');
+    assert.equal(httpErrRes.hasUpdate, false);
+
+    const timeoutRes = await checkForManualAppUpdate({
+      installedVersion: '1.1.35',
+      platform: 'web',
+      timeoutMs: 25,
+      fetchFn: createMockFetch((_url, init) => {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      }),
+    });
+    assert.equal(timeoutRes.status, 'unavailable');
+    assert.equal(timeoutRes.hasUpdate, false);
+
+    // Retry immediately after failure succeeds cleanly
+    const retryRes = await checkForManualAppUpdate({
+      installedVersion: '1.1.35',
+      platform: 'web',
+      fetchFn: createMockFetch(() =>
+        new Response(JSON.stringify(makeGitHubReleaseJson('v1.1.36')), { status: 200 }),
+      ),
+    });
+    assert.equal(retryRes.status, 'update_available');
+    assert.equal(retryRes.updateInfo?.latestVersion, '1.1.36');
+  }
+
+  // Test 26 (Manual Check Test 4): Rapid repeated manual checks share 1 network request & produce single result
+  {
+    let fetchCount = 0;
+    let resolveFetch!: (res: Response) => void;
+    const pendingFetch = createMockFetch(() => {
+      fetchCount += 1;
+      return new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      });
+    });
+
+    const p1 = checkForManualAppUpdate({
+      installedVersion: '1.1.35',
+      platform: 'web',
+      fetchFn: pendingFetch,
+    });
+    const p2 = checkForManualAppUpdate({
+      installedVersion: '1.1.35',
+      platform: 'web',
+      fetchFn: pendingFetch,
+    });
+    const p3 = checkForManualAppUpdate({
+      installedVersion: '1.1.35',
+      platform: 'web',
+      fetchFn: pendingFetch,
+    });
+
+    assert.equal(fetchCount, 1);
+    resolveFetch(
+      new Response(JSON.stringify(makeGitHubReleaseJson('v1.1.36')), { status: 200 }),
+    );
+    const results = await Promise.all([p1, p2, p3]);
+    assert.equal(fetchCount, 1);
+    for (const r of results) {
+      assert.equal(r.status, 'update_available');
+      assert.equal(r.updateInfo?.latestVersion, '1.1.36');
+    }
+  }
+
+  // Test 27 (Manual Check Test 5 & 6): Bypasses 6h auto throttle & "Don't show again" without mutating auto timer or dismissals
+  {
+    resetSessionUpdateDialogState();
+    const storage = createMemoryStorage();
+    const oneMinuteAgo = BASE_TIME - 60 * 1000;
+    setLastUpdateCheckTimestamp(oneMinuteAgo, storage);
+    dismissUpdateVersion('1.1.36', storage);
+    markUpdateDialogShownForVersion('1.1.36');
+
+    let autoFetchCalled = false;
+    const autoBefore = await checkForAppUpdate({
+      installedVersion: '1.1.35',
+      platform: 'web',
+      storage,
+      nowMs: BASE_TIME,
+      fetchFn: createMockFetch(() => {
+        autoFetchCalled = true;
+        return new Response(JSON.stringify(makeGitHubReleaseJson('v1.1.36')), { status: 200 });
+      }),
+    });
+    assert.equal(autoBefore.status, 'throttled');
+    assert.equal(autoFetchCalled, false);
+
+    // Manual check ignores 6h throttle, ignores "Don't show again", ignores session shown flag
+    let manualFetchCount = 0;
+    const manualRes = await checkForManualAppUpdate({
+      installedVersion: '1.1.35',
+      platform: 'web',
+      fetchFn: createMockFetch(() => {
+        manualFetchCount += 1;
+        return new Response(JSON.stringify(makeGitHubReleaseJson('v1.1.36')), { status: 200 });
+      }),
+    });
+    assert.equal(manualFetchCount, 1);
+    assert.equal(manualRes.status, 'update_available');
+    assert.equal(manualRes.updateInfo?.latestVersion, '1.1.36');
+
+    // Automatic 6-hour timestamp and dismissal storage must NOT be modified
+    assert.equal(getLastUpdateCheckTimestamp(storage), oneMinuteAgo);
+    assert.deepEqual(getDismissedUpdateVersions(storage), ['1.1.36']);
+
+    // Automatic check after < 6h is still throttled; after 6h is still suppressed for dismissed v1.1.36
+    const autoStillThrottled = await checkForAppUpdate({
+      installedVersion: '1.1.35',
+      platform: 'web',
+      storage,
+      nowMs: BASE_TIME + 5 * 60 * 1000,
+      fetchFn: createMockFetch(() => {
+        throw new Error('Should remain throttled before 6h elapsed');
+      }),
+    });
+    assert.equal(autoStillThrottled.status, 'throttled');
+
+    const autoAfter6h = await checkForAppUpdate({
+      installedVersion: '1.1.35',
+      platform: 'web',
+      storage,
+      nowMs: oneMinuteAgo + UPDATE_CHECK_INTERVAL_MS,
+      fetchFn: createMockFetch(() =>
+        new Response(JSON.stringify(makeGitHubReleaseJson('v1.1.36')), { status: 200 }),
+      ),
+    });
+    assert.equal(autoAfter6h.status, 'suppressed');
+  }
+
+  // Test 28: SettingsScreen & localized strings render cleanly in English (LTR) and Arabic (RTL)
+  {
+    assert.equal(UI_TEXT.en.checkForUpdatesBtn, 'Check for Updates');
+    assert.equal(UI_TEXT.ar.checkForUpdatesBtn, 'التحقق من وجود تحديثات');
+    assert.equal(UI_TEXT.en.checkingForUpdatesText, 'Checking for updates...');
+    assert.equal(UI_TEXT.ar.checkingForUpdatesText, 'جارٍ التحقق من وجود تحديثات...');
+    assert.equal(UI_TEXT.en.updateUpToDateMessage, 'You are using the latest version.');
+    assert.equal(UI_TEXT.ar.updateUpToDateMessage, 'أنت تستخدم أحدث إصدار.');
+    assert.equal(
+      UI_TEXT.en.updateCheckErrorMessage,
+      'Unable to check for updates. Please check your internet connection and try again.',
+    );
+    assert.equal(
+      UI_TEXT.ar.updateCheckErrorMessage,
+      'تعذر التحقق من وجود تحديثات. يرجى التحقق من اتصالك بالإنترنت والمحاولة مرة أخرى.',
+    );
+
+    const ext = createDefaultExtendedSettings();
+    const settingsEn = renderToStaticMarkup(
+      React.createElement(SettingsScreen, {
+        lang: 'en',
+        graphicsSettings: { ...DEFAULT_GRAPHICS_SETTINGS },
+        extendedSettings: ext,
+        gameSettings: { mouseSensitivity: 1, muted: false, invertY: false },
+        mobileSettings: { ...DEFAULT_MOBILE_SETTINGS },
+        showMobileControls: false,
+        onApply: () => {},
+        onResetAll: () => {},
+        onOpenCustomizeControls: () => {},
+        onBack: () => {},
+      }),
+    );
+    assert.ok(settingsEn.includes('data-testid="settings-check-updates-btn"'));
+    assert.ok(settingsEn.includes('Check for Updates'));
+
+    const settingsAr = renderToStaticMarkup(
+      React.createElement(SettingsScreen, {
+        lang: 'ar',
+        graphicsSettings: { ...DEFAULT_GRAPHICS_SETTINGS },
+        extendedSettings: ext,
+        gameSettings: { mouseSensitivity: 1, muted: false, invertY: false },
+        mobileSettings: { ...DEFAULT_MOBILE_SETTINGS },
+        showMobileControls: false,
+        onApply: () => {},
+        onResetAll: () => {},
+        onOpenCustomizeControls: () => {},
+        onBack: () => {},
+      }),
+    );
+    assert.ok(settingsAr.includes('dir="rtl"'));
+    assert.ok(settingsAr.includes('التحقق من وجود تحديثات'));
+  }
+
+  console.log('ALL 28 UPDATE SYSTEM VERIFICATION TESTS PASSED!');
 }
 
 run().catch((err) => {
