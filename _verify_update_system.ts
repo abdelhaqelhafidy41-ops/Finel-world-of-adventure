@@ -19,8 +19,11 @@ import {
   markUpdateDialogShownForVersion,
   normalizeSemver,
   parseGitHubLatestRelease,
+  parseSafeReleaseNotesBlocks,
   resetSessionUpdateDialogState,
   resolveGitHubReleaseUpdateUrl,
+  sanitizeGitHubReleaseBody,
+  sanitizeGitHubReleaseTitle,
   sanitizeTrustedGitHubUrl,
   setLastUpdateCheckTimestamp,
   shouldPerformUpdateCheck,
@@ -60,6 +63,7 @@ function createThrowingStorage(): UpdateStorageAdapter {
 function makeGitHubReleaseJson(
   tagName: string,
   options?: {
+    name?: string;
     draft?: boolean;
     prerelease?: boolean;
     htmlUrl?: string;
@@ -69,7 +73,7 @@ function makeGitHubReleaseJson(
 ) {
   return {
     tag_name: tagName,
-    name: `World of Adventure ${tagName}`,
+    name: options?.name !== undefined ? options.name : `World of Adventure ${tagName}`,
     draft: options?.draft ?? false,
     prerelease: options?.prerelease ?? false,
     html_url:
@@ -897,7 +901,183 @@ async function run(): Promise<void> {
     assert.ok(settingsAr.includes('التحقق من وجود تحديثات'));
   }
 
-  console.log('ALL 28 UPDATE SYSTEM VERIFICATION TESTS PASSED!');
+  // Test 29: Release title + long structured markdown release notes render inside scrollable container
+  {
+    const longBody = [
+      '## New Features',
+      '- Added **Animal Name Tag** tool for tamed companions',
+      '- Added *smooth* cart seating alignment across slopes',
+      '',
+      '## Improvements',
+      '1. Improved `UpdateNotificationModal` layout and scrolling',
+      '2. Reduced chunk hitching on mobile GPUs',
+      '3. Enhanced collision response around village fences',
+      '',
+      '## Bug Fixes',
+      ...Array.from({ length: 16 }, (_, idx) => `- Fixed gameplay edge case #${idx + 1}`),
+      '',
+      'Thank you for playing!',
+      'See you in the wilderness.',
+    ].join('\n');
+
+    const res = await checkForManualAppUpdate({
+      installedVersion: '1.1.34',
+      platform: 'android',
+      fetchFn: createMockFetch(() =>
+        new Response(
+          JSON.stringify(
+            makeGitHubReleaseJson('v1.1.35', {
+              name: 'World of Adventure 1.1.35 — Companions & Stability',
+              body: longBody,
+            }),
+          ),
+          { status: 200 },
+        ),
+      ),
+    });
+
+    assert.equal(res.status, 'update_available');
+    assert.ok(res.updateInfo);
+    assert.equal(
+      res.updateInfo.releaseTitle,
+      'World of Adventure 1.1.35 — Companions & Stability',
+    );
+    assert.ok(res.updateInfo.releaseNotesBody?.includes('Fixed gameplay edge case #16'));
+
+    const blocks = parseSafeReleaseNotesBlocks(res.updateInfo.releaseNotesBody);
+    assert.equal(blocks.some((b) => b.type === 'heading'), true);
+    assert.equal(blocks.some((b) => b.type === 'bullet_list'), true);
+    assert.equal(blocks.some((b) => b.type === 'ordered_list'), true);
+    assert.equal(blocks.some((b) => b.type === 'paragraph'), true);
+
+    const htmlEn = renderToStaticMarkup(
+      React.createElement(UpdateNotificationModal, {
+        lang: 'en',
+        updateInfo: res.updateInfo,
+        onClose: () => {},
+      }),
+    );
+
+    assert.ok(htmlEn.includes('v1.1.34'));
+    assert.ok(htmlEn.includes('v1.1.35'));
+    assert.ok(htmlEn.includes('data-testid="update-release-title"'));
+    assert.ok(htmlEn.includes('World of Adventure 1.1.35 — Companions &amp; Stability'));
+    assert.ok(htmlEn.includes('What&#x27;s New') || htmlEn.includes("What's New"));
+    assert.ok(htmlEn.includes('data-testid="update-release-notes-scroll"'));
+    assert.ok(htmlEn.includes('hud-panel-scroll'));
+    assert.ok(htmlEn.includes('overflow-y-auto'));
+    assert.ok(htmlEn.includes('overflow-hidden'));
+    assert.ok(htmlEn.includes('<h3'));
+    assert.ok(htmlEn.includes('<ul'));
+    assert.ok(htmlEn.includes('<ol'));
+    assert.ok(htmlEn.includes('<strong'));
+    assert.ok(htmlEn.includes('<em'));
+    assert.ok(htmlEn.includes('<code'));
+    assert.ok(htmlEn.includes('<br/>') || htmlEn.includes('<br />'));
+    assert.ok(htmlEn.includes('Fixed gameplay edge case #16'));
+    assert.ok(htmlEn.includes('data-testid="update-now-btn"'));
+    assert.ok(htmlEn.includes('data-testid="update-close-btn"'));
+  }
+
+  // Test 30: Arabic RTL release notes & localized "ما الجديد؟" section
+  {
+    const arabicRelease = parseGitHubLatestRelease(
+      makeGitHubReleaseJson('v1.1.35', {
+        name: 'تحديث عالم المغامرة 1.1.35',
+        body: '## ما الجديد\n- إضافة **بطاقة تسمية الحيوان**\n- تحسينات في الأداء وإصلاح الأخطاء',
+      }),
+    );
+    assert.ok(arabicRelease);
+
+    const htmlAr = renderToStaticMarkup(
+      React.createElement(UpdateNotificationModal, {
+        lang: 'ar',
+        updateInfo: {
+          installedVersion: '1.1.34',
+          latestVersion: arabicRelease.version,
+          platform: 'web',
+          updateUrl: arabicRelease.htmlUrl,
+          releasePageUrl: arabicRelease.htmlUrl,
+          releaseTitle: arabicRelease.releaseTitle,
+          releaseNotesSummary: arabicRelease.releaseNotesSummary,
+          releaseNotesBody: arabicRelease.releaseNotesBody,
+          releaseNotes: {
+            ar: arabicRelease.releaseNotesSummary || '',
+            en: arabicRelease.releaseNotesSummary || '',
+          },
+        },
+        onClose: () => {},
+      }),
+    );
+    assert.ok(htmlAr.includes('dir="rtl"'));
+    assert.ok(htmlAr.includes('ما الجديد؟'));
+    assert.ok(htmlAr.includes('تحديث عالم المغامرة 1.1.35'));
+    assert.ok(htmlAr.includes('بطاقة تسمية الحيوان'));
+    assert.ok(htmlAr.includes('data-testid="update-release-notes-scroll"'));
+  }
+
+  // Test 31: Empty / whitespace release body displays compact localized fallback instead of empty box
+  {
+    const res = await checkForManualAppUpdate({
+      installedVersion: '1.1.34',
+      platform: 'web',
+      fetchFn: createMockFetch(() =>
+        new Response(
+          JSON.stringify(
+            makeGitHubReleaseJson('v1.1.35', {
+              name: 'v1.1.35',
+              body: '   \n\n   ',
+            }),
+          ),
+          { status: 200 },
+        ),
+      ),
+    });
+    assert.equal(res.status, 'update_available');
+    assert.ok(res.updateInfo);
+    assert.equal(res.updateInfo.releaseNotesBody, null);
+
+    const htmlEn = renderToStaticMarkup(
+      React.createElement(UpdateNotificationModal, {
+        lang: 'en',
+        updateInfo: res.updateInfo,
+        onClose: () => {},
+      }),
+    );
+    assert.ok(htmlEn.includes('data-testid="update-release-notes-empty"'));
+    assert.ok(htmlEn.includes('No release notes are available for this update.'));
+    assert.ok(!htmlEn.includes('data-testid="update-release-notes-scroll"'));
+
+    const htmlAr = renderToStaticMarkup(
+      React.createElement(UpdateNotificationModal, {
+        lang: 'ar',
+        updateInfo: res.updateInfo,
+        onClose: () => {},
+      }),
+    );
+    assert.ok(htmlAr.includes('data-testid="update-release-notes-empty"'));
+    assert.ok(htmlAr.includes('لا توجد ملاحظات إصدار متاحة لهذا التحديث.'));
+    assert.ok(!htmlAr.includes('data-testid="update-release-notes-scroll"'));
+  }
+
+  // Test 32: Sanitizer strips unsafe HTML/script tags and javascript: markdown links cleanly
+  {
+    assert.equal(
+      sanitizeGitHubReleaseTitle('<b>Release</b><script>alert(1)</script> v1.1.35'),
+      'Release v1.1.35',
+    );
+    const cleanedBody = sanitizeGitHubReleaseBody(
+      '<script>alert("xss")</script>\n<img src="x" onerror="alert(2)">\n## Fixes\n- Safe [Click Here](javascript:alert(3)) item',
+    );
+    assert.ok(cleanedBody);
+    assert.ok(!cleanedBody.includes('<script'));
+    assert.ok(!cleanedBody.includes('<img'));
+    assert.ok(!cleanedBody.includes('javascript:'));
+    assert.ok(!cleanedBody.includes('alert('));
+    assert.ok(cleanedBody.includes('Click Here'));
+  }
+
+  console.log('ALL 32 UPDATE SYSTEM VERIFICATION TESTS PASSED!');
 }
 
 run().catch((err) => {

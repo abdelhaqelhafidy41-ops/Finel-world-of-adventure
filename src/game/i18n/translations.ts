@@ -1067,6 +1067,7 @@ export interface UiStrings {
   updateCloseBtn: string;
   updateDontShowAgainBtn: string;
   updateReleaseNotesLabel: string;
+  updateNoReleaseNotesText: string;
   checkForUpdatesBtn: string;
   checkingForUpdatesText: string;
   updateUpToDateMessage: string;
@@ -2464,11 +2465,12 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     updateAvailableBody:
       'Update the game to enjoy the new features, bug fixes, and an improved gameplay experience.',
     updateCurrentVersionLabel: 'Current Version',
-    updateNewVersionLabel: 'New Version',
+    updateNewVersionLabel: 'Latest Version',
     updateNowBtn: 'Update Now',
     updateCloseBtn: 'Close',
     updateDontShowAgainBtn: "Don't show this again",
-    updateReleaseNotesLabel: "What's new",
+    updateReleaseNotesLabel: "What's New",
+    updateNoReleaseNotesText: 'No release notes are available for this update.',
     checkForUpdatesBtn: 'Check for Updates',
     checkingForUpdatesText: 'Checking for updates...',
     updateUpToDateMessage: 'You are using the latest version.',
@@ -3973,7 +3975,8 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     updateNowBtn: 'تحديث الآن',
     updateCloseBtn: 'إغلاق',
     updateDontShowAgainBtn: 'لا تظهر هذه الرسالة مرة أخرى',
-    updateReleaseNotesLabel: 'ما الجديد',
+    updateReleaseNotesLabel: 'ما الجديد؟',
+    updateNoReleaseNotesText: 'لا توجد ملاحظات إصدار متاحة لهذا التحديث.',
     checkForUpdatesBtn: 'التحقق من وجود تحديثات',
     checkingForUpdatesText: 'جارٍ التحقق من وجود تحديثات...',
     updateUpToDateMessage: 'أنت تستخدم أحدث إصدار.',

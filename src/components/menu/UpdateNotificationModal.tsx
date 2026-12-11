@@ -1,7 +1,12 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ArrowDownToLine, ExternalLink, X } from 'lucide-react';
 import { UI_TEXT, type Language } from '../../game/i18n/translations';
-import type { AppUpdateInfo } from '../../game/settings/AppUpdateService';
+import {
+  parseSafeReleaseNotesBlocks,
+  type AppUpdateInfo,
+  type ReleaseNoteBlock,
+  type ReleaseNoteInlineSegment,
+} from '../../game/settings/AppUpdateService';
 import { openSafeExternalUrl } from '../../utils/platformExit';
 
 interface UpdateNotificationModalProps {
@@ -10,6 +15,105 @@ interface UpdateNotificationModalProps {
   onClose: (dontShowAgain: boolean) => void;
   onUpdate?: (dontShowAgain: boolean) => void;
   onOpenUrl?: (url: string) => Promise<boolean> | boolean;
+}
+
+function renderInlineSegments(
+  segments: ReleaseNoteInlineSegment[],
+  keyPrefix: string,
+): React.ReactNode {
+  return segments.map((seg, idx) => {
+    const key = `${keyPrefix}-${idx}`;
+    switch (seg.type) {
+      case 'bold':
+        return (
+          <strong key={key} className="font-semibold text-[#f3f8f1]">
+            {seg.text}
+          </strong>
+        );
+      case 'italic':
+        return (
+          <em key={key} className="italic text-[#dde9dc]">
+            {seg.text}
+          </em>
+        );
+      case 'code':
+        return (
+          <code
+            key={key}
+            className="rounded bg-[#0d1712] border border-[#263c30] px-1 py-0.5 font-mono text-[11px] text-[#e8c67a]"
+          >
+            {seg.text}
+          </code>
+        );
+      default:
+        return <React.Fragment key={key}>{seg.text}</React.Fragment>;
+    }
+  });
+}
+
+function renderReleaseNoteBlock(
+  block: ReleaseNoteBlock,
+  index: number,
+): React.ReactNode {
+  const key = `rn-block-${index}`;
+  switch (block.type) {
+    case 'heading': {
+      const headingClass =
+        block.level === 1
+          ? 'text-xs sm:text-[13px] font-bold text-[#f5c76b] pt-0.5'
+          : block.level === 2
+            ? 'text-xs sm:text-[13px] font-semibold text-[#ebd294] pt-0.5'
+            : 'text-[11px] sm:text-xs font-semibold text-[#cde0ce] pt-0.5';
+      return (
+        <h3 key={key} dir="auto" className={headingClass}>
+          {renderInlineSegments(block.segments, key)}
+        </h3>
+      );
+    }
+    case 'bullet_list':
+      return (
+        <ul
+          key={key}
+          dir="auto"
+          className="list-disc ps-5 space-y-1 text-xs sm:text-[13px] text-[#d5e2d5] leading-relaxed"
+        >
+          {block.items.map((itemSegments, itemIdx) => (
+            <li key={`${key}-li-${itemIdx}`} dir="auto" className="break-words">
+              {renderInlineSegments(itemSegments, `${key}-li-${itemIdx}`)}
+            </li>
+          ))}
+        </ul>
+      );
+    case 'ordered_list':
+      return (
+        <ol
+          key={key}
+          dir="auto"
+          className="list-decimal ps-5 space-y-1 text-xs sm:text-[13px] text-[#d5e2d5] leading-relaxed"
+        >
+          {block.items.map((itemSegments, itemIdx) => (
+            <li key={`${key}-ol-${itemIdx}`} dir="auto" className="break-words">
+              {renderInlineSegments(itemSegments, `${key}-ol-${itemIdx}`)}
+            </li>
+          ))}
+        </ol>
+      );
+    case 'paragraph':
+      return (
+        <p
+          key={key}
+          dir="auto"
+          className="text-xs sm:text-[13px] text-[#d5e2d5] leading-relaxed break-words"
+        >
+          {block.lines.map((lineSegments, lineIdx) => (
+            <React.Fragment key={`${key}-line-${lineIdx}`}>
+              {lineIdx > 0 && <br />}
+              {renderInlineSegments(lineSegments, `${key}-line-${lineIdx}`)}
+            </React.Fragment>
+          ))}
+        </p>
+      );
+  }
 }
 
 export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = ({
@@ -22,7 +126,16 @@ export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = (
   const [dontShowAgain, setDontShowAgain] = useState(false);
   const t = UI_TEXT[lang];
   const isRtl = lang === 'ar';
-  const releaseSummary = updateInfo.releaseNotesSummary?.trim() || '';
+  const releaseTitle = updateInfo.releaseTitle?.trim() || '';
+  const rawReleaseNotes =
+    updateInfo.releaseNotesBody !== undefined
+      ? updateInfo.releaseNotesBody ?? ''
+      : updateInfo.releaseNotesSummary ?? '';
+
+  const releaseBlocks = useMemo(
+    () => parseSafeReleaseNotesBlocks(rawReleaseNotes),
+    [rawReleaseNotes],
+  );
 
   const handleClose = () => {
     onClose(dontShowAgain);
@@ -47,10 +160,10 @@ export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = (
     >
       <div
         dir={isRtl ? 'rtl' : 'ltr'}
-        className="woa-surface w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-2xl bg-[#101c16] border border-[#2d4638] p-4 sm:p-5 text-[#f1f5ee] shadow-2xl"
+        className="woa-surface w-full max-w-md max-h-[86dvh] sm:max-h-[82dvh] flex flex-col overflow-hidden rounded-2xl bg-[#101c16] border border-[#2d4638] p-4 sm:p-5 text-[#f1f5ee] shadow-2xl"
       >
-        {/* Header */}
-        <div className="flex items-start justify-between gap-3">
+        {/* Fixed Header */}
+        <div className="shrink-0 flex items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-[#e5a93c]/15 border border-[#e5a93c]/40 flex items-center justify-center shrink-0 text-[#e5a93c]">
               <ArrowDownToLine className="w-5 h-5" />
@@ -62,7 +175,16 @@ export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = (
               >
                 {t.updateAvailableTitle}
               </h2>
-              <p className="mt-1 text-xs sm:text-sm text-[#c4d5c4] leading-relaxed">
+              {releaseTitle && (
+                <p
+                  dir="auto"
+                  data-testid="update-release-title"
+                  className="mt-0.5 text-xs sm:text-[13px] font-semibold text-[#f5c76b] leading-snug break-words"
+                >
+                  {releaseTitle}
+                </p>
+              )}
+              <p className="mt-1 text-xs sm:text-[13px] text-[#c4d5c4] leading-relaxed">
                 {t.updateAvailableBody}
               </p>
             </div>
@@ -79,8 +201,8 @@ export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = (
           </button>
         </div>
 
-        {/* Version Badges */}
-        <div className="mt-3.5 grid grid-cols-2 gap-2">
+        {/* Fixed Version Cards */}
+        <div className="shrink-0 mt-3.5 grid grid-cols-2 gap-2">
           <div className="rounded-xl bg-[#15241c] border border-[#273d30] px-3 py-2 text-start">
             <div className="text-[10px] sm:text-[11px] text-[#9cb0a0]">
               {t.updateCurrentVersionLabel}
@@ -107,63 +229,81 @@ export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = (
           </div>
         </div>
 
-        {/* Release Notes Summary (safe plain text only) */}
-        {releaseSummary && (
+        {/* What's New / Scrollable Release Notes */}
+        {releaseBlocks.length > 0 ? (
           <div
             data-testid="update-release-notes"
-            className="mt-3 rounded-xl bg-[#14221a] border border-[#253b2e] px-3 py-2.5 text-start"
+            className="mt-3 flex-1 min-h-0 flex flex-col overflow-hidden rounded-xl bg-[#14221a] border border-[#253b2e] text-start"
           >
-            <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wide text-[#9cb4a2]">
+            <div className="shrink-0 border-b border-[#22372b] bg-[#16271e] px-3.5 py-2 text-[11px] sm:text-xs font-semibold tracking-wide text-[#e8c67a]">
+              {t.updateReleaseNotesLabel}
+            </div>
+            <div
+              data-testid="update-release-notes-scroll"
+              tabIndex={0}
+              className="hud-panel-scroll flex-1 min-h-0 max-h-[38dvh] sm:max-h-[40dvh] overflow-y-auto px-3.5 py-2.5 space-y-2.5"
+            >
+              {releaseBlocks.map((block, index) => renderReleaseNoteBlock(block, index))}
+            </div>
+          </div>
+        ) : (
+          <div
+            data-testid="update-release-notes"
+            className="shrink-0 mt-3 rounded-xl bg-[#14221a] border border-[#253b2e] px-3.5 py-2.5 text-start"
+          >
+            <div className="text-[11px] sm:text-xs font-semibold tracking-wide text-[#e8c67a]">
               {t.updateReleaseNotesLabel}
             </div>
             <p
-              dir="auto"
-              className="mt-1 max-h-24 overflow-y-auto text-[11px] sm:text-xs text-[#d5e2d5] leading-relaxed break-words"
+              data-testid="update-release-notes-empty"
+              className="mt-1 text-xs text-[#9eb5a3] leading-relaxed"
             >
-              {releaseSummary}
+              {t.updateNoReleaseNotesText}
             </p>
           </div>
         )}
 
-        {/* Don't Show Again Checkbox */}
-        <label
-          htmlFor="update-dont-show-again-checkbox"
-          className="mt-3.5 flex items-center gap-2.5 min-h-[36px] px-1 py-1 rounded-lg hover:bg-[#16261d]/70 cursor-pointer select-none"
-        >
-          <input
-            id="update-dont-show-again-checkbox"
-            type="checkbox"
-            checked={dontShowAgain}
-            onChange={(e) => setDontShowAgain(e.target.checked)}
-            data-testid="update-dont-show-again-checkbox"
-            className="w-4 h-4 rounded border-[#3d5e4b] bg-[#15241c] text-[#e5a93c] accent-[#e5a93c] cursor-pointer shrink-0"
-          />
-          <span className="text-xs sm:text-[13px] text-[#b9cbbd]">
-            {t.updateDontShowAgainBtn}
-          </span>
-        </label>
+        {/* Fixed Footer Controls */}
+        <div className="shrink-0">
+          <label
+            htmlFor="update-dont-show-again-checkbox"
+            className="mt-3 flex items-center gap-2.5 min-h-[36px] px-1 py-1 rounded-lg hover:bg-[#16261d]/70 cursor-pointer select-none"
+          >
+            <input
+              id="update-dont-show-again-checkbox"
+              type="checkbox"
+              checked={dontShowAgain}
+              onChange={(e) => setDontShowAgain(e.target.checked)}
+              data-testid="update-dont-show-again-checkbox"
+              className="w-4 h-4 rounded border-[#3d5e4b] bg-[#15241c] text-[#e5a93c] accent-[#e5a93c] cursor-pointer shrink-0"
+            />
+            <span className="text-xs sm:text-[13px] text-[#b9cbbd]">
+              {t.updateDontShowAgainBtn}
+            </span>
+          </label>
 
-        {/* Primary & Secondary Actions */}
-        <div className="mt-3 flex flex-col sm:flex-row gap-2">
-          <button
-            type="button"
-            onClick={() => void handleUpdateClick()}
-            data-testid="update-now-btn"
-            className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#e5a93c] hover:bg-[#eeb750] active:scale-[0.98] text-[#111914] font-display font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shadow-md transition-colors cursor-pointer"
-          >
-            <span>{t.updateNowBtn}</span>
-            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-          </button>
-          <button
-            type="button"
-            onClick={handleClose}
-            data-testid="update-close-btn"
-            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#192b22] hover:bg-[#233a2e] border border-[#2f493b] text-xs sm:text-sm font-medium text-[#e4ece1] transition-colors cursor-pointer"
-          >
-            {t.updateCloseBtn}
-          </button>
+          <div className="mt-2.5 flex flex-col sm:flex-row gap-2">
+            <button
+              type="button"
+              onClick={() => void handleUpdateClick()}
+              data-testid="update-now-btn"
+              className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#e5a93c] hover:bg-[#eeb750] active:scale-[0.98] text-[#111914] font-display font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shadow-md transition-colors cursor-pointer"
+            >
+              <span>{t.updateNowBtn}</span>
+              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={handleClose}
+              data-testid="update-close-btn"
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#192b22] hover:bg-[#233a2e] border border-[#2f493b] text-xs sm:text-sm font-medium text-[#e4ece1] transition-colors cursor-pointer"
+            >
+              {t.updateCloseBtn}
+            </button>
+          </div>
         </div>
       </div>
     </div>
   );
 };
+

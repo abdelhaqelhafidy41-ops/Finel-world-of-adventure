@@ -22,12 +22,38 @@ export interface GitHubReleasePayload {
   assets?: unknown;
 }
 
+export interface ReleaseNoteInlineSegment {
+  type: 'text' | 'bold' | 'italic' | 'code';
+  text: string;
+}
+
+export type ReleaseNoteBlock =
+  | {
+      type: 'heading';
+      level: 1 | 2 | 3;
+      segments: ReleaseNoteInlineSegment[];
+    }
+  | {
+      type: 'paragraph';
+      lines: ReleaseNoteInlineSegment[][];
+    }
+  | {
+      type: 'bullet_list';
+      items: ReleaseNoteInlineSegment[][];
+    }
+  | {
+      type: 'ordered_list';
+      items: ReleaseNoteInlineSegment[][];
+    };
+
 export interface ParsedGitHubRelease {
   version: string;
   tagName: string;
+  releaseTitle?: string | null;
   htmlUrl: string;
   assets: GitHubReleaseAsset[];
   releaseNotesSummary: string | null;
+  releaseNotesBody?: string | null;
 }
 
 export interface AppUpdateInfo {
@@ -36,7 +62,9 @@ export interface AppUpdateInfo {
   platform: AppPlatform;
   updateUrl: string;
   releasePageUrl: string;
+  releaseTitle?: string | null;
   releaseNotesSummary: string | null;
+  releaseNotesBody?: string | null;
   releaseNotes: {
     ar: string;
     en: string;
@@ -462,13 +490,180 @@ export function sanitizeTrustedGitHubUrl(raw: unknown): string | null {
   }
 }
 
+function stripUnsafeHtmlAndScripts(input: string): string {
+  return input
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+}
+
+/**
+ * Sanitizes a GitHub release title into clean plain text without HTML or control characters.
+ */
+export function sanitizeGitHubReleaseTitle(name: unknown, maxLength = 140): string | null {
+  if (typeof name !== 'string') return null;
+  const cleaned = stripUnsafeHtmlAndScripts(name)
+    .replace(/\r\n|\r|\n/g, ' ')
+    .replace(/^#+\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+  if (cleaned.length <= maxLength) return cleaned;
+  return `${cleaned.slice(0, Math.max(16, maxLength - 3)).trimEnd()}...`;
+}
+
+/**
+ * Sanitizes a GitHub release markdown body for safe structured rendering while preserving
+ * line breaks, headings, lists, and emphasis. Strips raw HTML, scripts, and unsafe URLs.
+ */
+export function sanitizeGitHubReleaseBody(body: unknown, maxLength = 12000): string | null {
+  if (typeof body !== 'string') return null;
+  const normalized = stripUnsafeHtmlAndScripts(body.replace(/\r\n?/g, '\n'))
+    // Convert markdown images ![alt](url) to alt text only
+    .replace(/!\[([^\]]*)\]\(([^)]*)\)/g, '$1')
+    // Convert markdown links [label](url) to label text only (prevents javascript:/data: links)
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
+    // Strip any stray unsafe pseudo-protocol strings
+    .replace(/(?:javascript|vbscript|data)\s*:/gi, '')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+$/g, ''))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  if (!normalized) return null;
+  if (normalized.length <= maxLength) return normalized;
+  const slice = normalized.slice(0, Math.max(40, maxLength - 3));
+  const lastBreak = Math.max(slice.lastIndexOf('\n'), slice.lastIndexOf(' '));
+  const cut = lastBreak > maxLength * 0.7 ? slice.slice(0, lastBreak) : slice;
+  return `${cut.trimEnd()}...`;
+}
+
+/**
+ * Parses inline emphasis (**bold**, __bold__, *italic*, `code`) safely without HTML/JS.
+ */
+export function parseSafeReleaseNotesInline(text: string): ReleaseNoteInlineSegment[] {
+  if (!text) return [];
+  const segments: ReleaseNoteInlineSegment[] = [];
+  const pattern =
+    /`([^`\n]+)`|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*|(?<!\w)_([^_\n]+)_(?!\w)/g;
+  let lastIndex = 0;
+
+  for (const match of text.matchAll(pattern)) {
+    const idx = match.index ?? 0;
+    if (idx > lastIndex) {
+      segments.push({ type: 'text', text: text.slice(lastIndex, idx) });
+    }
+    if (match[1] !== undefined) {
+      segments.push({ type: 'code', text: match[1] });
+    } else if (match[2] !== undefined || match[3] !== undefined) {
+      segments.push({ type: 'bold', text: match[2] ?? match[3] });
+    } else if (match[4] !== undefined || match[5] !== undefined) {
+      segments.push({ type: 'italic', text: match[4] ?? match[5] });
+    }
+    lastIndex = idx + match[0].length;
+  }
+
+  if (lastIndex < text.length) {
+    segments.push({ type: 'text', text: text.slice(lastIndex) });
+  }
+
+  return segments.length > 0 ? segments : [{ type: 'text', text }];
+}
+
+/**
+ * Parses a GitHub release markdown body into safe structured React-ready blocks.
+ */
+export function parseSafeReleaseNotesBlocks(body: unknown): ReleaseNoteBlock[] {
+  const sanitized = sanitizeGitHubReleaseBody(body);
+  if (!sanitized) return [];
+
+  const blocks: ReleaseNoteBlock[] = [];
+  let paragraphLines: ReleaseNoteInlineSegment[][] = [];
+  let listType: 'bullet_list' | 'ordered_list' | null = null;
+  let listItems: ReleaseNoteInlineSegment[][] = [];
+
+  const flushParagraph = () => {
+    if (paragraphLines.length > 0) {
+      blocks.push({ type: 'paragraph', lines: paragraphLines });
+      paragraphLines = [];
+    }
+  };
+
+  const flushList = () => {
+    if (listType && listItems.length > 0) {
+      blocks.push({ type: listType, items: listItems });
+    }
+    listType = null;
+    listItems = [];
+  };
+
+  for (const rawLine of sanitized.split('\n')) {
+    const trimmed = rawLine.trim();
+
+    if (!trimmed || /^([-*_])\1{2,}$/.test(trimmed)) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+
+    const headingMatch = /^(#{1,6})\s+(.+?)\s*#*$/.exec(trimmed);
+    if (headingMatch) {
+      flushParagraph();
+      flushList();
+      const level = Math.min(3, headingMatch[1].length) as 1 | 2 | 3;
+      blocks.push({
+        type: 'heading',
+        level,
+        segments: parseSafeReleaseNotesInline(headingMatch[2].trim()),
+      });
+      continue;
+    }
+
+    const bulletMatch = /^\s*(?:[-*+•])\s+(.+)$/.exec(rawLine);
+    if (bulletMatch) {
+      flushParagraph();
+      if (listType !== 'bullet_list') {
+        flushList();
+        listType = 'bullet_list';
+      }
+      listItems.push(parseSafeReleaseNotesInline(bulletMatch[1].trim()));
+      continue;
+    }
+
+    const orderedMatch = /^\s*\d+[.)]\s+(.+)$/.exec(rawLine);
+    if (orderedMatch) {
+      flushParagraph();
+      if (listType !== 'ordered_list') {
+        flushList();
+        listType = 'ordered_list';
+      }
+      listItems.push(parseSafeReleaseNotesInline(orderedMatch[1].trim()));
+      continue;
+    }
+
+    flushList();
+    const quoteStripped = trimmed.replace(/^>\s*/, '').trim();
+    if (quoteStripped) {
+      paragraphLines.push(parseSafeReleaseNotesInline(quoteStripped));
+    }
+  }
+
+  flushParagraph();
+  flushList();
+
+  return blocks;
+}
+
 /**
  * Extracts clean plain-text release notes summary from a GitHub release markdown body.
  * Strips HTML tags and markdown syntax; safe for plain React text rendering.
  */
 export function formatGitHubReleaseSummary(body: unknown, maxLength = 240): string | null {
   if (typeof body !== 'string') return null;
-  const raw = body.replace(/\r\n/g, '\n').trim();
+  const raw = stripUnsafeHtmlAndScripts(body.replace(/\r\n/g, '\n')).trim();
   if (!raw) return null;
 
   const lines = raw.split('\n');
@@ -478,7 +673,6 @@ export function formatGitHubReleaseSummary(body: unknown, maxLength = 240): stri
 
   for (const rawLine of lines) {
     let line = rawLine
-      .replace(/<[^>]*>/g, ' ')
       .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
       .replace(/[`*_~]/g, '')
       .trim();
@@ -560,9 +754,11 @@ export function parseGitHubLatestRelease(raw: unknown): ParsedGitHubRelease | nu
   return {
     version,
     tagName: rawTag.startsWith('v') || rawTag.startsWith('V') ? rawTag : `v${version}`,
+    releaseTitle: sanitizeGitHubReleaseTitle(payload.name),
     htmlUrl,
     assets,
     releaseNotesSummary: formatGitHubReleaseSummary(payload.body),
+    releaseNotesBody: sanitizeGitHubReleaseBody(payload.body),
   };
 }
 
@@ -745,7 +941,9 @@ export async function checkForAppUpdate(options?: {
       platform,
       updateUrl,
       releasePageUrl: parsedRelease.htmlUrl,
+      releaseTitle: parsedRelease.releaseTitle ?? null,
       releaseNotesSummary: parsedRelease.releaseNotesSummary,
+      releaseNotesBody: parsedRelease.releaseNotesBody ?? null,
       releaseNotes: {
         ar: parsedRelease.releaseNotesSummary || DEFAULT_UPDATE_BODY_AR,
         en: parsedRelease.releaseNotesSummary || DEFAULT_UPDATE_BODY_EN,
@@ -837,7 +1035,9 @@ export async function checkForManualAppUpdate(options?: {
       platform,
       updateUrl,
       releasePageUrl: parsedRelease.htmlUrl,
+      releaseTitle: parsedRelease.releaseTitle ?? null,
       releaseNotesSummary: parsedRelease.releaseNotesSummary,
+      releaseNotesBody: parsedRelease.releaseNotesBody ?? null,
       releaseNotes: {
         ar: parsedRelease.releaseNotesSummary || DEFAULT_UPDATE_BODY_AR,
         en: parsedRelease.releaseNotesSummary || DEFAULT_UPDATE_BODY_EN,
