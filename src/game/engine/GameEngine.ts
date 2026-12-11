@@ -62,10 +62,12 @@ import { getBiomeAt, groundHeightAt, DEFAULT_WORLD_SEED, WATER_LEVEL } from '../
 import {
   findNearestValidLand,
   findNearestValidResourceLocation,
+  findSafeClearColliderPoint,
   findValidQuestTargetPoint,
   getHydrologyClearance,
   getWorldGenTelemetry,
   isLand,
+  isPointBlockedByColliders,
   isWater,
 } from '../world/WorldPlacementValidator';
 import { WorldGenDebugRenderer } from '../world/WorldGenDebugRenderer';
@@ -1247,10 +1249,7 @@ export class GameEngine {
         return engine.enteredBuildingRecently;
       },
       getItemCount: (itemId) => this.inventoryManager.getItemCount(itemId),
-      getNpcPosition: (npcId) => {
-        const npc = this.world?.npcs.npcs.find((n) => n.id === npcId && !n.isDead);
-        return npc ? { x: npc.position.x, z: npc.position.z } : null;
-      },
+      getNpcPosition: (npcId) => this.resolveNpcWorldPosition(npcId),
       isNpcAlive: (npcId) => {
         const npc = this.world?.npcs.npcs.find((n) => n.id === npcId);
         if (!npc) return null;
@@ -1400,35 +1399,161 @@ export class GameEngine {
     return group;
   }
 
+  private resolveNpcWorldPosition(
+    npcId: string,
+    includeSideQuestDefs = false,
+  ): { x: number; z: number } | null {
+    const npc = this.world?.npcs.npcs.find((n) => n.id === npcId && !n.isDead);
+    if (npc) return { x: npc.position.x, z: npc.position.z };
+    if (!this.world || this.world.npcs.isNpcPersistedDead(npcId)) return null;
+    for (const v of this.world.village.villages) {
+      if (v.id === 'oakhollow' || v.isLoaded) continue;
+      if (!npcId.startsWith(`npc-${v.id}-`)) continue;
+      if (getVillageNpcRoster(v).some((entry) => entry.id === npcId)) {
+        return { x: v.centerX, z: v.centerZ };
+      }
+    }
+    if (includeSideQuestDefs) {
+      const sqNpc = SIDE_QUEST_NPCS.find((d) => d.npcId === npcId);
+      if (sqNpc && sqNpc.anchor.kind !== 'npc') {
+        const px = this.controller?.position.x ?? 0;
+        const pz = this.controller?.position.z ?? 4;
+        const check = this.sideQuestManager.shouldSpawnSideQuestNpc(
+          sqNpc,
+          px,
+          pz,
+          this.sideQuestBridge,
+          Number.POSITIVE_INFINITY,
+        );
+        if (check.spawn) {
+          return { x: check.x, z: check.z };
+        }
+      }
+    }
+    return null;
+  }
+
+  private resolveNpcMapEntry(npcId: string): {
+    id: string;
+    name: string;
+    role: string;
+    x: number;
+    z: number;
+    alive: boolean;
+    loaded: boolean;
+    valid: boolean;
+  } | null {
+    const reg = this.entityRegistry.getEntity(npcId);
+    if (reg) {
+      return {
+        id: reg.entityId,
+        name:
+          (this.language === 'ar' ? reg.nameAr : reg.name) ??
+          reg.name ??
+          reg.entityId,
+        role:
+          reg.role && reg.role in ROLE_LABELS[this.language]
+            ? ROLE_LABELS[this.language][reg.role as keyof (typeof ROLE_LABELS)['en']]
+            : (reg.role ?? ''),
+        x: reg.position.x,
+        z: reg.position.z,
+        alive: reg.alive,
+        loaded: reg.loaded,
+        valid: reg.valid,
+      };
+    }
+    if (!this.world || this.world.npcs.isNpcPersistedDead(npcId)) return null;
+    for (const v of this.world.village.villages) {
+      if (v.id === 'oakhollow' || v.isLoaded) continue;
+      if (!npcId.startsWith(`npc-${v.id}-`)) continue;
+      const entry = getVillageNpcRoster(v).find((e) => e.id === npcId);
+      if (entry) {
+        const roleLabel =
+          entry.role in ROLE_LABELS[this.language]
+            ? ROLE_LABELS[this.language][entry.role as keyof (typeof ROLE_LABELS)['en']]
+            : entry.role;
+        return {
+          id: entry.id,
+          name: this.language === 'ar' ? entry.nameAr : entry.name,
+          role: roleLabel,
+          x: v.centerX,
+          z: v.centerZ,
+          alive: true,
+          loaded: false,
+          valid: true,
+        };
+      }
+    }
+    return null;
+  }
+
   private syncStoryLocalEntities(): void {
     if (!this.world || !this.controller) return;
     const px = this.controller.position.x;
     const pz = this.controller.position.z;
-    const pending = this.storyManager.getPendingLocalSpawns(
+    const allActivePending = this.storyManager.getPendingLocalSpawns(
       px,
       pz,
       this.storyBridge,
-      165,
+      Number.POSITIVE_INFINITY,
     );
-    const pendingById = new Map(pending.map((p) => [p.def.id, p]));
+    const activePendingById = new Map(allActivePending.map((p) => [p.def.id, p]));
+    const inRangePending = allActivePending.filter(
+      (p) => (p.x - px) ** 2 + (p.z - pz) ** 2 <= 165 * 165,
+    );
 
-    // Remove out-of-range (>240m) or no-longer-needed story spawns
+    // Immediately remove spawns whose quest/objective is no longer active, already collected, or out of range (>240m)
     for (const [id, existing] of this.storyLocalInteractables) {
       const dist = Math.hypot(px - existing.x, pz - existing.z);
-      if (!pendingById.has(id) && (existing.collected || dist > 240)) {
-        if (existing.meshGroup) {
-          this.scene.remove(existing.meshGroup);
-        }
-        const idx = this.interactables.indexOf(existing);
-        if (idx >= 0) {
-          this.interactables.splice(idx, 1);
+      const stillInWorld = this.interactables.includes(existing);
+      if (!activePendingById.has(id) || existing.collected || !stillInWorld || dist > 240) {
+        if (existing.kind === 'pickup') {
+          this.world.removePickupById(id, true);
+        } else {
+          if (existing.meshGroup) {
+            this.scene.remove(existing.meshGroup);
+          }
+          const idx = this.interactables.indexOf(existing);
+          if (idx >= 0) {
+            this.interactables.splice(idx, 1);
+          }
         }
         this.storyLocalInteractables.delete(id);
+        continue;
+      }
+
+      // Re-validate against late-loaded ExplorationLocation / Village colliders or water
+      const h = groundHeightAt(existing.x, existing.z);
+      const blocked =
+        h < WATER_LEVEL + 0.3 ||
+        isPointBlockedByColliders(existing.x, existing.z, 0.65, this.queryCollidersCb(existing.x, existing.z), {
+          y: existing.y,
+        });
+      if (blocked) {
+        const safe = findSafeClearColliderPoint(
+          existing.x,
+          existing.z,
+          0.72,
+          this.queryCollidersCb,
+          0.35,
+          0.44,
+          34,
+        );
+        existing.x = safe.x;
+        existing.y = safe.y;
+        existing.z = safe.z;
+        if (existing.meshGroup) {
+          const yOff = existing.kind === 'pickup' ? 0.28 : 0;
+          existing.meshGroup.position.set(safe.x, safe.y + yOff, safe.z);
+          if (existing.kind === 'pickup') {
+            existing.meshGroup.userData.baseY = safe.y + yOff;
+          }
+        }
       }
     }
 
-    // Spawn missing pending story objects within range
-    for (const { def, x, z } of pending) {
+    // Spawn missing pending story objects within range on verified collider-clear dry land
+    for (const { def, x, z } of inRangePending) {
       if (this.storyLocalInteractables.has(def.id)) continue;
       if (
         this.interactables.some((it) => it.id === def.id && !it.collected)
@@ -1436,11 +1561,22 @@ export class GameEngine {
         continue;
       }
 
+      const safe = findSafeClearColliderPoint(
+        x,
+        z,
+        0.72,
+        this.queryCollidersCb,
+        0.35,
+        0.44,
+        34,
+      );
+
       if (def.kind === 'pickup' && def.itemId) {
+        this.world.clearPersistedCollectedId(def.id);
         const label = this.language === 'ar' ? def.labelAr : def.labelEn;
         const spawned = this.world.spawnWorldPickup(
-          x,
-          z,
+          safe.x,
+          safe.z,
           def.itemId,
           def.count ?? 1,
           label,
@@ -1449,17 +1585,16 @@ export class GameEngine {
         );
         this.storyLocalInteractables.set(def.id, spawned);
       } else if (def.kind === 'rescue_npc') {
-        const y = groundHeightAt(x, z);
-        const meshGroup = this.createStoryRescueMesh(x, y, z);
+        const meshGroup = this.createStoryRescueMesh(safe.x, safe.y, safe.z);
         this.scene.add(meshGroup);
         const rescueInteractable: WorldInteractable = {
           id: def.id,
           label: this.language === 'ar' ? def.labelAr : def.labelEn,
           actionVerb: UI_TEXT[this.language].storyRescueActionVerb,
           kind: 'story_rescue',
-          x,
-          y,
-          z,
+          x: safe.x,
+          y: safe.y,
+          z: safe.z,
           radius: 3.1,
           collected: false,
           meshGroup,
@@ -1496,10 +1631,7 @@ export class GameEngine {
         );
       },
       getItemCount: (itemId) => this.inventoryManager.getItemCount(itemId),
-      getNpcPosition: (npcId) => {
-        const npc = this.world?.npcs.npcs.find((n) => n.id === npcId && !n.isDead);
-        return npc ? { x: npc.position.x, z: npc.position.z } : null;
-      },
+      getNpcPosition: (npcId) => this.resolveNpcWorldPosition(npcId, true),
       isNpcAlive: (npcId) => {
         const npc = this.world?.npcs.npcs.find((n) => n.id === npcId);
         if (!npc) return null;
@@ -1675,29 +1807,67 @@ export class GameEngine {
     }
 
     // 3. Stream local side-quest pickups and captive rescue NPCs
-    const pending = this.sideQuestManager.getPendingLocalSpawns(
+    const allActivePending = this.sideQuestManager.getPendingLocalSpawns(
       px,
       pz,
       this.sideQuestBridge,
-      165,
+      Number.POSITIVE_INFINITY,
     );
-    const pendingById = new Map(pending.map((p) => [p.def.id, p]));
+    const activePendingById = new Map(allActivePending.map((p) => [p.def.id, p]));
+    const inRangePending = allActivePending.filter(
+      (p) => (p.x - px) ** 2 + (p.z - pz) ** 2 <= 165 * 165,
+    );
 
     for (const [id, existing] of this.sideQuestLocalInteractables) {
       const dist = Math.hypot(px - existing.x, pz - existing.z);
-      if (!pendingById.has(id) && (existing.collected || dist > 240)) {
-        if (existing.meshGroup) {
-          this.scene.remove(existing.meshGroup);
-        }
-        const idx = this.interactables.indexOf(existing);
-        if (idx >= 0) {
-          this.interactables.splice(idx, 1);
+      const stillInWorld = this.interactables.includes(existing);
+      if (!activePendingById.has(id) || existing.collected || !stillInWorld || dist > 240) {
+        if (existing.kind === 'pickup') {
+          this.world.removePickupById(id, true);
+        } else {
+          if (existing.meshGroup) {
+            this.scene.remove(existing.meshGroup);
+          }
+          const idx = this.interactables.indexOf(existing);
+          if (idx >= 0) {
+            this.interactables.splice(idx, 1);
+          }
         }
         this.sideQuestLocalInteractables.delete(id);
+        continue;
+      }
+
+      // Re-validate against late-loaded ExplorationLocation / Village colliders or water
+      const h = groundHeightAt(existing.x, existing.z);
+      const blocked =
+        h < WATER_LEVEL + 0.3 ||
+        isPointBlockedByColliders(existing.x, existing.z, 0.65, this.queryCollidersCb(existing.x, existing.z), {
+          y: existing.y,
+        });
+      if (blocked) {
+        const safe = findSafeClearColliderPoint(
+          existing.x,
+          existing.z,
+          0.72,
+          this.queryCollidersCb,
+          0.35,
+          0.44,
+          34,
+        );
+        existing.x = safe.x;
+        existing.y = safe.y;
+        existing.z = safe.z;
+        if (existing.meshGroup) {
+          const yOff = existing.kind === 'pickup' ? 0.28 : 0;
+          existing.meshGroup.position.set(safe.x, safe.y + yOff, safe.z);
+          if (existing.kind === 'pickup') {
+            existing.meshGroup.userData.baseY = safe.y + yOff;
+          }
+        }
       }
     }
 
-    for (const { def, x, z } of pending) {
+    for (const { def, x, z } of inRangePending) {
       if (this.sideQuestLocalInteractables.has(def.id)) continue;
       if (
         this.interactables.some((it) => it.id === def.id && !it.collected)
@@ -1705,11 +1875,22 @@ export class GameEngine {
         continue;
       }
 
+      const safe = findSafeClearColliderPoint(
+        x,
+        z,
+        0.72,
+        this.queryCollidersCb,
+        0.35,
+        0.44,
+        34,
+      );
+
       if (def.kind === 'pickup' && def.itemId) {
+        this.world.clearPersistedCollectedId(def.id);
         const label = this.language === 'ar' ? def.labelAr : def.labelEn;
         const spawned = this.world.spawnWorldPickup(
-          x,
-          z,
+          safe.x,
+          safe.z,
           def.itemId,
           def.count ?? 1,
           label,
@@ -1718,17 +1899,16 @@ export class GameEngine {
         );
         this.sideQuestLocalInteractables.set(def.id, spawned);
       } else if (def.kind === 'rescue_npc') {
-        const y = groundHeightAt(x, z);
-        const meshGroup = this.createStoryRescueMesh(x, y, z);
+        const meshGroup = this.createStoryRescueMesh(safe.x, safe.y, safe.z);
         this.scene.add(meshGroup);
         const rescueInteractable: WorldInteractable = {
           id: def.id,
           label: this.language === 'ar' ? def.labelAr : def.labelEn,
           actionVerb: UI_TEXT[this.language].storyRescueActionVerb,
           kind: 'side_quest_rescue',
-          x,
-          y,
-          z,
+          x: safe.x,
+          y: safe.y,
+          z: safe.z,
           radius: 3.1,
           collected: false,
           meshGroup,
@@ -3275,6 +3455,12 @@ export class GameEngine {
             this.world.village.villages,
             this.world.npcs.npcs,
           );
+          this.dialogueEngine.quests.update(this.dialogueBridge);
+          this.storyManager.update(this.storyBridge);
+          this.sideQuestManager.update(this.sideQuestBridge);
+          this.syncStoryLocalEntities();
+          this.syncSideQuestLocalEntities();
+          this.syncAuthoritativeEntities(true);
           if (this.world.npcs.getIsolatedNpcErrorCount() > 0) {
             npcPartial = true;
           }
@@ -4040,27 +4226,63 @@ export class GameEngine {
       }
     }
 
+    const activeQuests = this.dialogueEngine.quests.getActiveQuests(
+      this.dialogueBridge,
+    );
+    const availableQuests = this.dialogueEngine.quests.getAvailableQuests(
+      this.dialogueBridge,
+    );
+    const mapNpcs = this.entityRegistry.getVisibleVillagers().map((npc) => ({
+      id: npc.entityId,
+      name:
+        (this.language === 'ar' ? npc.nameAr : npc.name) ??
+        npc.name ??
+        npc.entityId,
+      role:
+        npc.role && npc.role in ROLE_LABELS[this.language]
+          ? ROLE_LABELS[this.language][npc.role as keyof (typeof ROLE_LABELS)['en']]
+          : (npc.role ?? ''),
+      x: npc.position.x,
+      z: npc.position.z,
+      alive: npc.alive,
+      loaded: npc.loaded,
+      valid: npc.valid,
+    }));
+    const presentNpcIds = new Set(mapNpcs.map((n) => n.id));
+    const referencedNpcIds = new Set<string>();
+    for (let i = 0; i < activeQuests.length; i++) {
+      const q = activeQuests[i];
+      if (q.turnInNpcId) referencedNpcIds.add(q.turnInNpcId);
+      if (q.giverNpcId) referencedNpcIds.add(q.giverNpcId);
+      const qDef = getQuestDefinition(q.id);
+      if (qDef) {
+        for (let oi = 0; oi < qDef.objectives.length; oi++) {
+          const o = qDef.objectives[oi];
+          if ('npcId' in o && o.npcId) referencedNpcIds.add(o.npcId);
+          if ('targetNpcId' in o && o.targetNpcId) referencedNpcIds.add(o.targetNpcId);
+        }
+      }
+    }
+    for (let i = 0; i < availableQuests.length; i++) {
+      if (availableQuests[i].giverNpcId) {
+        referencedNpcIds.add(availableQuests[i].giverNpcId);
+      }
+    }
+    for (const npcId of referencedNpcIds) {
+      if (presentNpcIds.has(npcId)) continue;
+      const fallbackNpc = this.resolveNpcMapEntry(npcId);
+      if (fallbackNpc) {
+        presentNpcIds.add(npcId);
+        mapNpcs.push(fallbackNpc);
+      }
+    }
+
     return {
       seed: this.world.seed,
       villageSite: this.world.village.site,
       villages: this.getVillageMapEntries(),
       landmarks: this.getLandmarks(),
-      npcs: this.entityRegistry.getVisibleVillagers().map((npc) => ({
-        id: npc.entityId,
-        name:
-          (this.language === 'ar' ? npc.nameAr : npc.name) ??
-          npc.name ??
-          npc.entityId,
-        role:
-          npc.role && npc.role in ROLE_LABELS[this.language]
-            ? ROLE_LABELS[this.language][npc.role as keyof (typeof ROLE_LABELS)['en']]
-            : (npc.role ?? ''),
-        x: npc.position.x,
-        z: npc.position.z,
-        alive: npc.alive,
-        loaded: npc.loaded,
-        valid: npc.valid,
-      })),
+      npcs: mapNpcs,
       animals,
       players,
       questTargets,
@@ -4076,12 +4298,8 @@ export class GameEngine {
         z: item.z,
         collected: item.collected,
       })),
-      activeQuests: this.dialogueEngine.quests.getActiveQuests(
-        this.dialogueBridge,
-      ),
-      availableQuests: this.dialogueEngine.quests.getAvailableQuests(
-        this.dialogueBridge,
-      ),
+      activeQuests,
+      availableQuests,
       questDefs: getAllQuestDefinitions(),
       waypoint: this.waypoint ? { ...this.waypoint } : null,
       getItemCount: (itemId: string) =>
@@ -7897,6 +8115,9 @@ export class GameEngine {
       if (snap.partyState) {
         this.syncPartyContext(snap.partyState);
       }
+      this.syncStoryLocalEntities();
+      this.syncSideQuestLocalEntities();
+      this.syncAuthoritativeEntities(this.isLocalMultiplayerHost());
       this.emitInventorySnapshot();
       this.emitHud();
     } finally {
@@ -9145,8 +9366,12 @@ export class GameEngine {
       this.isCurrentlyRaining(),
     );
 
+    this.dialogueEngine.quests.update(this.dialogueBridge);
+    this.storyManager.update(this.storyBridge);
     this.sideQuestManager.update(this.sideQuestBridge);
+    this.syncStoryLocalEntities();
     this.syncSideQuestLocalEntities();
+    this.syncAuthoritativeEntities(true);
     this.ensureFinitePlayerAndCamera();
     this.emitInventorySnapshot();
     this.emitHud();
@@ -9409,6 +9634,12 @@ export class GameEngine {
         this.getTotalWorldHours(),
         this.isCurrentlyRaining(),
       );
+      this.dialogueEngine.quests.update(this.dialogueBridge);
+      this.storyManager.update(this.storyBridge);
+      this.sideQuestManager.update(this.sideQuestBridge);
+      this.syncStoryLocalEntities();
+      this.syncSideQuestLocalEntities();
+      this.syncAuthoritativeEntities(true);
       this.ensureFinitePlayerAndCamera();
 
       this.emitInventorySnapshot();
@@ -10390,6 +10621,9 @@ export class GameEngine {
       }
       this.activeDialogueNpcId = null;
     }
+    this.syncStoryLocalEntities();
+    this.syncSideQuestLocalEntities();
+    this.syncAuthoritativeEntities(true);
     this.callbacks.onDialogueChange(nextSnapshot);
     this.emitHud();
   }
@@ -10490,6 +10724,8 @@ export class GameEngine {
       (msg) => this.callbacks.onWorldNotice(msg),
     );
     if (ok) {
+      this.combat?.resetQuestTargetsForQuest(sideQuestId);
+      this.world?.wildlife.resetQuestAnimalsForQuest(sideQuestId);
       this.trackedQuestSource = 'sidequest';
       this.hasUnsavedProgress = true;
       this.syncSideQuestLocalEntities();
@@ -10507,6 +10743,7 @@ export class GameEngine {
       (msg) => this.callbacks.onWorldNotice(msg),
     );
     if (ok) {
+      this.combat?.releaseQuestTargets(sideQuestId);
       this.hasUnsavedProgress = true;
       this.syncEquipmentBonuses();
       this.syncEquippedWeaponFromInventory();
@@ -10525,6 +10762,8 @@ export class GameEngine {
       (msg) => this.callbacks.onWorldNotice(msg),
     );
     if (ok) {
+      this.combat?.resetQuestTargetsForQuest(sideQuestId);
+      this.world?.wildlife.resetQuestAnimalsForQuest(sideQuestId);
       this.hasUnsavedProgress = true;
       this.syncSideQuestLocalEntities();
       this.syncAuthoritativeEntities(true);
@@ -10544,6 +10783,8 @@ export class GameEngine {
       (msg) => this.callbacks.onWorldNotice(msg),
     );
     if (ok) {
+      this.combat?.resetQuestTargetsForQuest(sideQuestId);
+      this.world?.wildlife.resetQuestAnimalsForQuest(sideQuestId);
       this.trackedQuestSource = 'sidequest';
       this.hasUnsavedProgress = true;
       this.syncSideQuestLocalEntities();
@@ -10589,6 +10830,8 @@ export class GameEngine {
       (msg) => this.callbacks.onWorldNotice(msg),
     );
     if (ok) {
+      this.combat?.resetQuestTargetsForQuest(questId);
+      this.world?.wildlife.resetQuestAnimalsForQuest(questId);
       this.trackedQuestSource = 'story';
       this.hasUnsavedProgress = true;
       this.syncStoryLocalEntities();
@@ -12246,7 +12489,7 @@ export class GameEngine {
       this.emitInventorySnapshot();
       this.nearbyInteractable = null;
       this.lastNearbyId = null;
-      if (target.id.startsWith('story-clue-')) {
+      if (this.storyLocalInteractables.has(target.id)) {
         this.storyLocalInteractables.delete(target.id);
       }
       if (this.sideQuestLocalInteractables.has(target.id)) {
@@ -13693,19 +13936,31 @@ export class GameEngine {
           }
         | undefined;
 
-      if (alive && loaded && activeKillObjectives.length > 0) {
-        for (let q = 0; q < activeKillObjectives.length; q++) {
-          const obj = activeKillObjectives[q];
-          if (obj.enemyType.startsWith('animal:') && enemyTypeMatches(obj.enemyType, `animal:${a.species}`)) {
-            matchedAnimalTarget = 'animal';
-            questTargetRef = {
-              questId: obj.questId,
-              objectiveId: obj.objectiveId,
-              enemyType: obj.enemyType,
-              lifecycle: a.rig ? 'ACTIVE' : 'SPAWNED',
-            };
-            break;
+      if (alive && loaded && !a.isTamedOrOwned() && combinedKillObjectives.length > 0) {
+        for (let q = 0; q < combinedKillObjectives.length; q++) {
+          const obj = combinedKillObjectives[q];
+          if (obj.remainingCount <= 0) continue;
+          if (!obj.enemyType.startsWith('animal:')) continue;
+          if (!enemyTypeMatches(obj.enemyType, `animal:${a.species}`)) continue;
+          const isQuestSlot = a.id.startsWith(`qanimal:${obj.questId}:${obj.objectiveId}:`);
+          if (
+            !isQuestSlot &&
+            typeof obj.targetX === 'number' &&
+            Number.isFinite(obj.targetX) &&
+            typeof obj.targetZ === 'number' &&
+            Number.isFinite(obj.targetZ) &&
+            Math.hypot(a.position.x - obj.targetX, a.position.z - obj.targetZ) > 95
+          ) {
+            continue;
           }
+          matchedAnimalTarget = 'animal';
+          questTargetRef = {
+            questId: obj.questId,
+            objectiveId: obj.objectiveId,
+            enemyType: obj.enemyType,
+            lifecycle: a.rig ? 'ACTIVE' : 'SPAWNED',
+          };
+          break;
         }
       }
 
@@ -13735,23 +13990,40 @@ export class GameEngine {
     // 4. Authoritative Quest Target Plans (handles loaded pins vs unloaded-chunk zone hints)
     const plans = this.questPlansScratch;
     plans.length = 0;
-    for (let i = 0; i < activeKillObjectives.length; i++) {
-      const obj = activeKillObjectives[i];
+    for (let i = 0; i < combinedKillObjectives.length; i++) {
+      const obj = combinedKillObjectives[i];
+      if (obj.remainingCount <= 0) continue;
       if (this.entityRegistry.isQuestCancelled(obj.questId)) continue;
+      const canonicalEnemyType =
+        'canonicalEnemyType' in obj ? obj.canonicalEnemyType : obj.enemyType;
+      const requiredCount = obj.requiredCount ?? obj.remainingCount;
+      const currentCount = 'currentCount' in obj ? obj.currentCount : 0;
+      const hasAnchor =
+        typeof obj.targetX === 'number' &&
+        Number.isFinite(obj.targetX) &&
+        typeof obj.targetZ === 'number' &&
+        Number.isFinite(obj.targetZ);
+      const refX = hasAnchor ? obj.targetX! : playerPos.x;
+      const refZ = hasAnchor ? obj.targetZ! : playerPos.z;
+
       if (obj.enemyType.startsWith('animal:')) {
         let loadedMatch = false;
         let matchX = obj.targetX;
         let matchZ = obj.targetZ;
         let bestAnimalDistSq = Infinity;
         const animals = this.world.wildlife.animals;
+        const qPrefix = `qanimal:${obj.questId}:${obj.objectiveId}:`;
         for (let ai = 0; ai < animals.length; ai++) {
           const a = animals[ai];
           if (a.isDead || a.species === 'bird') continue;
           if (!enemyTypeMatches(obj.enemyType, `animal:${a.species}`)) continue;
+          const isQuestSlot = a.id.startsWith(qPrefix);
+          if (!isQuestSlot && a.isTamedOrOwned()) continue;
+          const dxRef = a.position.x - refX;
+          const dzRef = a.position.z - refZ;
+          const dSq = dxRef * dxRef + dzRef * dzRef;
+          if (hasAnchor && !isQuestSlot && dSq > 95 * 95) continue;
           const cxz = worldToChunkCoords(a.position.x, a.position.z, 120);
-          const dxA = a.position.x - playerPos.x;
-          const dzA = a.position.z - playerPos.z;
-          const dSq = dxA * dxA + dzA * dzA;
           if (
             this.world.chunkManager.isChunkLoaded(cxz.cx, cxz.cz) &&
             (a.rig !== null || a.distSqToPlayer <= animalLodDistSq)
@@ -13772,9 +14044,9 @@ export class GameEngine {
           questId: obj.questId,
           objectiveId: obj.objectiveId,
           enemyType: obj.enemyType,
-          canonicalType: obj.canonicalEnemyType,
-          requiredCount: obj.requiredCount,
-          currentCount: obj.currentCount,
+          canonicalType: canonicalEnemyType,
+          requiredCount,
+          currentCount,
           lifecycle: loadedMatch ? 'ACTIVE' : 'SPAWN_REQUESTED',
           worldId: this.entityRegistry.worldId,
           chunkId:
@@ -13819,8 +14091,8 @@ export class GameEngine {
           } else if (lifecycle !== 'ACTIVE') {
             lifecycle = 'SPAWN_REQUESTED';
           }
-          const dxB = bx - playerPos.x;
-          const dzB = bz - playerPos.z;
+          const dxB = bx - refX;
+          const dzB = bz - refZ;
           const dSq = dxB * dxB + dzB * dzB;
           if (dSq < bestDistSq) {
             bestDistSq = dSq;
@@ -13835,9 +14107,9 @@ export class GameEngine {
         questId: obj.questId,
         objectiveId: obj.objectiveId,
         enemyType: obj.enemyType,
-        canonicalType: obj.canonicalEnemyType,
-        requiredCount: obj.requiredCount,
-        currentCount: obj.currentCount,
+        canonicalType: canonicalEnemyType,
+        requiredCount,
+        currentCount,
         lifecycle,
         worldId: this.entityRegistry.worldId,
         chunkId: bestChunkId,

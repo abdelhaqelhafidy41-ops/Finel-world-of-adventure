@@ -1368,13 +1368,20 @@ export class CombatManager {
       }
     }
 
-    // Release quest bindings for completed or cancelled quests
+    // Release quest bindings for completed, failed, or cancelled quests
     for (let i = this.enemyBlueprints.length - 1; i >= 0; i--) {
       const bp = this.enemyBlueprints[i];
       if (!bp.questTarget) continue;
       const key = `${bp.questTarget.questId}:${bp.questTarget.objectiveId}`;
       if (!activeKeys.has(key)) {
-        bp.questTarget = undefined;
+        if (bp.id.startsWith('qtarget:') && !bp.defeated) {
+          if (bp.controller) {
+            this.unloadEnemy(bp);
+          }
+          this.enemyBlueprints.splice(i, 1);
+        } else {
+          bp.questTarget = undefined;
+        }
       }
     }
 
@@ -1411,7 +1418,8 @@ export class CombatManager {
             bp.questTarget.lifecycle = 'DEFEATED';
             continue;
           }
-          // Recovery: verify unloaded bound targets sit on valid land and inside the explicit quest area
+          // Recovery: verify BOTH unloaded and already-materialized bound targets sit on valid land,
+          // clear of newly loaded colliders, and inside the explicit quest area
           if (!bp.controller) {
             const distFromAnchor = Math.hypot(bp.x - anchorX, bp.z - anchorZ);
             const tooFarFromExplicitAnchor =
@@ -1422,7 +1430,7 @@ export class CombatManager {
                 radius: 0.85,
                 minHeightAboveWater: 0.65,
                 waterBuffer: 2.5,
-                maxSlope: 0.38,
+                maxSlope: hasExplicitAnchor ? 0.42 : 0.38,
                 outsideVillage: true,
                 isVillageClearance: opts.isVillageClearance,
                 queryCollidersNear: opts.queryCollidersNear,
@@ -1438,7 +1446,7 @@ export class CombatManager {
                 radius: 0.85,
                 minHeightAboveWater: 0.65,
                 waterBuffer: 2.5,
-                maxSlope: hasExplicitAnchor ? 0.38 : 0.32,
+                maxSlope: hasExplicitAnchor ? 0.42 : 0.32,
                 outsideVillage: true,
                 isVillageClearance: opts.isVillageClearance,
                 queryCollidersNear: opts.queryCollidersNear,
@@ -1449,6 +1457,46 @@ export class CombatManager {
               bp.x = recovered.x;
               bp.z = recovered.z;
               bp.chunkId = resolveChunkIdAt(bp.x, bp.z);
+            }
+          } else if (!bp.exactPosition) {
+            const curX = bp.controller.position.x;
+            const curZ = bp.controller.position.z;
+            const curH = groundHeightAt(curX, curZ);
+            const distFromAnchor = Math.hypot(curX - anchorX, curZ - anchorZ);
+            const tooFarFromExplicitAnchor =
+              hasExplicitAnchor && distFromAnchor > QUEST_AREA_RECOVER_RADIUS && !bp.controller.aggro;
+            const blockedByCol =
+              opts.queryCollidersNear !== undefined &&
+              isPointBlockedByColliders(curX, curZ, 0.72, opts.queryCollidersNear(curX, curZ), { y: curH });
+            const inWater = curH < WATER_LEVEL + 0.4;
+            if (tooFarFromExplicitAnchor || blockedByCol || inWater) {
+              if (tooFarFromExplicitAnchor && !bp.isDynamicQuestSpawn) {
+                bp.questTarget = undefined;
+                continue;
+              }
+              const recovered = findValidQuestTargetPoint(
+                tooFarFromExplicitAnchor ? anchorX : curX,
+                tooFarFromExplicitAnchor ? anchorZ : curZ,
+                {
+                  radius: 0.85,
+                  minHeightAboveWater: 0.65,
+                  waterBuffer: 2.0,
+                  maxSlope: 0.44,
+                  outsideVillage: true,
+                  isVillageClearance: opts.isVillageClearance,
+                  queryCollidersNear: opts.queryCollidersNear,
+                  allowedBiomes: tooFarFromExplicitAnchor ? allowedBiomes : undefined,
+                  minRadius: tooFarFromExplicitAnchor ? 4 : 0,
+                  maxRadius: tooFarFromExplicitAnchor ? 52 : 36,
+                },
+              );
+              const ry = groundHeightAt(recovered.x, recovered.z);
+              bp.x = recovered.x;
+              bp.z = recovered.z;
+              bp.chunkId = resolveChunkIdAt(bp.x, bp.z);
+              bp.controller.position.set(recovered.x, ry, recovered.z);
+              bp.controller.homePosition.set(recovered.x, ry, recovered.z);
+              bp.controller.rig.root.position.copy(bp.controller.position);
             }
           }
           bp.questTarget.lifecycle = bp.controller ? 'ACTIVE' : 'SPAWN_REQUESTED';
@@ -1547,12 +1595,11 @@ export class CombatManager {
         needed--;
       }
 
-      // Dynamically spawn any remaining required quest targets using deterministic slot IDs
+      // Dynamically spawn any remaining required quest targets using deterministic unique slot IDs
       if (needed > 0) {
-        const maxSlotIndex = Math.max(obj.requiredCount ?? obj.remainingCount, obj.remainingCount) + 12;
         let nextSlot = 0;
         for (let s = 0; s < needed; s++) {
-          while (nextSlot < maxSlotIndex && existingSlotIds.has(`${slotPrefix}${nextSlot}`)) {
+          while (existingSlotIds.has(`${slotPrefix}${nextSlot}`)) {
             nextSlot++;
           }
           const slotId = `${slotPrefix}${nextSlot}`;
@@ -1671,9 +1718,31 @@ export class CombatManager {
   }
 
   public releaseQuestTargets(questId: string): void {
-    for (let i = 0; i < this.enemyBlueprints.length; i++) {
+    for (let i = this.enemyBlueprints.length - 1; i >= 0; i--) {
       const bp = this.enemyBlueprints[i];
       if (bp.questTarget?.questId === questId) {
+        if (bp.id.startsWith('qtarget:') && !bp.defeated) {
+          if (bp.controller) {
+            this.unloadEnemy(bp);
+          }
+          this.enemyBlueprints.splice(i, 1);
+        } else {
+          bp.questTarget = undefined;
+        }
+      }
+    }
+  }
+
+  public resetQuestTargetsForQuest(questId: string): void {
+    const slotPrefix = `qtarget:${questId}:`;
+    for (let i = this.enemyBlueprints.length - 1; i >= 0; i--) {
+      const bp = this.enemyBlueprints[i];
+      if (bp.id.startsWith(slotPrefix)) {
+        if (bp.controller) {
+          this.unloadEnemy(bp);
+        }
+        this.enemyBlueprints.splice(i, 1);
+      } else if (bp.questTarget?.questId === questId) {
         bp.questTarget = undefined;
       }
     }
@@ -1764,15 +1833,20 @@ export class CombatManager {
     if (queryCollidersNear && !bp.exactPosition) {
       const h = groundHeightAt(bp.x, bp.z);
       const cols = queryCollidersNear(bp.x, bp.z);
-      if (h < WATER_LEVEL + 0.5 || isPointBlockedByColliders(bp.x, bp.z, 0.75, cols, { y: h })) {
+      const slopeInvalid = Boolean(bp.questTarget) && groundSlopeAt(bp.x, bp.z, h) > 0.44;
+      if (
+        h < WATER_LEVEL + 0.5 ||
+        slopeInvalid ||
+        isPointBlockedByColliders(bp.x, bp.z, 0.75, cols, { y: h })
+      ) {
         const safe = findSafeClearColliderPoint(
           bp.x,
           bp.z,
           0.75,
           queryCollidersNear,
           0.6,
-          0.34,
-          30,
+          0.38,
+          36,
         );
         bp.x = safe.x;
         bp.z = safe.z;
@@ -1911,7 +1985,7 @@ export class CombatManager {
       }
       const chunkReady = nearestCenterIdx > 0 ? true : chunkLoaded;
 
-      const closeQuestTarget = Boolean(bp.questTarget) && minDistSq <= 55 * 55;
+      const closeQuestTarget = Boolean(bp.questTarget) && minDistSq <= Math.min(loadDist, 85) ** 2;
       if (bp.controller) {
         if (minDistSq > unloadDistSq || (!chunkReady && !closeQuestTarget && minDistSq > loadDistSq)) {
           this.unloadEnemy(bp);

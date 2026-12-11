@@ -8,6 +8,7 @@ import {
 import {
   findNearestValidLand,
   findValidQuestTargetPoint,
+  isPointBlockedByColliders,
   isValidAnimalSpawnLocation,
 } from '../world/WorldPlacementValidator';
 import { resolveChunkIdAt } from '../world/WorldEntityRegistry';
@@ -1225,6 +1226,34 @@ export class WildlifeManager {
     return this.midLodDistSq;
   }
 
+  public resetQuestAnimalsForQuest(questId: string): void {
+    const prefix = `qanimal:${questId}:`;
+    for (const id of Array.from(this.killedAnimalIds)) {
+      if (id.startsWith(prefix)) {
+        this.killedAnimalIds.delete(id);
+      }
+    }
+    for (let i = this.animals.length - 1; i >= 0; i--) {
+      const a = this.animals[i];
+      if (!a.id.startsWith(prefix)) continue;
+      if (
+        a.isTamedOrOwned() ||
+        a.riderPlayerId !== null ||
+        a.leaderPlayerId !== null ||
+        a.tetherAnchorId !== null ||
+        a.cartId !== null
+      ) {
+        continue;
+      }
+      this.nameplateRenderer.releaseForAnimal(a.id);
+      if (a.rig) {
+        this.rigPool.release(a.rig);
+        a.rig = null;
+      }
+      this.animals.splice(i, 1);
+    }
+  }
+
   /**
    * Ensures active `animal:*` hunting objectives have enough valid alive non-bird
    * animals near the quest/player area, spawning deterministic `qanimal:` targets
@@ -1246,42 +1275,134 @@ export class WildlifeManager {
       queryCollidersNear?: (x: number, z: number) => WorldCollider[];
     },
   ): void {
+    const activeQuestObjPrefixes = new Set<string>();
+    for (let i = 0; i < objectives.length; i++) {
+      const o = objectives[i];
+      if (o.enemyType.startsWith('animal:') && o.remainingCount > 0) {
+        activeQuestObjPrefixes.add(`qanimal:${o.questId}:${o.objectiveId}:`);
+      }
+    }
+
+    // Clean up temporary qanimal spawns belonging to completed, failed, or cancelled quests
+    for (let i = this.animals.length - 1; i >= 0; i--) {
+      const a = this.animals[i];
+      if (!a.id.startsWith('qanimal:')) continue;
+      let ownedByActive = false;
+      for (const activePrefix of activeQuestObjPrefixes) {
+        if (a.id.startsWith(activePrefix)) {
+          ownedByActive = true;
+          break;
+        }
+      }
+      if (ownedByActive) continue;
+      if (
+        a.isTamedOrOwned() ||
+        a.riderPlayerId !== null ||
+        a.leaderPlayerId !== null ||
+        a.tetherAnchorId !== null ||
+        a.cartId !== null
+      ) {
+        continue;
+      }
+      if (!a.isDead || a.rig === null) {
+        this.nameplateRenderer.releaseForAnimal(a.id);
+        this.callbacks.onAnimalRemovedOrDied?.(a.id);
+        if (a.rig) {
+          this.rigPool.release(a.rig);
+          a.rig = null;
+        }
+        this.animals.splice(i, 1);
+      }
+    }
+
+    const QUEST_ANIMAL_AREA_RADIUS = 85;
+    const QUEST_ANIMAL_RECOVER_RADIUS = 98;
+    const PLAYER_HUNT_SEARCH_RADIUS = 220;
+
     for (let i = 0; i < objectives.length; i++) {
       const obj = objectives[i];
       if (!obj.enemyType.startsWith('animal:') || obj.remainingCount <= 0) continue;
 
       const speciesSpec = obj.enemyType.slice('animal:'.length).toLowerCase();
-      let matchingAliveCount = 0;
-      const existingSlotIds = new Set<string>();
-      const prefix = `qanimal:${obj.questId}:${obj.objectiveId}:`;
-
-      for (let aIdx = 0; aIdx < this.animals.length; aIdx++) {
-        const a = this.animals[aIdx];
-        if (a.id.startsWith(prefix)) existingSlotIds.add(a.id);
-        if (a.isDead || a.species === 'bird') continue;
-        if (speciesSpec !== 'any' && a.species !== speciesSpec) continue;
-        matchingAliveCount++;
-      }
-
-      if (matchingAliveCount >= obj.remainingCount) continue;
-
-      const anchorX = obj.targetX ?? opts.playerPos.x;
-      const anchorZ = obj.targetZ ?? opts.playerPos.z;
-      const needed = obj.remainingCount - matchingAliveCount;
-      const maxSlots = Math.max(obj.requiredCount ?? obj.remainingCount, obj.remainingCount) + 12;
-      let nextSlot = 0;
-
       const resolvedSpecies: AnimalSpecies = (SPECIES_LIST as ReadonlyArray<string>).includes(
         speciesSpec,
       )
         ? (speciesSpec as AnimalSpecies)
         : 'deer';
 
+      const hasExplicitAnchor =
+        typeof obj.targetX === 'number' &&
+        Number.isFinite(obj.targetX) &&
+        typeof obj.targetZ === 'number' &&
+        Number.isFinite(obj.targetZ);
+      const anchorX = hasExplicitAnchor ? obj.targetX! : opts.playerPos.x;
+      const anchorZ = hasExplicitAnchor ? obj.targetZ! : opts.playerPos.z;
+
+      let matchingAliveCount = 0;
+      const existingSlotIds = new Set<string>();
+      const prefix = `qanimal:${obj.questId}:${obj.objectiveId}:`;
+
+      for (let aIdx = 0; aIdx < this.animals.length; aIdx++) {
+        const a = this.animals[aIdx];
+        const isQuestSlot = a.id.startsWith(prefix);
+        if (isQuestSlot) existingSlotIds.add(a.id);
+        if (a.isDead || a.species === 'bird') continue;
+        if (speciesSpec !== 'any' && a.species !== speciesSpec) continue;
+        if (!isQuestSlot && a.isTamedOrOwned()) continue;
+
+        if (isQuestSlot && resolvedSpecies !== 'fish') {
+          const distFromAnchor = Math.hypot(a.position.x - anchorX, a.position.z - anchorZ);
+          const drifted = hasExplicitAnchor && distFromAnchor > QUEST_ANIMAL_RECOVER_RADIUS;
+          const h = groundHeightAt(a.position.x, a.position.z);
+          const inWater = h < WATER_LEVEL + 0.35;
+          const blockedByCol =
+            opts.queryCollidersNear !== undefined &&
+            isPointBlockedByColliders(a.position.x, a.position.z, 0.7, opts.queryCollidersNear(a.position.x, a.position.z), {
+              y: a.position.y,
+            });
+          if (drifted || inWater || blockedByCol) {
+            const reloc = findValidQuestTargetPoint(
+              drifted ? anchorX : a.position.x,
+              drifted ? anchorZ : a.position.z,
+              {
+                radius: 0.7,
+                minHeightAboveWater: 0.65,
+                waterBuffer: 2.5,
+                maxSlope: 0.38,
+                outsideVillage: true,
+                isVillageClearance: opts.isVillageClearance,
+                queryCollidersNear: opts.queryCollidersNear,
+                minRadius: drifted ? 6 : 0,
+                maxRadius: drifted ? 48 : 32,
+              },
+            );
+            const ry = groundHeightAt(reloc.x, reloc.z);
+            a.position.set(reloc.x, ry, reloc.z);
+            if (a.rig) {
+              a.rig.root.position.copy(a.position);
+            }
+          }
+        }
+
+        const dist = Math.hypot(a.position.x - anchorX, a.position.z - anchorZ);
+        if (hasExplicitAnchor) {
+          if (isQuestSlot || dist <= QUEST_ANIMAL_AREA_RADIUS) {
+            matchingAliveCount++;
+          }
+        } else if (dist <= PLAYER_HUNT_SEARCH_RADIUS) {
+          matchingAliveCount++;
+        }
+      }
+
+      if (matchingAliveCount >= obj.remainingCount) continue;
+
+      const needed = obj.remainingCount - matchingAliveCount;
+      let nextSlot = 0;
+
       for (let s = 0; s < needed; s++) {
         while (
-          nextSlot < maxSlots &&
-          (existingSlotIds.has(`${prefix}${nextSlot}`) ||
-            this.killedAnimalIds.has(`${prefix}${nextSlot}`))
+          existingSlotIds.has(`${prefix}${nextSlot}`) ||
+          this.killedAnimalIds.has(`${prefix}${nextSlot}`)
         ) {
           nextSlot++;
         }
@@ -1289,28 +1410,29 @@ export class WildlifeManager {
         existingSlotIds.add(id);
         nextSlot++;
 
-        const ang = s * 2.39996;
-        const rad = 26 + s * 10;
+        const ang = s * 2.39996 + 0.5;
+        const rad = hasExplicitAnchor ? 10 + s * 8 : 26 + s * 10;
         const picked = findValidQuestTargetPoint(
           anchorX + Math.cos(ang) * rad,
           anchorZ + Math.sin(ang) * rad,
           {
             radius: 0.7,
             minHeightAboveWater: resolvedSpecies === 'fish' ? -8 : 0.65,
-            waterBuffer: resolvedSpecies === 'fish' ? 0 : 3.0,
-            maxSlope: 0.34,
+            waterBuffer: resolvedSpecies === 'fish' ? 0 : 2.8,
+            maxSlope: 0.36,
             outsideVillage: true,
             isVillageClearance: opts.isVillageClearance,
             queryCollidersNear: opts.queryCollidersNear,
-            allowedBiomes:
-              resolvedSpecies === 'camel' ||
-              resolvedSpecies === 'scorpion' ||
-              resolvedSpecies === 'snake' ||
-              resolvedSpecies === 'lizard'
+            allowedBiomes: hasExplicitAnchor
+              ? undefined
+              : resolvedSpecies === 'camel' ||
+                  resolvedSpecies === 'scorpion' ||
+                  resolvedSpecies === 'snake' ||
+                  resolvedSpecies === 'lizard'
                 ? ['Desert', 'Plains']
                 : ['Plains', 'Forest', 'Mountains'],
-            minRadius: 12,
-            maxRadius: 150,
+            minRadius: hasExplicitAnchor ? 6 : 12,
+            maxRadius: hasExplicitAnchor ? 48 : 135,
           },
         );
 

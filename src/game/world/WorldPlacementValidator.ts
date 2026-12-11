@@ -1030,21 +1030,18 @@ export function findValidQuestTargetPoint(
   const minR = Math.max(0, options.minRadius ?? 36);
   const maxR = Math.max(minR + 24, options.maxRadius ?? 170);
 
-  const searchWithBiomes = (biomes?: readonly BiomeType[]) => {
-    const checkOpts: QuestTargetLocationOptions = {
-      ...options,
-      allowedBiomes: biomes,
-    };
-    if (minR === 0 && validateQuestTargetLocation(anchorX, anchorZ, checkOpts)) {
+  const searchWithOpts = (searchOpts: QuestTargetLocationOptions, stepR = 10, localMaxR = maxR) => {
+    const localMinR = Math.min(minR, localMaxR);
+    if (localMinR === 0 && validateQuestTargetLocation(anchorX, anchorZ, searchOpts)) {
       return { x: anchorX, y: groundHeightAt(anchorX, anchorZ), z: anchorZ, valid: true };
     }
-    for (let r = minR; r <= maxR; r += 10) {
-      const steps = r < 40 ? 12 : 20;
+    for (let r = localMinR; r <= localMaxR; r += stepR) {
+      const steps = r < 40 ? 14 : 22;
       for (let i = 0; i < steps; i++) {
-        const ang = (i / steps) * Math.PI * 2 + (r * 0.17);
+        const ang = (i / steps) * Math.PI * 2 + r * 0.17;
         const tx = anchorX + Math.cos(ang) * r;
         const tz = anchorZ + Math.sin(ang) * r;
-        if (validateQuestTargetLocation(tx, tz, checkOpts)) {
+        if (validateQuestTargetLocation(tx, tz, searchOpts)) {
           return { x: tx, y: groundHeightAt(tx, tz), z: tz, valid: true };
         }
       }
@@ -1053,30 +1050,57 @@ export function findValidQuestTargetPoint(
   };
 
   if (options.allowedBiomes && options.allowedBiomes.length > 0) {
-    const biomeHit = searchWithBiomes(options.allowedBiomes);
+    const biomeHit = searchWithOpts(options);
     if (biomeHit) return biomeHit;
   }
 
-  const anyLandHit = searchWithBiomes(undefined);
+  const anyLandHit = searchWithOpts({ ...options, allowedBiomes: undefined });
   if (anyLandHit) return anyLandHit;
+
+  // Fine-grained local search around the anchor with slightly relaxed slope/water buffers
+  const relaxedOpts: QuestTargetLocationOptions = {
+    ...options,
+    allowedBiomes: undefined,
+    minHeightAboveWater: Math.min(options.minHeightAboveWater ?? 0.65, 0.38),
+    waterBuffer: Math.min(options.waterBuffer ?? 3.0, 1.4),
+    maxSlope: Math.max(options.maxSlope ?? 0.30, 0.48),
+  };
+  const relaxedHit = searchWithOpts(relaxedOpts, 5, Math.max(maxR, 110));
+  if (relaxedHit) return relaxedHit;
 
   if (options.queryCollidersNear) {
     const safe = findSafeClearColliderPoint(
-      anchorX + 42,
+      anchorX,
       anchorZ,
       options.radius ?? 0.85,
       options.queryCollidersNear,
-      options.minHeightAboveWater ?? 0.65,
-      options.maxSlope ?? 0.34,
-      90,
+      relaxedOpts.minHeightAboveWater ?? 0.38,
+      relaxedOpts.maxSlope ?? 0.48,
+      Math.max(maxR, 95),
     );
-    if (!options.isVillageClearance?.(safe.x, safe.z)) {
+    if (options.outsideVillage === false || !options.isVillageClearance?.(safe.x, safe.z)) {
       return { ...safe, valid: true };
     }
+    // Try slightly outside anchor if village clearance rejected the immediate center
+    const outsideHit = searchWithOpts({ ...relaxedOpts, minRadius: 8 }, 6, Math.max(maxR, 145));
+    if (outsideHit) return outsideHit;
+    return { ...safe, valid: true };
   }
 
-  const fallback = findNearestValidLand(0, 48, 3, options.maxSlope ?? 0.34, 140);
-  return { ...fallback, valid: true };
+  if (options.outsideVillage !== false) {
+    const insideAllowedHit = searchWithOpts(
+      { ...relaxedOpts, outsideVillage: false },
+      5,
+      Math.max(maxR, 95),
+    );
+    if (insideAllowedHit) return insideAllowedHit;
+  }
+
+  const anchorDist = Math.hypot(anchorX, anchorZ);
+  const clampedX = anchorDist > PLAYABLE_RADIUS - 36 ? (anchorX / anchorDist) * (PLAYABLE_RADIUS - 42) : anchorX;
+  const clampedZ = anchorDist > PLAYABLE_RADIUS - 36 ? (anchorZ / anchorDist) * (PLAYABLE_RADIUS - 42) : anchorZ;
+  const fallback = findNearestValidLand(clampedX, clampedZ, 2, 0.48, 160);
+  return { ...fallback, valid: isLand(fallback.x, fallback.z, 0.35) };
 }
 
 

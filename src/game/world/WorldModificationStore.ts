@@ -74,6 +74,10 @@ export class WorldModificationStore {
     this.collectedIds.add(id);
   }
 
+  public unmarkCollected(id: string): void {
+    this.collectedIds.delete(id);
+  }
+
   public isCollected(id: string): boolean {
     return this.collectedIds.has(id);
   }

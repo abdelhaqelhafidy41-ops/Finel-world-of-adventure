@@ -3838,7 +3838,30 @@ export class WorldManager {
     return item;
   }
 
-  public removePickupById(pickupId: string): void {
+  public clearPersistedCollectedId(id: string): void {
+    this.persistedCollectedIds.delete(id);
+    this.modifications.unmarkCollected(id);
+    for (let i = this.interactables.length - 1; i >= 0; i--) {
+      const item = this.interactables[i];
+      if (item.id === id && item.collected) {
+        if (item.meshGroup) {
+          if (item.kind === 'pickup') {
+            this.releasePickupMesh(item.itemId, item.meshGroup);
+          } else {
+            item.meshGroup.removeFromParent();
+          }
+        }
+        this.interactables.splice(i, 1);
+      }
+    }
+    for (let i = this.activePickups.length - 1; i >= 0; i--) {
+      if (this.activePickups[i].id === id && this.activePickups[i].collected) {
+        this.activePickups.splice(i, 1);
+      }
+    }
+  }
+
+  public removePickupById(pickupId: string, purgeEntry = false): void {
     const idx = this.interactables.findIndex((i) => i.id === pickupId);
     if (idx !== -1) {
       const item = this.interactables[idx];
@@ -3851,7 +3874,7 @@ export class WorldManager {
           item.meshGroup.removeFromParent();
         }
       }
-      if (item.isPlayerDrop) {
+      if (item.isPlayerDrop || purgeEntry) {
         this.interactables.splice(idx, 1);
       }
     }

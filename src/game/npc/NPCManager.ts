@@ -9,12 +9,15 @@ import type {
 } from '../types';
 import {
   PLAYABLE_RADIUS,
+  WATER_LEVEL,
   getBiomeAt,
   groundHeightAt,
   seededRandom,
 } from '../math/noise';
 import {
   findNearestValidLand,
+  findSafeClearColliderPoint,
+  isPointBlockedByColliders,
   isValidNPCSpawnLocation,
 } from '../world/WorldPlacementValidator';
 import { resolveChunkIdAt } from '../world/WorldEntityRegistry';
@@ -246,10 +249,46 @@ export class NPCManager {
   }
 
   public ensureSideQuestNpc(def: SideQuestNpcDef, x: number, z: number): NPCBase {
+    const safeSpawn = this.lastQueryCollidersNear
+      ? findSafeClearColliderPoint(x, z, 0.55, this.lastQueryCollidersNear, 0.35, 0.45, 24)
+      : { x, z };
+    const safeX = safeSpawn.x;
+    const safeZ = safeSpawn.z;
+
     const existing = this.sideQuestNpcs.get(def.npcId) ?? this.npcs.find((n) => n.id === def.npcId);
     if (existing) {
       if (!this.sideQuestNpcs.has(def.npcId)) {
         this.sideQuestNpcs.set(def.npcId, existing);
+      }
+      if (!existing.isDead && !existing.isEscorting()) {
+        const distFromAnchor = Math.hypot(existing.position.x - safeX, existing.position.z - safeZ);
+        const inWater = groundHeightAt(existing.position.x, existing.position.z) < WATER_LEVEL + 0.25;
+        const blockedByCol =
+          this.lastQueryCollidersNear !== undefined &&
+          isPointBlockedByColliders(
+            existing.position.x,
+            existing.position.z,
+            0.52,
+            this.lastQueryCollidersNear(existing.position.x, existing.position.z),
+            { y: existing.position.y },
+          );
+        if (distFromAnchor > 75 || inWater || blockedByCol) {
+          const targetPt =
+            distFromAnchor > 75 || !this.lastQueryCollidersNear
+              ? { x: safeX, z: safeZ }
+              : findSafeClearColliderPoint(
+                  existing.position.x,
+                  existing.position.z,
+                  0.55,
+                  this.lastQueryCollidersNear,
+                  0.35,
+                  0.45,
+                  20,
+                );
+          existing.placeAt(targetPt.x, targetPt.z);
+          existing.rig.root.position.copy(existing.position);
+          this.persistedNpcStates.set(existing.id, existing.exportLogicalState());
+        }
       }
       return existing;
     }
@@ -261,7 +300,7 @@ export class NPCManager {
       role: def.role,
       title: def.titleEn,
       titleAr: def.titleAr,
-      spawn: { x, z },
+      spawn: { x: safeX, z: safeZ },
       location: def.locationEn,
       locationAr: def.locationAr,
       personality: def.personalityEn,
@@ -274,28 +313,28 @@ export class NPCManager {
         {
           period: 'morning',
           activityLabel: 'Keeping Watch',
-          anchor: { x, z },
+          anchor: { x: safeX, z: safeZ },
           mode: 'wander',
           wanderRadius: 2.6,
         },
         {
           period: 'midday',
           activityLabel: 'Surveying the Area',
-          anchor: { x, z },
+          anchor: { x: safeX, z: safeZ },
           mode: 'station',
           wanderRadius: 1.6,
         },
         {
           period: 'evening',
           activityLabel: 'Resting by Camp',
-          anchor: { x, z },
+          anchor: { x: safeX, z: safeZ },
           mode: 'station',
           wanderRadius: 1.6,
         },
         {
           period: 'night',
           activityLabel: 'Standing Watch',
-          anchor: { x, z },
+          anchor: { x: safeX, z: safeZ },
           mode: 'station',
           wanderRadius: 1.2,
         },
@@ -311,12 +350,38 @@ export class NPCManager {
     const npc = createNpcByRole(cfg, this.assets);
     npc.setLanguage(this.language);
     npc.setNetworkRemoteControlled(this.networkRemoteControlled);
-    const saved = this.persistedNpcStates.get(npc.id);
+    const savedRaw = this.persistedNpcStates.get(npc.id);
+    const saved = savedRaw ? { ...savedRaw } : undefined;
+    if (
+      saved &&
+      !saved.isDead &&
+      typeof saved.x === 'number' &&
+      typeof saved.z === 'number' &&
+      Math.hypot(saved.x - safeX, saved.z - safeZ) > 85
+    ) {
+      saved.x = safeX;
+      saved.z = safeZ;
+    }
     npc.restoreLogicalStateAndSyncSchedule(
       this.getRoutinePeriod(),
       saved,
       this.lastQueryCollidersNear,
     );
+    if (
+      !npc.isDead &&
+      this.lastQueryCollidersNear &&
+      (groundHeightAt(npc.position.x, npc.position.z) < WATER_LEVEL + 0.25 ||
+        isPointBlockedByColliders(
+          npc.position.x,
+          npc.position.z,
+          0.52,
+          this.lastQueryCollidersNear(npc.position.x, npc.position.z),
+          { y: npc.position.y },
+        ))
+    ) {
+      npc.placeAt(safeX, safeZ);
+      npc.rig.root.position.copy(npc.position);
+    }
     this.persistedNpcStates.set(npc.id, npc.exportLogicalState());
 
     this.npcs.push(npc);
