@@ -31,7 +31,71 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.ref }}
           fetch-depth: 0
+          fetch-tags: true
+
+      - name: Verify release tag and checked-out commit
+        id: verify-tag
+        shell: bash
+        env:
+          EXPECTED_GAME_VERSION: ${{ steps.validate-tag.outputs.game_version }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE:-}" != "tag" ]; then
+            echo "::error::Release workflow must be triggered by a Git release tag (got ref_type='${GITHUB_REF_TYPE:-}', ref='${GITHUB_REF:-}')."
+            exit 1
+          fi
+
+          TAG="${GITHUB_REF_NAME:-}"
+          EXPECTED_VERSION="${TAG#v}"
+          if [ -n "${EXPECTED_GAME_VERSION:-}" ] && [ "${EXPECTED_GAME_VERSION}" != "${EXPECTED_VERSION}" ]; then
+            echo "::error::GAME_VERSION ('${EXPECTED_GAME_VERSION}') does not match release tag '${TAG}' (expected '${EXPECTED_VERSION}')."
+            exit 1
+          fi
+
+          git fetch --tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}" >/dev/null 2>&1 || true
+
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::Release tag '${TAG}' does not exist in Git repository."
+            exit 1
+          fi
+
+          TAG_COMMIT=$(git rev-list -n 1 "refs/tags/${TAG}")
+          HEAD_COMMIT=$(git rev-parse HEAD)
+
+          echo "Release tag: ${TAG}"
+          echo "Expected version: ${EXPECTED_VERSION}"
+          echo "Checked-out commit: ${HEAD_COMMIT}"
+          echo "Tag commit: ${TAG_COMMIT}"
+          if [ -n "${GITHUB_SHA:-}" ]; then
+            echo "Triggering GitHub SHA: ${GITHUB_SHA}"
+          fi
+
+          if [ -z "$TAG_COMMIT" ] || [ -z "$HEAD_COMMIT" ] || [ "$HEAD_COMMIT" != "$TAG_COMMIT" ]; then
+            echo "::error::Checked-out HEAD (${HEAD_COMMIT}) does not match release tag '${TAG}' commit (${TAG_COMMIT})."
+            exit 1
+          fi
+
+          if [ -n "${GITHUB_SHA:-}" ] && [ "$HEAD_COMMIT" != "${GITHUB_SHA}" ]; then
+            echo "::error::Checked-out HEAD (${HEAD_COMMIT}) does not match triggering GITHUB_SHA (${GITHUB_SHA}) for tag '${TAG}'."
+            exit 1
+          fi
+
+          if ! git tag --points-at HEAD | tr -d '\r' | grep -Fxq "$TAG"; then
+            echo "::error::Release tag '${TAG}' does not point to checked-out HEAD (${HEAD_COMMIT})."
+            exit 1
+          fi
+
+          EXACT_HEAD_TAG=$(git describe --tags --exact-match HEAD 2>/dev/null || true)
+          if [ -n "$EXACT_HEAD_TAG" ] && [ "$EXACT_HEAD_TAG" != "$TAG" ]; then
+            HEAD_TAGS=$(git tag --points-at HEAD | tr '\r\n' ' ' | xargs || true)
+            echo "::error::Checked-out HEAD (${HEAD_COMMIT}) is associated with tag '${EXACT_HEAD_TAG}', which conflicts with release tag '${TAG}' (tags at HEAD: ${HEAD_TAGS})."
+            exit 1
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "game_version=${EXPECTED_VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -57,7 +121,7 @@ jobs:
       - name: Generate and verify release build version
         id: version
         env:
-          GAME_VERSION: ${{ steps.validate-tag.outputs.game_version }}
+          GAME_VERSION: ${{ steps.verify-tag.outputs.game_version }}
           RELEASE_BUILD: "true"
         run: node scripts/generate-build-version.mjs --release --github-output
 
@@ -122,7 +186,64 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.ref }}
           fetch-depth: 0
+          fetch-tags: true
+
+      - name: Verify release tag and checked-out commit
+        id: verify-tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE:-}" != "tag" ]; then
+            echo "::error::Release workflow must be triggered by a Git release tag (got ref_type='${GITHUB_REF_TYPE:-}', ref='${GITHUB_REF:-}')."
+            exit 1
+          fi
+
+          TAG="${GITHUB_REF_NAME:-}"
+          EXPECTED_VERSION="${TAG#v}"
+          git fetch --tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}" >/dev/null 2>&1 || true
+
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::Release tag '${TAG}' does not exist in Git repository."
+            exit 1
+          fi
+
+          TAG_COMMIT=$(git rev-list -n 1 "refs/tags/${TAG}")
+          HEAD_COMMIT=$(git rev-parse HEAD)
+
+          echo "Release tag: ${TAG}"
+          echo "Expected version: ${EXPECTED_VERSION}"
+          echo "Checked-out commit: ${HEAD_COMMIT}"
+          echo "Tag commit: ${TAG_COMMIT}"
+          if [ -n "${GITHUB_SHA:-}" ]; then
+            echo "Triggering GitHub SHA: ${GITHUB_SHA}"
+          fi
+
+          if [ -z "$TAG_COMMIT" ] || [ -z "$HEAD_COMMIT" ] || [ "$HEAD_COMMIT" != "$TAG_COMMIT" ]; then
+            echo "::error::Checked-out HEAD (${HEAD_COMMIT}) does not match release tag '${TAG}' commit (${TAG_COMMIT})."
+            exit 1
+          fi
+
+          if [ -n "${GITHUB_SHA:-}" ] && [ "$HEAD_COMMIT" != "${GITHUB_SHA}" ]; then
+            echo "::error::Checked-out HEAD (${HEAD_COMMIT}) does not match triggering GITHUB_SHA (${GITHUB_SHA}) for tag '${TAG}'."
+            exit 1
+          fi
+
+          if ! git tag --points-at HEAD | tr -d '\r' | grep -Fxq "$TAG"; then
+            echo "::error::Release tag '${TAG}' does not point to checked-out HEAD (${HEAD_COMMIT})."
+            exit 1
+          fi
+
+          EXACT_HEAD_TAG=$(git describe --tags --exact-match HEAD 2>/dev/null || true)
+          if [ -n "$EXACT_HEAD_TAG" ] && [ "$EXACT_HEAD_TAG" != "$TAG" ]; then
+            HEAD_TAGS=$(git tag --points-at HEAD | tr '\r\n' ' ' | xargs || true)
+            echo "::error::Checked-out HEAD (${HEAD_COMMIT}) is associated with tag '${EXACT_HEAD_TAG}', which conflicts with release tag '${TAG}' (tags at HEAD: ${HEAD_TAGS})."
+            exit 1
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "game_version=${EXPECTED_VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -148,6 +269,7 @@ jobs:
       - name: Generate and verify release build version
         id: version
         env:
+          GAME_VERSION: ${{ steps.verify-tag.outputs.game_version }}
           RELEASE_BUILD: "true"
         run: node scripts/generate-build-version.mjs --release --github-output
 
@@ -415,7 +537,64 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.ref }}
           fetch-depth: 0
+          fetch-tags: true
+
+      - name: Verify release tag and checked-out commit
+        id: verify-tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE:-}" != "tag" ]; then
+            echo "::error::Release workflow must be triggered by a Git release tag (got ref_type='${GITHUB_REF_TYPE:-}', ref='${GITHUB_REF:-}')."
+            exit 1
+          fi
+
+          TAG="${GITHUB_REF_NAME:-}"
+          EXPECTED_VERSION="${TAG#v}"
+          git fetch --tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}" >/dev/null 2>&1 || true
+
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::Release tag '${TAG}' does not exist in Git repository."
+            exit 1
+          fi
+
+          TAG_COMMIT=$(git rev-list -n 1 "refs/tags/${TAG}")
+          HEAD_COMMIT=$(git rev-parse HEAD)
+
+          echo "Release tag: ${TAG}"
+          echo "Expected version: ${EXPECTED_VERSION}"
+          echo "Checked-out commit: ${HEAD_COMMIT}"
+          echo "Tag commit: ${TAG_COMMIT}"
+          if [ -n "${GITHUB_SHA:-}" ]; then
+            echo "Triggering GitHub SHA: ${GITHUB_SHA}"
+          fi
+
+          if [ -z "$TAG_COMMIT" ] || [ -z "$HEAD_COMMIT" ] || [ "$HEAD_COMMIT" != "$TAG_COMMIT" ]; then
+            echo "::error::Checked-out HEAD (${HEAD_COMMIT}) does not match release tag '${TAG}' commit (${TAG_COMMIT})."
+            exit 1
+          fi
+
+          if [ -n "${GITHUB_SHA:-}" ] && [ "$HEAD_COMMIT" != "${GITHUB_SHA}" ]; then
+            echo "::error::Checked-out HEAD (${HEAD_COMMIT}) does not match triggering GITHUB_SHA (${GITHUB_SHA}) for tag '${TAG}'."
+            exit 1
+          fi
+
+          if ! git tag --points-at HEAD | tr -d '\r' | grep -Fxq "$TAG"; then
+            echo "::error::Release tag '${TAG}' does not point to checked-out HEAD (${HEAD_COMMIT})."
+            exit 1
+          fi
+
+          EXACT_HEAD_TAG=$(git describe --tags --exact-match HEAD 2>/dev/null || true)
+          if [ -n "$EXACT_HEAD_TAG" ] && [ "$EXACT_HEAD_TAG" != "$TAG" ]; then
+            HEAD_TAGS=$(git tag --points-at HEAD | tr '\r\n' ' ' | xargs || true)
+            echo "::error::Checked-out HEAD (${HEAD_COMMIT}) is associated with tag '${EXACT_HEAD_TAG}', which conflicts with release tag '${TAG}' (tags at HEAD: ${HEAD_TAGS})."
+            exit 1
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "game_version=${EXPECTED_VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -465,6 +644,7 @@ jobs:
         id: version
         shell: bash
         env:
+          GAME_VERSION: ${{ steps.verify-tag.outputs.game_version }}
           RELEASE_BUILD: "true"
         run: node scripts/generate-build-version.mjs --release --github-output
 
@@ -519,7 +699,45 @@ jobs:
       - name: Checkout repository history for release notes
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.ref }}
           fetch-depth: 0
+          fetch-tags: true
+
+      - name: Verify release tag and checked-out commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE:-}" != "tag" ]; then
+            echo "::error::Release workflow must be triggered by a Git release tag (got ref_type='${GITHUB_REF_TYPE:-}', ref='${GITHUB_REF:-}')."
+            exit 1
+          fi
+
+          TAG="${GITHUB_REF_NAME:-}"
+          EXPECTED_VERSION="${TAG#v}"
+          git fetch --tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}" >/dev/null 2>&1 || true
+
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::Release tag '${TAG}' does not exist in Git repository."
+            exit 1
+          fi
+
+          TAG_COMMIT=$(git rev-list -n 1 "refs/tags/${TAG}")
+          HEAD_COMMIT=$(git rev-parse HEAD)
+
+          echo "Release tag: ${TAG}"
+          echo "Expected version: ${EXPECTED_VERSION}"
+          echo "Checked-out commit: ${HEAD_COMMIT}"
+          echo "Tag commit: ${TAG_COMMIT}"
+
+          if [ -z "$TAG_COMMIT" ] || [ -z "$HEAD_COMMIT" ] || [ "$HEAD_COMMIT" != "$TAG_COMMIT" ]; then
+            echo "::error::Checked-out HEAD (${HEAD_COMMIT}) does not match release tag '${TAG}' commit (${TAG_COMMIT})."
+            exit 1
+          fi
+
+          if ! git tag --points-at HEAD | tr -d '\r' | grep -Fxq "$TAG"; then
+            echo "::error::Release tag '${TAG}' does not point to checked-out HEAD (${HEAD_COMMIT})."
+            exit 1
+          fi
 
       - name: Download Android release assets
         uses: actions/download-artifact@v4

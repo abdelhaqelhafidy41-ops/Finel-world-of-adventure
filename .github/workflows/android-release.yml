@@ -36,7 +36,76 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.ref }}
           fetch-depth: 0
+          fetch-tags: true
+
+      - name: Verify and checkout exact release tag commit
+        id: verify-tag
+        env:
+          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin >/dev/null 2>&1 || true
+
+          if [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
+            TAG_VERSION="${TAG#v}"
+            if [ -n "$INPUT_VERSION_NAME" ] && [ "${INPUT_VERSION_NAME#v}" != "$TAG_VERSION" ]; then
+              echo "::error::Input version_name ('$INPUT_VERSION_NAME') conflicts with Git tag '$TAG'."
+              exit 1
+            fi
+          elif [ -n "$INPUT_VERSION_NAME" ]; then
+            TAG_VERSION="${INPUT_VERSION_NAME#v}"
+            if git rev-parse -q --verify "refs/tags/v${TAG_VERSION}" >/dev/null 2>&1; then
+              TAG="v${TAG_VERSION}"
+            elif git rev-parse -q --verify "refs/tags/${TAG_VERSION}" >/dev/null 2>&1; then
+              TAG="${TAG_VERSION}"
+            else
+              echo "::error::Release tag 'v${TAG_VERSION}' does not exist. Create and push tag 'v${TAG_VERSION}' before dispatching a release build; refusing to build a different commit as '${TAG_VERSION}'."
+              exit 1
+            fi
+            echo "Checking out release tag '${TAG}' for manual dispatch..."
+            git checkout --detach "refs/tags/${TAG}"
+          else
+            echo "::error::Official Android release requires a Git release tag (e.g. v1.1.27) or explicit version_name input. Refusing to fall back to a hardcoded version."
+            exit 1
+          fi
+
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::Release tag '${TAG}' does not exist in Git repository."
+            exit 1
+          fi
+
+          TAG_COMMIT=$(git rev-list -n 1 "refs/tags/${TAG}")
+          HEAD_COMMIT=$(git rev-parse HEAD)
+
+          echo "Release tag: ${TAG}"
+          echo "Expected version: ${TAG_VERSION}"
+          echo "Checked-out commit: ${HEAD_COMMIT}"
+          echo "Tag commit: ${TAG_COMMIT}"
+
+          if [ -z "$TAG_COMMIT" ] || [ -z "$HEAD_COMMIT" ] || [ "$HEAD_COMMIT" != "$TAG_COMMIT" ]; then
+            echo "::error::Checked-out HEAD (${HEAD_COMMIT}) does not match release tag '${TAG}' commit (${TAG_COMMIT})."
+            exit 1
+          fi
+
+          if ! git tag --points-at HEAD | tr -d '\r' | grep -Fxq "$TAG"; then
+            echo "::error::Release tag '${TAG}' does not point to checked-out HEAD (${HEAD_COMMIT})."
+            exit 1
+          fi
+
+          EXACT_HEAD_TAG=$(git describe --tags --exact-match HEAD 2>/dev/null || true)
+          if [ -n "$EXACT_HEAD_TAG" ] && [ "$EXACT_HEAD_TAG" != "$TAG" ]; then
+            HEAD_TAGS=$(git tag --points-at HEAD | tr '\r\n' ' ' | xargs || true)
+            echo "::error::Checked-out HEAD (${HEAD_COMMIT}) is associated with tag '${EXACT_HEAD_TAG}', which conflicts with release tag '${TAG}' (tags at HEAD: ${HEAD_TAGS})."
+            exit 1
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "game_version=${TAG_VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -62,28 +131,12 @@ jobs:
       - name: Resolve and verify release version metadata
         id: version
         env:
-          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
           INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
+          GAME_VERSION: ${{ steps.verify-tag.outputs.game_version }}
           RUN_NUMBER: ${{ github.run_number }}
           RELEASE_BUILD: "true"
         run: |
           set -euo pipefail
-          if [ "$REF_TYPE" = "tag" ]; then
-            TAG_VERSION="${REF_NAME#v}"
-            if [ -n "$INPUT_VERSION_NAME" ] && [ "${INPUT_VERSION_NAME#v}" != "$TAG_VERSION" ]; then
-              echo "::error::Input version_name ('$INPUT_VERSION_NAME') conflicts with Git tag '$REF_NAME'."
-              exit 1
-            fi
-            export GAME_VERSION="$TAG_VERSION"
-          elif [ -n "$INPUT_VERSION_NAME" ]; then
-            export GAME_VERSION="${INPUT_VERSION_NAME#v}"
-          else
-            echo "::error::Official Android release requires a Git release tag (e.g. v1.1.27) or explicit version_name input. Refusing to fall back to a hardcoded version."
-            exit 1
-          fi
-
           RESOLVED_VERSION=$(node scripts/generate-build-version.mjs --release --print-version)
 
           if [ -n "$INPUT_VERSION_CODE" ]; then

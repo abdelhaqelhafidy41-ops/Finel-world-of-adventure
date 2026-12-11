@@ -364,6 +364,113 @@ async function run(): Promise<void> {
   assert.equal(isClientVersionOlderThanRoom('1.1.35-dev', '1.1.35'), true);
   assert.equal(isClientVersionOlderThanRoom('1.1.35', '1.1.35-dev'), false);
 
+  // 4. Release tag checkout vs HEAD mismatch protection & v1.1.42 CLI simulation
+  const tmpReleaseRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'woa-rel-tag-test-'));
+  const relGitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'WOA Release Test',
+    GIT_AUTHOR_EMAIL: 'release-test@example.com',
+    GIT_COMMITTER_NAME: 'WOA Release Test',
+    GIT_COMMITTER_EMAIL: 'release-test@example.com',
+  };
+  const runGitInRel = (args: string[]) =>
+    execFileSync('git', args, { cwd: tmpReleaseRepo, env: relGitEnv, stdio: 'pipe' })
+      .toString('utf8')
+      .trim();
+
+  try {
+    runGitInRel(['init']);
+    fs.mkdirSync(path.join(tmpReleaseRepo, 'scripts'), { recursive: true });
+    fs.copyFileSync(
+      path.resolve(process.cwd(), 'scripts/generate-build-version.mjs'),
+      path.join(tmpReleaseRepo, 'scripts/generate-build-version.mjs'),
+    );
+    fs.writeFileSync(path.join(tmpReleaseRepo, 'version.txt'), '1.1.41\n');
+    runGitInRel(['add', '.']);
+    runGitInRel(['commit', '-m', 'release 1.1.41']);
+    runGitInRel(['tag', 'v1.1.41']);
+    const commit1141 = runGitInRel(['rev-parse', 'HEAD']);
+
+    fs.writeFileSync(path.join(tmpReleaseRepo, 'version.txt'), '1.1.42\n');
+    runGitInRel(['add', '.']);
+    runGitInRel(['commit', '-m', 'release 1.1.42']);
+    runGitInRel(['tag', 'v1.1.42']);
+    const commit1142 = runGitInRel(['rev-parse', 'HEAD']);
+    assert.notEqual(commit1141, commit1142);
+
+    // Mismatched checkout (HEAD on v1.1.41 while releasing v1.1.42) MUST still fail
+    runGitInRel(['checkout', '--detach', commit1141]);
+    assert.throws(
+      () =>
+        resolveBuildVersion({
+          rootDir: tmpReleaseRepo,
+          release: true,
+          env: {
+            GITHUB_REF_TYPE: 'tag',
+            GITHUB_REF_NAME: 'v1.1.42',
+            GAME_VERSION: '1.1.42',
+            RELEASE_BUILD: 'true',
+          },
+        }),
+      /Git ref tag "v1\.1\.42" conflicts with HEAD tag "v1\.1\.41"/,
+    );
+
+    // Exact tag checkout (HEAD on v1.1.42) MUST succeed cleanly with CLI --release --github-output
+    runGitInRel(['checkout', '--detach', 'refs/tags/v1.1.42']);
+    assert.equal(runGitInRel(['rev-parse', 'HEAD']), commit1142);
+    assert.equal(runGitInRel(['rev-list', '-n', '1', 'refs/tags/v1.1.42']), commit1142);
+
+    const ghOutputPath = path.join(tmpReleaseRepo, 'github_output.txt');
+    fs.writeFileSync(ghOutputPath, '', 'utf8');
+    execFileSync(
+      'node',
+      ['scripts/generate-build-version.mjs', '--release', '--github-output'],
+      {
+        cwd: tmpReleaseRepo,
+        env: {
+          ...relGitEnv,
+          GITHUB_REF_TYPE: 'tag',
+          GITHUB_REF_NAME: 'v1.1.42',
+          GITHUB_REF: 'refs/tags/v1.1.42',
+          GAME_VERSION: '1.1.42',
+          RELEASE_BUILD: 'true',
+          GITHUB_OUTPUT: ghOutputPath,
+        },
+        stdio: 'pipe',
+      },
+    );
+    const ghOutput = fs.readFileSync(ghOutputPath, 'utf8');
+    assert.ok(ghOutput.includes('game_version=1.1.42'));
+    assert.ok(ghOutput.includes('is_release_build=true'));
+    assert.ok(ghOutput.includes('git_tag=v1.1.42'));
+
+    // Verify workflow YAML configurations enforce exact tag checkout & pre-build verification
+    const releaseYml = fs.readFileSync(
+      path.resolve(process.cwd(), '.github/workflows/release.yml'),
+      'utf8',
+    );
+    const refMatches = releaseYml.match(/ref:\s*\$\{\{\s*github\.ref\s*\}\}/g) ?? [];
+    assert.equal(
+      refMatches.length,
+      4,
+      'release.yml must set ref: ${{ github.ref }} on all 4 checkout steps',
+    );
+    assert.ok(releaseYml.includes('fetch-tags: true'));
+    assert.ok(releaseYml.includes('Verify release tag and checked-out commit'));
+    assert.ok(releaseYml.includes('git rev-list -n 1 "refs/tags/${TAG}"'));
+
+    const androidReleaseYml = fs.readFileSync(
+      path.resolve(process.cwd(), '.github/workflows/android-release.yml'),
+      'utf8',
+    );
+    assert.ok(/ref:\s*\$\{\{\s*github\.ref\s*\}\}/.test(androidReleaseYml));
+    assert.ok(androidReleaseYml.includes('fetch-tags: true'));
+    assert.ok(androidReleaseYml.includes('git checkout --detach "refs/tags/${TAG}"'));
+    assert.ok(androidReleaseYml.includes('Verify and checkout exact release tag commit'));
+  } finally {
+    fs.rmSync(tmpReleaseRepo, { recursive: true, force: true });
+  }
+
   console.log('ALL VERSION VERIFICATION CHECKS PASSED:', {
     currentGameVersion: CURRENT_GAME_VERSION,
     minSupportedGameVersion: MINIMUM_SUPPORTED_GAME_VERSION,
