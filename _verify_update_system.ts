@@ -1255,7 +1255,140 @@ async function run(): Promise<void> {
     assert.ok(appSrc.includes('onCheckForUpdates={handleManualCheckForUpdates}'));
   }
 
-  console.log('ALL 38 UPDATE SYSTEM VERIFICATION TESTS PASSED!');
+  // Test 39: Isolated scrollable release notes container structure (fixed header/versions/checkbox/buttons; scrollable What's New & notes)
+  {
+    const massiveBody = [
+      '## What\'s New',
+      '- New features',
+      '- Improved world generation',
+      '- Improved NPC behavior',
+      '- Improved animal behavior',
+      '- Multiplayer improvements',
+      '- Performance improvements',
+      '- Android improvements',
+      '- Windows improvements',
+      '- Bug fixes',
+      '',
+      '## New Features',
+      'Long feature overview spanning new tools and exploration progression.',
+      '',
+      '## Improvements',
+      'Long improvement notes covering touch controls, shaders, and UI clarity.',
+      '',
+      '## Bug Fixes',
+      ...Array.from({ length: 24 }, (_, idx) => `- Additional release note item #${idx + 1}`),
+    ].join('\n');
+
+    const updateInfoLong = {
+      installedVersion: '1.1.41',
+      latestVersion: '1.1.42',
+      platform: 'android' as const,
+      updateUrl: 'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/tag/v1.1.42',
+      releasePageUrl: 'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/tag/v1.1.42',
+      releaseTitle: 'World of Adventure v1.1.42',
+      releaseNotesSummary: massiveBody,
+      releaseNotesBody: massiveBody,
+      releaseNotes: { en: massiveBody, ar: massiveBody },
+    };
+
+    const htmlLongEn = renderToStaticMarkup(
+      React.createElement(UpdateNotificationModal, {
+        lang: 'en',
+        updateInfo: updateInfoLong,
+        onClose: () => {},
+      }),
+    );
+
+    // Ensure release title, What's New, and final release note line sit INSIDE update-release-notes-scroll,
+    // while header, version cards, checkbox, and Close / Update Now buttons stay OUTSIDE the scroll region.
+    const scrollMarker = 'data-testid="update-release-notes-scroll"';
+    const scrollIdx = htmlLongEn.indexOf(scrollMarker);
+    const checkboxIdx = htmlLongEn.indexOf('data-testid="update-dont-show-again-checkbox"');
+    const updateBtnIdx = htmlLongEn.indexOf('data-testid="update-now-btn"');
+    const closeBtnIdx = htmlLongEn.indexOf('data-testid="update-close-btn"');
+    const currentVerIdx = htmlLongEn.indexOf('data-testid="update-current-version"');
+    const newVerIdx = htmlLongEn.indexOf('data-testid="update-new-version"');
+    const releaseTitleIdx = htmlLongEn.indexOf('data-testid="update-release-title"');
+    const lastLineIdx = htmlLongEn.indexOf('Additional release note item #24');
+
+    assert.ok(scrollIdx > 0);
+    assert.ok(currentVerIdx < scrollIdx && newVerIdx < scrollIdx, 'Version cards must remain fixed above scroll container');
+    assert.ok(releaseTitleIdx > scrollIdx && releaseTitleIdx < checkboxIdx, 'Release title must sit inside scrollable release notes area');
+    assert.ok(lastLineIdx > scrollIdx && lastLineIdx < checkboxIdx, 'All release notes must sit inside scrollable release notes area');
+    assert.ok(checkboxIdx > scrollIdx && updateBtnIdx > checkboxIdx && closeBtnIdx > checkboxIdx, 'Checkbox and action buttons must stay fixed below scroll container');
+    assert.ok(htmlLongEn.includes('update-dialog-panel'));
+    assert.ok(htmlLongEn.includes('update-notes-scroll'));
+    assert.ok(htmlLongEn.includes('modal-safe-padding'));
+    assert.ok(htmlLongEn.includes('v1.1.41'));
+    assert.ok(htmlLongEn.includes('v1.1.42'));
+
+    // Short release notes still render cleanly with the same fixed structure
+    const shortInfo = {
+      ...updateInfoLong,
+      releaseTitle: 'World of Adventure v1.1.42',
+      releaseNotesSummary: '- Minor stability polish',
+      releaseNotesBody: '- Minor stability polish',
+      releaseNotes: { en: '- Minor stability polish', ar: '- تحسينات طفيفة في الاستقرار' },
+    };
+    const htmlShortEn = renderToStaticMarkup(
+      React.createElement(UpdateNotificationModal, {
+        lang: 'en',
+        updateInfo: shortInfo,
+        onClose: () => {},
+      }),
+    );
+    assert.ok(htmlShortEn.includes('Minor stability polish'));
+    assert.ok(htmlShortEn.includes('data-testid="update-now-btn"'));
+    assert.ok(htmlShortEn.includes('data-testid="update-close-btn"'));
+  }
+
+  // Test 40: Arabic RTL update dialog + CSS touch-pan, visible scrollbar, and viewport cap verification
+  {
+    const arabicLongBody = [
+      '## ما الجديد',
+      '- مزايا جديدة في الاستكشاف',
+      '- تحسينات في توليد العالم والأداء',
+      '- تحسينات لأندرويد وويندوز والويب',
+      ...Array.from({ length: 20 }, (_, idx) => `- إصلاح خطأ رقم ${idx + 1}`),
+    ].join('\n');
+
+    const htmlLongAr = renderToStaticMarkup(
+      React.createElement(UpdateNotificationModal, {
+        lang: 'ar',
+        updateInfo: {
+          installedVersion: '1.1.41',
+          latestVersion: '1.1.42',
+          platform: 'android',
+          updateUrl: 'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/tag/v1.1.42',
+          releasePageUrl: 'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/tag/v1.1.42',
+          releaseTitle: 'عالم المغامرة v1.1.42',
+          releaseNotesSummary: arabicLongBody,
+          releaseNotesBody: arabicLongBody,
+          releaseNotes: { en: arabicLongBody, ar: arabicLongBody },
+        },
+        onClose: () => {},
+      }),
+    );
+
+    assert.ok(htmlLongAr.includes('dir="rtl"'));
+    assert.ok(htmlLongAr.includes('تحديث الآن'));
+    assert.ok(htmlLongAr.includes('إغلاق'));
+    assert.ok(htmlLongAr.includes('لا تظهر هذه الرسالة مرة أخرى'));
+    assert.ok(htmlLongAr.includes('إصلاح خطأ رقم 20'));
+
+    const indexCss = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
+    assert.ok(indexCss.includes('.modal-safe-padding'));
+    assert.ok(indexCss.includes('.update-dialog-panel'));
+    assert.ok(indexCss.includes('max-height: min(86dvh, 100%)'));
+    assert.ok(indexCss.includes('.update-notes-scroll'));
+    assert.ok(indexCss.includes('overflow-y: auto'));
+    assert.ok(indexCss.includes('overscroll-behavior-y: contain'));
+    assert.ok(indexCss.includes('touch-action: pan-y'));
+    assert.ok(indexCss.includes('.update-notes-scroll::-webkit-scrollbar'));
+    assert.ok(indexCss.includes('.update-notes-scroll::-webkit-scrollbar-thumb'));
+  }
+
+  console.log('ALL 40 UPDATE SYSTEM VERIFICATION TESTS PASSED!');
 }
 
 run().catch((err) => {

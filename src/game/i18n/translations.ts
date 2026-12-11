@@ -1068,6 +1068,7 @@ export interface UiStrings {
   updateDontShowAgainBtn: string;
   updateReleaseNotesLabel: string;
   updateNoReleaseNotesText: string;
+  updateScrollForMoreHint: string;
   checkForUpdatesBtn: string;
   checkingForUpdatesText: string;
   updateUpToDateMessage: string;
@@ -2471,6 +2472,7 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     updateDontShowAgainBtn: "Don't show this again",
     updateReleaseNotesLabel: "What's New",
     updateNoReleaseNotesText: 'No release notes are available for this update.',
+    updateScrollForMoreHint: 'Scroll for more',
     checkForUpdatesBtn: 'Check for Updates',
     checkingForUpdatesText: 'Checking for updates...',
     updateUpToDateMessage: 'You are using the latest version.',
@@ -3977,6 +3979,7 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     updateDontShowAgainBtn: 'لا تظهر هذه الرسالة مرة أخرى',
     updateReleaseNotesLabel: 'ما الجديد؟',
     updateNoReleaseNotesText: 'لا توجد ملاحظات إصدار متاحة لهذا التحديث.',
+    updateScrollForMoreHint: 'مرّر للأسفل لعرض المزيد',
     checkForUpdatesBtn: 'التحقق من وجود تحديثات',
     checkingForUpdatesText: 'جارٍ التحقق من وجود تحديثات...',
     updateUpToDateMessage: 'أنت تستخدم أحدث إصدار.',

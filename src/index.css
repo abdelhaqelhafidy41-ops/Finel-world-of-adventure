@@ -146,3 +146,68 @@ html[data-reduced-motion='true'] *::after {
   background: rgba(158, 232, 174, 0.35);
   border-radius: 9999px;
 }
+
+/* Modal backdrop safe padding so dialogs never collide with screen edges or Android system bars */
+.modal-safe-padding {
+  padding-top: max(12px, calc(env(safe-area-inset-top, 0px) + 12px));
+  padding-right: max(12px, calc(env(safe-area-inset-right, 0px) + 12px));
+  padding-bottom: max(12px, calc(env(safe-area-inset-bottom, 0px) + 12px));
+  padding-left: max(12px, calc(env(safe-area-inset-left, 0px) + 12px));
+}
+
+@media (min-width: 640px) {
+  .modal-safe-padding {
+    padding-top: max(16px, calc(env(safe-area-inset-top, 0px) + 16px));
+    padding-right: max(16px, calc(env(safe-area-inset-right, 0px) + 16px));
+    padding-bottom: max(16px, calc(env(safe-area-inset-bottom, 0px) + 16px));
+    padding-left: max(16px, calc(env(safe-area-inset-left, 0px) + 16px));
+  }
+}
+
+/* Update notification dialog viewport cap + dedicated release-notes vertical scroller */
+.update-dialog-panel {
+  max-height: 86vh;
+  max-height: min(86dvh, 100%);
+}
+
+.update-notes-scroll {
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  max-height: 38vh;
+  max-height: min(38dvh, 320px);
+  scrollbar-width: auto;
+  scrollbar-color: rgba(229, 169, 60, 0.72) rgba(10, 18, 14, 0.78);
+}
+
+@media (min-width: 640px) {
+  .update-notes-scroll {
+    max-height: 42vh;
+    max-height: min(42dvh, 360px);
+  }
+}
+
+.update-notes-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+
+.update-notes-scroll::-webkit-scrollbar-track {
+  background: rgba(10, 18, 14, 0.78);
+  border-radius: 9999px;
+  margin: 6px 0;
+}
+
+.update-notes-scroll::-webkit-scrollbar-thumb {
+  background: rgba(229, 169, 60, 0.68);
+  border-radius: 9999px;
+  border: 1.5px solid rgba(10, 18, 14, 0.78);
+  min-height: 36px;
+}
+
+.update-notes-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(238, 183, 80, 0.9);
+}
+
