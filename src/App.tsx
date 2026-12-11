@@ -358,11 +358,16 @@ export default function App() {
     );
   });
   const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
+  const updateCheckSeqRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
+    const requestSeq = ++updateCheckSeqRef.current;
     void checkForAppUpdate({ timeoutMs: 5000 }).then((res) => {
-      if (!cancelled && res.hasUpdate && res.updateInfo) {
+      if (cancelled || updateCheckSeqRef.current !== requestSeq) {
+        return;
+      }
+      if (res.hasUpdate && res.updateInfo) {
         markUpdateDialogShownForVersion(res.updateInfo.latestVersion);
         setAvailableUpdate(res.updateInfo);
       }
@@ -373,9 +378,15 @@ export default function App() {
   }, []);
 
   const handleManualCheckForUpdates = useCallback(async (): Promise<AppUpdateCheckResult> => {
+    const requestSeq = ++updateCheckSeqRef.current;
     const res = await checkForManualAppUpdate({ timeoutMs: 5000 });
-    if (res.hasUpdate && res.updateInfo) {
+    if (updateCheckSeqRef.current !== requestSeq) {
+      return res;
+    }
+    if (res.status === 'update_available' && res.hasUpdate && res.updateInfo) {
       setAvailableUpdate(res.updateInfo);
+    } else if (res.status === 'up_to_date') {
+      setAvailableUpdate(null);
     }
     return res;
   }, []);
@@ -2065,6 +2076,7 @@ export default function App() {
           onOpenCustomizeControls={() =>
             handleOpenCustomizeControls('titleSettings')
           }
+          onCheckForUpdates={handleManualCheckForUpdates}
           multiplayerService={multiplayerServiceRef.current}
           initialJoinCode={pendingJoinCode}
           onConsumeInitialJoinCode={() => setPendingJoinCode(null)}

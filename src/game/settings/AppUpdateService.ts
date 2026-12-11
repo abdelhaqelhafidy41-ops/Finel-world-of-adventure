@@ -1,6 +1,7 @@
 import {
   getCurrentGameVersion,
   isDevelopmentBuildVersion,
+  normalizeExactGameVersion,
 } from '../../../shared/gameVersion';
 
 export type AppPlatform = 'android' | 'windows' | 'web';
@@ -94,6 +95,8 @@ export const OFFICIAL_REPO_OWNER = 'abdelhaqelhafidy41-ops';
 export const OFFICIAL_REPO_NAME = 'Finel-world-of-adventure';
 export const GITHUB_RELEASES_API_URL =
   'https://api.github.com/repos/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/latest';
+export const GITHUB_RELEASES_LIST_API_URL =
+  'https://api.github.com/repos/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases?per_page=30';
 export const OFFICIAL_RELEASES_URL =
   'https://github.com/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases/latest';
 export const OFFICIAL_WEB_APP_URL =
@@ -152,26 +155,28 @@ function createSafeDefaultStorage(): UpdateStorageAdapter {
 const defaultUpdateStorage = createSafeDefaultStorage();
 
 /**
- * Returns the installed app version injected from the build tag / Vite environment.
+ * Returns the installed app version from the single authoritative game version source.
  */
 export function getInstalledAppVersion(): string {
-  const viteEnv =
-    typeof import.meta !== 'undefined'
-      ? (import.meta as unknown as { env?: Record<string, string | undefined> }).env
-      : undefined;
-  const raw = String(viteEnv?.VITE_GAME_VERSION || viteEnv?.VITE_APP_VERSION || '').trim();
-  return raw || getCurrentGameVersion();
+  return getCurrentGameVersion();
 }
 
-/**
- * Parses a semantic version string (e.g. "1.0.2", "v1.1.34", "v1.10.3-beta.1")
- * into numeric [major, minor, patch]. Returns null if invalid.
- */
-export function parseSemver(raw: unknown): [number, number, number] | null {
+interface ParsedSemverDetails {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: string | null;
+}
+
+function parseSemverDetails(raw: unknown): ParsedSemverDetails | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim().replace(/^v/i, '');
   if (!trimmed) return null;
-  const core = trimmed.split(/[-+]/)[0];
+  const withoutBuild = trimmed.split('+')[0];
+  const dashIdx = withoutBuild.indexOf('-');
+  const core = dashIdx >= 0 ? withoutBuild.slice(0, dashIdx) : withoutBuild;
+  const prerelease =
+    dashIdx >= 0 ? withoutBuild.slice(dashIdx + 1).trim() || null : null;
   const match = /^(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:\.(0|[1-9]\d*))?$/.exec(core);
   if (!match) return null;
   const major = Number.parseInt(match[1], 10);
@@ -180,20 +185,68 @@ export function parseSemver(raw: unknown): [number, number, number] | null {
   if (!Number.isFinite(major) || !Number.isFinite(minor) || !Number.isFinite(patch)) {
     return null;
   }
-  return [major, minor, patch];
+  return { major, minor, patch, prerelease };
+}
+
+function comparePrereleaseIdentifiers(a: string, b: string): -1 | 0 | 1 {
+  const partsA = a.split('.');
+  const partsB = b.split('.');
+  const maxLen = Math.max(partsA.length, partsB.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    const segA = partsA[i];
+    const segB = partsB[i];
+    if (segA === undefined) return -1;
+    if (segB === undefined) return 1;
+    const isNumA = /^\d+$/.test(segA);
+    const isNumB = /^\d+$/.test(segB);
+    if (isNumA && isNumB) {
+      const numA = Number.parseInt(segA, 10);
+      const numB = Number.parseInt(segB, 10);
+      if (numA < numB) return -1;
+      if (numA > numB) return 1;
+    } else if (isNumA !== isNumB) {
+      return isNumA ? -1 : 1;
+    } else {
+      const lowerA = segA.toLowerCase();
+      const lowerB = segB.toLowerCase();
+      if (lowerA < lowerB) return -1;
+      if (lowerA > lowerB) return 1;
+    }
+  }
+  return 0;
 }
 
 /**
- * Compares two semantic versions numerically.
+ * Parses a semantic version string (e.g. "1.0.2", "v1.1.34", "v1.10.3-beta.1")
+ * into numeric [major, minor, patch]. Returns null if invalid.
+ */
+export function parseSemver(raw: unknown): [number, number, number] | null {
+  const details = parseSemverDetails(raw);
+  if (!details) return null;
+  return [details.major, details.minor, details.patch];
+}
+
+/**
+ * Compares two semantic versions numerically, including SemVer prerelease precedence
+ * (e.g., "1.1.34-dev" < "1.1.34" < "1.1.35", and "1.1.9" < "1.1.35").
  * Returns -1 if a < b, 0 if a === b, 1 if a > b.
  */
 export function compareSemver(a: string, b: string): -1 | 0 | 1 {
-  const pa = parseSemver(a);
-  const pb = parseSemver(b);
+  const pa = parseSemverDetails(a);
+  const pb = parseSemverDetails(b);
   if (!pa || !pb) return 0;
+
+  const coreA = [pa.major, pa.minor, pa.patch];
+  const coreB = [pb.major, pb.minor, pb.patch];
   for (let i = 0; i < 3; i += 1) {
-    if (pa[i] < pb[i]) return -1;
-    if (pa[i] > pb[i]) return 1;
+    if (coreA[i] < coreB[i]) return -1;
+    if (coreA[i] > coreB[i]) return 1;
+  }
+
+  if (pa.prerelease && !pb.prerelease) return -1;
+  if (!pa.prerelease && pb.prerelease) return 1;
+  if (pa.prerelease && pb.prerelease) {
+    return comparePrereleaseIdentifiers(pa.prerelease, pb.prerelease);
   }
   return 0;
 }
@@ -433,10 +486,11 @@ export function shouldShowUpdateNotification(
   dismissedVersions: string[] | string | null = [],
   sessionShownVersion: string | null = null,
 ): boolean {
-  const installed = normalizeSemver(installedVersion);
-  const latest = normalizeSemver(latestVersion);
-  if (!installed || !latest) return false;
-  if (compareSemver(installed, latest) >= 0) return false;
+  const installedExact = normalizeExactGameVersion(installedVersion);
+  const latestExact = normalizeExactGameVersion(latestVersion);
+  const latestCore = normalizeSemver(latestVersion);
+  if (!installedExact || !latestExact || !latestCore) return false;
+  if (compareSemver(installedExact, latestExact) >= 0) return false;
 
   const dismissedList = Array.isArray(dismissedVersions)
     ? dismissedVersions
@@ -446,13 +500,13 @@ export function shouldShowUpdateNotification(
 
   for (const dismissed of dismissedList) {
     const normDismissed = normalizeSemver(dismissed);
-    if (normDismissed && compareSemver(normDismissed, latest) === 0) {
+    if (normDismissed && compareSemver(normDismissed, latestCore) === 0) {
       return false;
     }
   }
 
   const normSession = sessionShownVersion ? normalizeSemver(sessionShownVersion) : null;
-  if (normSession && compareSemver(normSession, latest) === 0) {
+  if (normSession && compareSemver(normSession, latestCore) === 0) {
     return false;
   }
 
@@ -712,6 +766,14 @@ export function formatGitHubReleaseSummary(body: unknown, maxLength = 240): stri
   return `${joined.slice(0, Math.max(20, maxLength - 3)).trimEnd()}...`;
 }
 
+function isPrereleaseTagString(rawTag: string): boolean {
+  const details = parseSemverDetails(rawTag);
+  if (!details || !details.prerelease) return false;
+  return /(?:^|[.-])(?:dev|alpha|beta|rc|pre|preview|canary|nightly)(?:$|[.-]|\d)/i.test(
+    details.prerelease,
+  );
+}
+
 /**
  * Validates and normalizes an untrusted GitHub Releases latest API JSON payload.
  */
@@ -726,6 +788,9 @@ export function parseGitHubLatestRelease(raw: unknown): ParsedGitHubRelease | nu
   }
 
   const rawTag = typeof payload.tag_name === 'string' ? payload.tag_name.trim() : '';
+  if (isPrereleaseTagString(rawTag)) {
+    return null;
+  }
   const version = normalizeSemver(rawTag);
   if (!version) {
     return null;
@@ -760,6 +825,26 @@ export function parseGitHubLatestRelease(raw: unknown): ParsedGitHubRelease | nu
     releaseNotesSummary: formatGitHubReleaseSummary(payload.body),
     releaseNotesBody: sanitizeGitHubReleaseBody(payload.body),
   };
+}
+
+/**
+ * Selects the highest numeric SemVer published stable release from either a single
+ * release payload (/releases/latest) or an array of releases (/releases?per_page=30).
+ * Never blindly picks index 0, drafts, prereleases, or invalid tags.
+ */
+export function selectLatestStableGitHubRelease(raw: unknown): ParsedGitHubRelease | null {
+  if (Array.isArray(raw)) {
+    let best: ParsedGitHubRelease | null = null;
+    for (const entry of raw) {
+      const candidate = parseGitHubLatestRelease(entry);
+      if (!candidate) continue;
+      if (!best || compareSemver(candidate.version, best.version) > 0) {
+        best = candidate;
+      }
+    }
+    return best;
+  }
+  return parseGitHubLatestRelease(raw);
 }
 
 /**
@@ -808,6 +893,38 @@ export function resolveGitHubReleaseUpdateUrl(
   return releasePageUrl;
 }
 
+function appendCacheBustQueryParam(url: string): string {
+  try {
+    const parsed = new URL(url);
+    parsed.searchParams.set('_t', String(Date.now()));
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
+function logUpdateCheckDiagnostics(params: {
+  requestMode: string;
+  installedVersion: string;
+  normalizedInstalled: string;
+  latestTag?: string | null;
+  normalizedLatest?: string | null;
+  result: string;
+}): void {
+  try {
+    console.info(
+      `[UpdateCheck] Request: ${params.requestMode}\n` +
+        `[UpdateCheck] Installed version: ${params.installedVersion}\n` +
+        `[UpdateCheck] Latest release tag: ${params.latestTag ?? 'none'}\n` +
+        `[UpdateCheck] Normalized installed: ${params.normalizedInstalled}\n` +
+        `[UpdateCheck] Normalized latest: ${params.normalizedLatest ?? 'none'}\n` +
+        `[UpdateCheck] Result: ${params.result}`,
+    );
+  } catch {
+    // Ignore console restrictions
+  }
+}
+
 async function fetchGitHubReleaseWithTimeout(
   url: string,
   timeoutMs: number,
@@ -828,7 +945,7 @@ async function fetchGitHubReleaseWithTimeout(
     });
     if (!res.ok) return null;
     const data: unknown = await res.json();
-    return parseGitHubLatestRelease(data);
+    return selectLatestStableGitHubRelease(data);
   } catch {
     return null;
   } finally {
@@ -870,8 +987,9 @@ export async function checkForAppUpdate(options?: {
     return { status: 'up_to_date', hasUpdate: false, updateInfo: null };
   }
 
-  const installedVersion = normalizeSemver(activeVersion);
-  if (!installedVersion) {
+  const installedVersion = normalizeExactGameVersion(activeVersion);
+  const normalizedInstalled = normalizeSemver(activeVersion);
+  if (!installedVersion || !normalizedInstalled) {
     return { status: 'up_to_date', hasUpdate: false, updateInfo: null };
   }
 
@@ -883,6 +1001,12 @@ export async function checkForAppUpdate(options?: {
       return inFlight;
     }
     if (!shouldPerformUpdateCheck(nowMs, storage)) {
+      logUpdateCheckDiagnostics({
+        requestMode: 'cached (auto 6h throttle)',
+        installedVersion,
+        normalizedInstalled,
+        result: 'THROTTLED',
+      });
       return { status: 'throttled', hasUpdate: false, updateInfo: null };
     }
   }
@@ -900,13 +1024,28 @@ export async function checkForAppUpdate(options?: {
 
     // Only record lastUpdateCheckTimestamp when a valid GitHub release response succeeded.
     if (!parsedRelease) {
+      logUpdateCheckDiagnostics({
+        requestMode: 'fresh (auto)',
+        installedVersion,
+        normalizedInstalled,
+        result: 'UNAVAILABLE',
+      });
       return { status: 'unavailable', hasUpdate: false, updateInfo: null };
     }
 
     setLastUpdateCheckTimestamp(nowMs, storage);
 
     const latestVersion = parsedRelease.version;
-    if (compareSemver(installedVersion, latestVersion) >= 0) {
+    const cmp = compareSemver(installedVersion, latestVersion);
+    if (cmp >= 0) {
+      logUpdateCheckDiagnostics({
+        requestMode: 'fresh (auto)',
+        installedVersion,
+        normalizedInstalled,
+        latestTag: parsedRelease.tagName,
+        normalizedLatest: latestVersion,
+        result: 'UP_TO_DATE',
+      });
       return { status: 'up_to_date', hasUpdate: false, updateInfo: null };
     }
 
@@ -929,8 +1068,25 @@ export async function checkForAppUpdate(options?: {
         sessionShown,
       )
     ) {
+      logUpdateCheckDiagnostics({
+        requestMode: 'fresh (auto)',
+        installedVersion,
+        normalizedInstalled,
+        latestTag: parsedRelease.tagName,
+        normalizedLatest: latestVersion,
+        result: 'SUPPRESSED',
+      });
       return { status: 'suppressed', hasUpdate: false, updateInfo: null };
     }
+
+    logUpdateCheckDiagnostics({
+      requestMode: 'fresh (auto)',
+      installedVersion,
+      normalizedInstalled,
+      latestTag: parsedRelease.tagName,
+      normalizedLatest: latestVersion,
+      result: 'UPDATE_AVAILABLE',
+    });
 
     const platform = options?.platform ?? detectAppPlatform();
     const updateUrl = resolveGitHubReleaseUpdateUrl(parsedRelease, platform);
@@ -973,6 +1129,8 @@ export async function checkForAppUpdate(options?: {
 /**
  * Performs an immediate, user-initiated check against official GitHub Releases.
  * - Bypasses the automatic 6-hour interval without modifying lastUpdateCheckTimestamp.
+ * - Bypasses HTTP caches via cache-busting and cache: 'no-store'.
+ * - Selects the highest published stable release (never drafts, prereleases, or stale cached tags).
  * - Bypasses automatic "Don't show this again" / session suppression filters without deleting stored dismissals.
  * - Deduplicates concurrent rapid clicks into a single in-flight network request.
  */
@@ -998,8 +1156,9 @@ export async function checkForManualAppUpdate(options?: {
   }
 
   const activeVersion = options?.installedVersion ?? getInstalledAppVersion();
-  const installedVersion = normalizeSemver(activeVersion);
-  if (!installedVersion) {
+  const installedVersion = normalizeExactGameVersion(activeVersion);
+  const normalizedInstalled = normalizeSemver(activeVersion);
+  if (!installedVersion || !normalizedInstalled) {
     return { status: 'unavailable', hasUpdate: false, updateInfo: null };
   }
 
@@ -1008,7 +1167,8 @@ export async function checkForManualAppUpdate(options?: {
     return { status: 'unavailable', hasUpdate: false, updateInfo: null };
   }
 
-  const endpoint = options?.endpoint ?? GITHUB_RELEASES_API_URL;
+  const endpoint =
+    options?.endpoint ?? appendCacheBustQueryParam(GITHUB_RELEASES_LIST_API_URL);
   const timeoutMs = options?.timeoutMs ?? DEFAULT_UPDATE_FETCH_TIMEOUT_MS;
 
   const runManualCheck = async (): Promise<AppUpdateCheckResult> => {
@@ -1018,13 +1178,37 @@ export async function checkForManualAppUpdate(options?: {
       fetchFn,
     );
     if (!parsedRelease) {
+      logUpdateCheckDiagnostics({
+        requestMode: 'fresh (manual)',
+        installedVersion,
+        normalizedInstalled,
+        result: 'UNAVAILABLE',
+      });
       return { status: 'unavailable', hasUpdate: false, updateInfo: null };
     }
 
     const latestVersion = parsedRelease.version;
-    if (compareSemver(installedVersion, latestVersion) >= 0) {
+    const cmp = compareSemver(installedVersion, latestVersion);
+    if (cmp >= 0) {
+      logUpdateCheckDiagnostics({
+        requestMode: 'fresh (manual)',
+        installedVersion,
+        normalizedInstalled,
+        latestTag: parsedRelease.tagName,
+        normalizedLatest: latestVersion,
+        result: 'UP_TO_DATE',
+      });
       return { status: 'up_to_date', hasUpdate: false, updateInfo: null };
     }
+
+    logUpdateCheckDiagnostics({
+      requestMode: 'fresh (manual)',
+      installedVersion,
+      normalizedInstalled,
+      latestTag: parsedRelease.tagName,
+      normalizedLatest: latestVersion,
+      result: 'UPDATE_AVAILABLE',
+    });
 
     const platform = options?.platform ?? detectAppPlatform();
     const updateUrl = resolveGitHubReleaseUpdateUrl(parsedRelease, platform);

@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import {
   DISMISSED_UPDATE_VERSIONS_KEY,
   GITHUB_RELEASES_API_URL,
+  GITHUB_RELEASES_LIST_API_URL,
   LAST_UPDATE_CHECK_TIMESTAMP_KEY,
   OFFICIAL_RELEASES_URL,
   UPDATE_CHECK_INTERVAL_MS,
@@ -14,6 +17,7 @@ import {
   dismissUpdateVersion,
   formatGitHubReleaseSummary,
   getDismissedUpdateVersions,
+  getInstalledAppVersion,
   getLastUpdateCheckTimestamp,
   getSessionShownUpdateVersion,
   markUpdateDialogShownForVersion,
@@ -25,11 +29,13 @@ import {
   sanitizeGitHubReleaseBody,
   sanitizeGitHubReleaseTitle,
   sanitizeTrustedGitHubUrl,
+  selectLatestStableGitHubRelease,
   setLastUpdateCheckTimestamp,
   shouldPerformUpdateCheck,
   shouldShowUpdateNotification,
   type UpdateStorageAdapter,
 } from './src/game/settings/AppUpdateService';
+import { getCurrentGameVersion } from './shared/gameVersion';
 import { UpdateNotificationModal } from './src/components/menu/UpdateNotificationModal';
 import { SettingsScreen } from './src/components/menu/SettingsScreen';
 import { UI_TEXT } from './src/game/i18n/translations';
@@ -1077,7 +1083,179 @@ async function run(): Promise<void> {
     assert.ok(cleanedBody.includes('Click Here'));
   }
 
-  console.log('ALL 32 UPDATE SYSTEM VERIFICATION TESTS PASSED!');
+  // Test 33: Manual check exact matrix (Cases A, B, C, D: numeric SemVer & leading 'v')
+  {
+    const cases: Array<{
+      label: string;
+      installed: string;
+      githubTag: string;
+      expectedStatus: 'update_available' | 'up_to_date';
+    }> = [
+      { label: 'Case A (1.1.34 vs v1.1.35)', installed: '1.1.34', githubTag: 'v1.1.35', expectedStatus: 'update_available' },
+      { label: 'Case B (1.1.35 vs v1.1.35)', installed: '1.1.35', githubTag: 'v1.1.35', expectedStatus: 'up_to_date' },
+      { label: 'Case C (1.1.35 vs v1.1.36)', installed: '1.1.35', githubTag: 'v1.1.36', expectedStatus: 'update_available' },
+      { label: 'Case D (1.1.9 vs v1.1.35 numeric)', installed: '1.1.9', githubTag: 'v1.1.35', expectedStatus: 'update_available' },
+    ];
+
+    for (const c of cases) {
+      const res = await checkForManualAppUpdate({
+        installedVersion: c.installed,
+        platform: 'web',
+        fetchFn: createMockFetch(() =>
+          new Response(JSON.stringify(makeGitHubReleaseJson(c.githubTag)), { status: 200 }),
+        ),
+      });
+      assert.equal(res.status, c.expectedStatus, `${c.label} status mismatch`);
+      if (c.expectedStatus === 'update_available') {
+        assert.equal(res.hasUpdate, true, c.label);
+        assert.equal(res.updateInfo?.installedVersion, c.installed, c.label);
+        assert.equal(res.updateInfo?.latestVersion, normalizeSemver(c.githubTag), c.label);
+      } else {
+        assert.equal(res.hasUpdate, false, c.label);
+        assert.equal(res.updateInfo, null, c.label);
+      }
+    }
+  }
+
+  // Test 34: Development versions (-dev) preserved and compared properly against stable releases
+  {
+    assert.equal(compareSemver('1.1.34-dev', 'v1.1.35'), -1);
+    assert.equal(compareSemver('1.1.34-dev', 'v1.1.34'), -1);
+    assert.equal(compareSemver('0.0.0-dev', 'v1.1.35'), -1);
+    assert.equal(compareSemver('1.1.36-dev', 'v1.1.35'), 1);
+
+    const devOlderPatch = await checkForManualAppUpdate({
+      installedVersion: '1.1.34-dev',
+      platform: 'windows',
+      fetchFn: createMockFetch(() =>
+        new Response(JSON.stringify(makeGitHubReleaseJson('v1.1.35')), { status: 200 }),
+      ),
+    });
+    assert.equal(devOlderPatch.status, 'update_available');
+    assert.equal(devOlderPatch.hasUpdate, true);
+    assert.equal(devOlderPatch.updateInfo?.installedVersion, '1.1.34-dev');
+    assert.equal(devOlderPatch.updateInfo?.latestVersion, '1.1.35');
+
+    const devSameCore = await checkForManualAppUpdate({
+      installedVersion: '1.1.34-dev',
+      platform: 'android',
+      fetchFn: createMockFetch(() =>
+        new Response(JSON.stringify(makeGitHubReleaseJson('v1.1.34')), { status: 200 }),
+      ),
+    });
+    assert.equal(devSameCore.status, 'update_available');
+    assert.equal(devSameCore.updateInfo?.installedVersion, '1.1.34-dev');
+    assert.equal(devSameCore.updateInfo?.latestVersion, '1.1.34');
+  }
+
+  // Test 35: Case E - Failed/empty/invalid GitHub responses NEVER report up_to_date
+  {
+    for (const responseFactory of [
+      () => new Response('Internal Server Error', { status: 500 }),
+      () => new Response('[]', { status: 200 }),
+      () => new Response('{}', { status: 200 }),
+      () => new Response('not valid json', { status: 200 }),
+      () => Promise.reject(new Error('Network down')),
+    ]) {
+      const res = await checkForManualAppUpdate({
+        installedVersion: '1.1.35',
+        platform: 'web',
+        fetchFn: createMockFetch(() => responseFactory()),
+      });
+      assert.equal(res.status, 'unavailable');
+      assert.equal(res.hasUpdate, false);
+      assert.equal(res.updateInfo, null);
+    }
+  }
+
+  // Test 36: Case F - Manual check performs fresh cache-busted request even < 6h after auto check
+  {
+    const storage = createMemoryStorage();
+    setLastUpdateCheckTimestamp(BASE_TIME - 5 * 60 * 1000, storage); // 5 minutes ago (< 6h)
+
+    const autoCheck = await checkForAppUpdate({
+      installedVersion: '1.1.34',
+      platform: 'web',
+      storage,
+      nowMs: BASE_TIME,
+      fetchFn: createMockFetch(() => {
+        throw new Error('Auto check must remain throttled within 6h');
+      }),
+    });
+    assert.equal(autoCheck.status, 'throttled');
+
+    let requestedUrl = '';
+    let requestedCacheMode: RequestCache | undefined;
+    const manualCheck = await checkForManualAppUpdate({
+      installedVersion: '1.1.34',
+      platform: 'web',
+      fetchFn: createMockFetch((url, init) => {
+        requestedUrl = url;
+        requestedCacheMode = init?.cache;
+        return new Response(
+          JSON.stringify([
+            makeGitHubReleaseJson('v1.1.37-draft', { draft: true }),
+            makeGitHubReleaseJson('v1.1.36-rc.1', { prerelease: true }),
+            makeGitHubReleaseJson('v1.1.36-beta.1'),
+            makeGitHubReleaseJson('v1.1.34'),
+            makeGitHubReleaseJson('v1.1.35', {
+              name: 'World of Adventure 1.1.35',
+              body: '## Highlights\n- Manual update detection fixed',
+            }),
+          ]),
+          { status: 200 },
+        );
+      }),
+    });
+
+    assert.equal(requestedCacheMode, 'no-store');
+    assert.ok(requestedUrl.includes('/repos/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases'));
+    assert.ok(requestedUrl.includes('_t='));
+    assert.equal(manualCheck.status, 'update_available');
+    assert.equal(manualCheck.hasUpdate, true);
+    assert.equal(manualCheck.updateInfo?.latestVersion, '1.1.35');
+    assert.equal(manualCheck.updateInfo?.releaseTitle, 'World of Adventure 1.1.35');
+    assert.ok(manualCheck.updateInfo?.releaseNotesBody?.includes('Manual update detection fixed'));
+  }
+
+  // Test 37: selectLatestStableGitHubRelease skips drafts/prereleases and picks highest numeric SemVer regardless of order
+  {
+    const selected = selectLatestStableGitHubRelease([
+      makeGitHubReleaseJson('v1.1.9'),
+      makeGitHubReleaseJson('v1.1.36-alpha.1'),
+      makeGitHubReleaseJson('v1.1.35'),
+      makeGitHubReleaseJson('v1.1.34'),
+    ]);
+    assert.ok(selected);
+    assert.equal(selected.version, '1.1.35');
+    assert.equal(selectLatestStableGitHubRelease([]), null);
+  }
+
+  // Test 38: Authoritative installed version + TitleScreen & App wiring verification
+  {
+    assert.equal(getInstalledAppVersion(), getCurrentGameVersion());
+    assert.ok(
+      GITHUB_RELEASES_LIST_API_URL.startsWith(
+        'https://api.github.com/repos/abdelhaqelhafidy41-ops/Finel-world-of-adventure/releases',
+      ),
+    );
+
+    const titleScreenSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/TitleScreen.tsx'),
+      'utf8',
+    );
+    assert.ok(titleScreenSrc.includes('onCheckForUpdates?:'));
+    assert.ok(titleScreenSrc.includes('onCheckForUpdates={onCheckForUpdates}'));
+
+    const appSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/App.tsx'),
+      'utf8',
+    );
+    assert.ok(appSrc.includes('updateCheckSeqRef'));
+    assert.ok(appSrc.includes('onCheckForUpdates={handleManualCheckForUpdates}'));
+  }
+
+  console.log('ALL 38 UPDATE SYSTEM VERIFICATION TESTS PASSED!');
 }
 
 run().catch((err) => {

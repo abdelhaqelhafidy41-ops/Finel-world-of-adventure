@@ -21,6 +21,7 @@ import type {
   ExtendedGameSettings,
 } from '../game/settings/GameSettingsStore';
 import type { ControllerSettings } from '../game/input/ControllerTypes';
+import type { AppUpdateCheckResult } from '../game/settings/AppUpdateService';
 import { MainMenu } from './menu/MainMenu';
 import { CreateWorldScreen } from './menu/CreateWorldScreen';
 import { WorldSelectionScreen } from './menu/WorldSelectionScreen';
@@ -89,6 +90,7 @@ interface TitleScreenProps {
   onPreviewAudio?: (audio: AudioSettings) => void;
   onResetAllSettings: () => void;
   onOpenCustomizeControls: () => void;
+  onCheckForUpdates?: () => Promise<AppUpdateCheckResult>;
   multiplayerService?: IMultiplayerService;
   initialJoinCode?: string | null;
   onConsumeInitialJoinCode?: () => void;
@@ -129,6 +131,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onPreviewAudio,
   onResetAllSettings,
   onOpenCustomizeControls,
+  onCheckForUpdates,
   multiplayerService,
   initialJoinCode,
   onConsumeInitialJoinCode,
@@ -261,6 +264,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           onPreviewAudio={onPreviewAudio}
           onResetAll={onResetAllSettings}
           onOpenCustomizeControls={onOpenCustomizeControls}
+          onCheckForUpdates={onCheckForUpdates}
           onBack={() => onChangeSubScreen('main')}
         />
       )}
