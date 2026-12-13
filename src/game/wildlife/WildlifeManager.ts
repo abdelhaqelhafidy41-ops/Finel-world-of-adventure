@@ -1209,6 +1209,8 @@ export class WildlifeManager {
           a.isTamedOrOwned() ||
           a.riderPlayerId !== null ||
           a.leaderPlayerId !== null ||
+          a.caravanLeaderAnimalId !== null ||
+          a.hasCaravanFollowers ||
           a.tetherAnchorId !== null ||
           a.cartId !== null
         ) {
@@ -1245,6 +1247,8 @@ export class WildlifeManager {
         a.isTamedOrOwned() ||
         a.riderPlayerId !== null ||
         a.leaderPlayerId !== null ||
+        a.caravanLeaderAnimalId !== null ||
+        a.hasCaravanFollowers ||
         a.tetherAnchorId !== null ||
         a.cartId !== null
       ) {
@@ -2191,6 +2195,8 @@ export class WildlifeManager {
       const isActiveTransport =
         a.riderPlayerId !== null ||
         a.leaderPlayerId !== null ||
+        a.caravanLeaderAnimalId !== null ||
+        a.hasCaravanFollowers ||
         a.tetherAnchorId !== null ||
         a.cartId !== null;
       if (isActiveTransport || a.distSqToPlayer <= this.nearRigDistSq) {
@@ -2206,12 +2212,16 @@ export class WildlifeManager {
         const activeA =
           a.riderPlayerId !== null ||
           a.leaderPlayerId !== null ||
+          a.caravanLeaderAnimalId !== null ||
+          a.hasCaravanFollowers ||
           a.tetherAnchorId !== null ||
           a.cartId !== null ||
           a.isTamedOrOwned();
         const activeB =
           b.riderPlayerId !== null ||
           b.leaderPlayerId !== null ||
+          b.caravanLeaderAnimalId !== null ||
+          b.hasCaravanFollowers ||
           b.tetherAnchorId !== null ||
           b.cartId !== null ||
           b.isTamedOrOwned();

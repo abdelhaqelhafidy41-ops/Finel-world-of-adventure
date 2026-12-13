@@ -9476,8 +9476,9 @@ export class MultiplayerRoomDO {
             if (seatIdx === 0 && rec.leaderPlayerId === session.playerId) {
               rec.leaderPlayerId = null;
             }
-            if (shared.activeLeashes?.[animalId]) {
-              delete shared.activeLeashes[animalId];
+            const existingLeash = shared.activeLeashes?.[animalId];
+            if (existingLeash && existingLeash.sourceType !== 'ANIMAL') {
+              delete shared.activeLeashes![animalId];
               this.broadcast('GAME_EVENT', session.playerId, {
                 event: 'ANIMAL_UNLEASH_ONE',
                 data: { animalId },
@@ -9704,7 +9705,239 @@ export class MultiplayerRoomDO {
           if (rec && (!rec.leaderPlayerId || rec.leaderPlayerId === session.playerId)) {
             rec.leaderPlayerId = null;
           }
+          const relinkFollowerId =
+            typeof eventData.relinkFollowerId === 'string'
+              ? eventData.relinkFollowerId.trim().slice(0, 64)
+              : '';
+          const relinkFrontId =
+            typeof eventData.relinkFrontId === 'string'
+              ? eventData.relinkFrontId.trim().slice(0, 64)
+              : '';
+          if (
+            relinkFollowerId &&
+            relinkFrontId &&
+            relinkFollowerId !== relinkFrontId &&
+            shared.activeLeashes?.[relinkFollowerId]?.sourceType === 'ANIMAL'
+          ) {
+            shared.activeLeashes[relinkFollowerId].sourceEntityId = relinkFrontId;
+          } else {
+            // If detaching a caravan head without relink, clear direct ANIMAL children pointing to it
+            for (const [aid, leash] of Object.entries(shared.activeLeashes ?? {})) {
+              if (leash.sourceType === 'ANIMAL' && leash.sourceEntityId === animalId) {
+                delete shared.activeLeashes![aid];
+              }
+            }
+          }
           this.dirtyShared = true;
+          this.touchRoomActivity(now);
+          await this.flushDirtyLayers({ room: true, shared: true });
+          this.broadcast('GAME_EVENT', session.playerId, msg.gameEvent);
+          break;
+        }
+
+        if (eventName === 'ANIMAL_CARAVAN_LINK') {
+          if (pData.vitals.isDead) return;
+          const frontAnimalId =
+            typeof eventData.frontAnimalId === 'string' ? eventData.frontAnimalId.trim().slice(0, 64) : '';
+          const followerAnimalId =
+            typeof eventData.followerAnimalId === 'string'
+              ? eventData.followerAnimalId.trim().slice(0, 64)
+              : typeof eventData.animalId === 'string'
+                ? eventData.animalId.trim().slice(0, 64)
+                : '';
+          if (!frontAnimalId || !followerAnimalId || frontAnimalId === followerAnimalId) return;
+          const shared = this.ensureSharedObjectsLayer();
+          if (!shared.activeLeashes) shared.activeLeashes = {};
+          const existingFollower = shared.tamedAnimals?.[followerAnimalId];
+          if (existingFollower?.cartId) {
+            this.sendToSocket(session.ws, 'ERROR', session.playerId, {
+              code: 'TRANSPORT_LOCKED',
+              message: 'Cannot link a cart-hitched animal into a caravan.',
+            });
+            return;
+          }
+          const existingLeash = shared.activeLeashes[followerAnimalId];
+          if (
+            existingLeash &&
+            existingLeash.sourceType === 'PLAYER' &&
+            existingLeash.sourceEntityId !== session.playerId
+          ) {
+            this.sendToSocket(session.ws, 'ERROR', session.playerId, {
+              code: 'TRANSPORT_LOCKED',
+              message: 'Another explorer is currently leading this animal.',
+            });
+            return;
+          }
+
+          // Cycle check along existing ANIMAL chain ancestors of frontAnimalId
+          let cursor: string | null = frontAnimalId;
+          const visited = new Set<string>();
+          let chainDepth = 0;
+          while (cursor && !visited.has(cursor) && chainDepth < 16) {
+            if (cursor === followerAnimalId) {
+              this.sendToSocket(session.ws, 'ERROR', session.playerId, {
+                code: 'TRANSPORT_LOCKED',
+                message: 'Caravan link would create a loop.',
+              });
+              return;
+            }
+            visited.add(cursor);
+            chainDepth++;
+            const parentLeash: SyncedWorldLeashState | undefined = shared.activeLeashes[cursor];
+            cursor =
+              parentLeash && parentLeash.sourceType === 'ANIMAL' ? parentLeash.sourceEntityId : null;
+          }
+
+          // Count total caravan members to enforce max 8 limit
+          const countChain = (startId: string): Set<string> => {
+            let root = startId;
+            const seenUp = new Set<string>();
+            while (root && !seenUp.has(root)) {
+              seenUp.add(root);
+              const l = shared.activeLeashes?.[root];
+              if (l && l.sourceType === 'ANIMAL' && l.sourceEntityId) {
+                root = l.sourceEntityId;
+              } else {
+                break;
+              }
+            }
+            const members = new Set<string>([root]);
+            const queue = [root];
+            while (queue.length > 0 && members.size < 24) {
+              const cur = queue.shift()!;
+              for (const [aid, l] of Object.entries(shared.activeLeashes ?? {})) {
+                if (l.sourceType === 'ANIMAL' && l.sourceEntityId === cur && !members.has(aid)) {
+                  members.add(aid);
+                  queue.push(aid);
+                }
+              }
+            }
+            return members;
+          };
+
+          const frontMembers = countChain(frontAnimalId);
+          if (!frontMembers.has(followerAnimalId)) {
+            const subtree = new Set<string>([followerAnimalId]);
+            const sq = [followerAnimalId];
+            while (sq.length > 0 && subtree.size < 24) {
+              const cur = sq.shift()!;
+              for (const [aid, l] of Object.entries(shared.activeLeashes ?? {})) {
+                if (l.sourceType === 'ANIMAL' && l.sourceEntityId === cur && !subtree.has(aid)) {
+                  subtree.add(aid);
+                  sq.push(aid);
+                }
+              }
+            }
+            if (frontMembers.size + subtree.size > 8) {
+              this.sendToSocket(session.ws, 'ERROR', session.playerId, {
+                code: 'TRANSPORT_LOCKED',
+                message: 'Maximum caravan length reached.',
+              });
+              return;
+            }
+          }
+
+          if (typeof eventData.frontSpecies === 'string') {
+            this.upsertSyncedTamedAnimal(
+              shared,
+              frontAnimalId,
+              {
+                species: eventData.frontSpecies,
+                x: typeof eventData.frontX === 'number' ? eventData.frontX : 0,
+                y: typeof eventData.frontY === 'number' ? eventData.frontY : 0,
+                z: typeof eventData.frontZ === 'number' ? eventData.frontZ : 0,
+                yaw: typeof eventData.frontYaw === 'number' ? eventData.frontYaw : 0,
+                variant: typeof eventData.frontVariant === 'number' ? eventData.frontVariant : 0,
+                ownershipState:
+                  typeof eventData.frontOwnershipState === 'string'
+                    ? eventData.frontOwnershipState
+                    : 'tamed',
+                ownerPlayerId:
+                  typeof eventData.frontOwnerPlayerId === 'string'
+                    ? eventData.frontOwnerPlayerId
+                    : session.playerId,
+              },
+              session.playerId,
+            );
+          }
+
+          const followerRec = this.upsertSyncedTamedAnimal(
+            shared,
+            followerAnimalId,
+            eventData,
+            session.playerId,
+          ) ?? existingFollower;
+          if (followerRec) {
+            followerRec.leaderPlayerId = null;
+            followerRec.hasHalter = true;
+          }
+
+          const leashId =
+            typeof eventData.leashId === 'string' && eventData.leashId.trim()
+              ? eventData.leashId.trim().slice(0, 64)
+              : `caravan_${now}_${followerAnimalId}`;
+          shared.activeLeashes[followerAnimalId] = {
+            leashId,
+            animalId: followerAnimalId,
+            sourceType: 'ANIMAL',
+            sourceEntityId: frontAnimalId,
+            attachmentPoint: {
+              x: typeof eventData.attachX === 'number' ? eventData.attachX : 0,
+              y: typeof eventData.attachY === 'number' ? eventData.attachY : 0,
+              z: typeof eventData.attachZ === 'number' ? eventData.attachZ : 0,
+            },
+            ropeLength:
+              typeof eventData.ropeLength === 'number' && Number.isFinite(eventData.ropeLength)
+                ? eventData.ropeLength
+                : 6.5,
+            ownerPlayerId: session.playerId,
+            createdAt: now,
+            anchorLabel: 'Caravan Lead',
+            anchorLabelAr: 'قائد القافلة',
+          };
+          this.dirtyShared = true;
+          this.touchRoomActivity(now);
+          await this.flushDirtyLayers({ room: true, shared: true });
+          this.broadcast('GAME_EVENT', session.playerId, msg.gameEvent);
+          break;
+        }
+
+        if (eventName === 'ANIMAL_CARAVAN_DISBAND') {
+          const anchorId =
+            typeof eventData.animalId === 'string' ? eventData.animalId.trim().slice(0, 64) : '';
+          if (!anchorId) return;
+          const shared = this.ensureSharedObjectsLayer();
+          if (!shared.activeLeashes) shared.activeLeashes = {};
+          let root = anchorId;
+          const upSeen = new Set<string>();
+          while (root && !upSeen.has(root)) {
+            upSeen.add(root);
+            const l = shared.activeLeashes[root];
+            if (l && l.sourceType === 'ANIMAL' && l.sourceEntityId) {
+              root = l.sourceEntityId;
+            } else {
+              break;
+            }
+          }
+          const toVisit = [root];
+          const visited = new Set<string>([root]);
+          let anyChanged = false;
+          while (toVisit.length > 0) {
+            const cur = toVisit.shift()!;
+            for (const [aid, leash] of Object.entries(shared.activeLeashes)) {
+              if (leash.sourceType === 'ANIMAL' && leash.sourceEntityId === cur) {
+                delete shared.activeLeashes[aid];
+                anyChanged = true;
+                if (!visited.has(aid)) {
+                  visited.add(aid);
+                  toVisit.push(aid);
+                }
+              }
+            }
+          }
+          if (anyChanged) {
+            this.dirtyShared = true;
+          }
           this.touchRoomActivity(now);
           await this.flushDirtyLayers({ room: true, shared: true });
           this.broadcast('GAME_EVENT', session.playerId, msg.gameEvent);
@@ -10008,6 +10241,11 @@ export class MultiplayerRoomDO {
             }
             if (shared.activeLeashes?.[animalId]) {
               delete shared.activeLeashes[animalId];
+            }
+            for (const [aid, leash] of Object.entries(shared.activeLeashes ?? {})) {
+              if (leash.sourceType === 'ANIMAL' && leash.sourceEntityId === animalId) {
+                delete shared.activeLeashes![aid];
+              }
             }
           } else {
             cart.hitchedAnimalIds = cart.hitchedAnimalIds.filter((id) => id !== animalId);

@@ -102,6 +102,7 @@ export interface MountedSeatPose {
   mountTurnRate: number;
   landingCompression: number;
   mountBlend: number;
+  isCaravanFollower?: boolean;
 }
 
 const _saddleVec = new THREE.Vector3();
@@ -145,9 +146,12 @@ export class AnimalMountSystem {
   private mountBlendTimer = 0;
   private infiniteStamina = false;
 
-  constructor(wildlife: WildlifeManager, callbacks: MountSystemCallbacks) {
+  constructor(wildlife: WildlifeManager, callbacks: Partial<MountSystemCallbacks> = {}) {
     this.wildlife = wildlife;
-    this.callbacks = callbacks;
+    this.callbacks = {
+      ...callbacks,
+      queryCollidersNear: callbacks.queryCollidersNear ?? (() => []),
+    };
   }
 
   public setInfiniteStamina(infinite: boolean): void {
@@ -200,8 +204,9 @@ export class AnimalMountSystem {
     if (animal.isDead) return { ok: false, reason: 'dead' };
     if (animal.ageStage === 'young') return { ok: false, reason: 'young' };
     if (
-      !animal.hasCapability('canRide') &&
-      (!animal.hasCapability('rideable') || !animal.hasCapability('canCarryPlayer'))
+      !animal.hasCapability('rideable') ||
+      !animal.hasCapability('canCarryPlayer') ||
+      !animal.hasCapability('canRide')
     ) {
       return { ok: false, reason: 'not_rideable' };
     }
@@ -244,8 +249,9 @@ export class AnimalMountSystem {
       if (animal.isDead) return { ok: false, reason: 'dead' };
       if (animal.ageStage === 'young') return { ok: false, reason: 'young' };
       if (
-        !animal.hasCapability('canRide') &&
-        (!animal.hasCapability('rideable') || !animal.hasCapability('canCarryPlayer'))
+        !animal.hasCapability('rideable') ||
+        !animal.hasCapability('canCarryPlayer') ||
+        !animal.hasCapability('canRide')
       ) {
         return { ok: false, reason: 'not_rideable' };
       }
@@ -264,7 +270,8 @@ export class AnimalMountSystem {
       };
     }
 
-    // Release leash if local player was leading this mount or took the driver seat
+    // Release player-hand leash if local player was leading this mount or took the driver seat
+    // Keep caravanLeaderAnimalId intact so riding a caravan follower preserves the caravan chain
     if (animal.leaderPlayerId === localPlayerId || assignRes.seatIndex === 0) {
       animal.leaderPlayerId = null;
     }
@@ -276,7 +283,7 @@ export class AnimalMountSystem {
     animal.behaviorState = 'mounted';
     animal.blackboard.hasTarget = false;
     animal.blackboard.chaseTargetId = null;
-    if (assignRes.seatIndex === 0) {
+    if (assignRes.seatIndex === 0 && animal.caravanLeaderAnimalId === null) {
       animal.isRemotelyDrivenMount = false;
       animal.velocity.set(0, 0, 0);
     }
@@ -362,7 +369,8 @@ export class AnimalMountSystem {
 
     const release = animal.releaseSeat(localPlayerId);
     if (animal.getOccupiedSeatCount() === 0) {
-      animal.behaviorState = animal.leaderPlayerId ? 'led' : 'idle';
+      animal.behaviorState =
+        animal.leaderPlayerId || animal.caravanLeaderAnimalId ? 'led' : 'idle';
       animal.velocity.set(0, 0, 0);
       animal.turnRate = 0;
     } else {
@@ -449,8 +457,9 @@ export class AnimalMountSystem {
     const def = getAnimalDefinition(animal.species);
     const profile = getAnimalLocomotionProfile(animal.species);
 
-    // Passenger Seat (>= 1) never steers, accelerates, or drains mount stamina: passively rides behind driver
-    if (role === 'passenger') {
+    // Passenger Seat (>= 1) or rider on a caravan follower passively rides while lead steers caravan
+    const isCaravanFollowerMount = animal.caravanLeaderAnimalId !== null;
+    if (role === 'passenger' || isCaravanFollowerMount) {
       const pColliders = this.callbacks.queryCollidersNear(animal.position.x, animal.position.z);
       animal.syncTransportVisuals(clampedDt, this.elapsedAccum, pColliders, cartLoadFraction, 'near');
       animal.getSeatWorldPosition(seatIndex, _saddleVec);
@@ -482,6 +491,7 @@ export class AnimalMountSystem {
         mountTurnRate: animal.locomotionCtrl.visualTurnRate,
         landingCompression: animal.locomotionCtrl.landingCompression,
         mountBlend,
+        isCaravanFollower: isCaravanFollowerMount,
       };
     }
 
@@ -805,6 +815,34 @@ export class AnimalMountSystem {
       mountTurnRate: animal.locomotionCtrl.visualTurnRate,
       landingCompression: animal.locomotionCtrl.landingCompression,
       mountBlend,
+      isCaravanFollower: false,
+    };
+  }
+
+  public resyncMountedSeatPose(localPlayerId?: string): {
+    seatX: number;
+    seatY: number;
+    seatZ: number;
+    seatYaw: number;
+    speed: number;
+    mountPitch: number;
+    mountRoll: number;
+    mountTurnRate: number;
+  } | null {
+    const animal = this.getActiveMount();
+    if (!animal) return null;
+    const idx = localPlayerId ? animal.getPlayerSeatIndex(localPlayerId) : this.activeSeatIndex;
+    const seatIndex = idx >= 0 ? idx : Math.max(0, this.activeSeatIndex);
+    animal.getSeatWorldPosition(seatIndex, _saddleVec);
+    return {
+      seatX: _saddleVec.x,
+      seatY: _saddleVec.y - 0.64,
+      seatZ: _saddleVec.z,
+      seatYaw: animal.yaw,
+      speed: Math.hypot(animal.velocity.x, animal.velocity.z),
+      mountPitch: animal.locomotionCtrl.terrainPitch,
+      mountRoll: animal.locomotionCtrl.terrainRoll,
+      mountTurnRate: animal.locomotionCtrl.visualTurnRate,
     };
   }
 }

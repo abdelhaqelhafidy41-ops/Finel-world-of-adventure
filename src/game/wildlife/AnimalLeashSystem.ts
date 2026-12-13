@@ -10,13 +10,18 @@ import type { CylinderCollider, WorldCollider } from '../types';
 import type { Animal } from './Animal';
 import {
   canAnimalBeLed,
+  canAnimalJoinCaravan,
+  getAnimalCollisionProfile,
   getAnimalDefinition,
   getAnimalLocomotionProfile,
 } from './AnimalDefinitions';
 import { computeSteeredDirection } from './AnimalLocomotion';
+import { CollisionLayer, moveBodySubstepped } from '../physics/CollisionWorld';
 import { stepAnimalStamina } from './AnimalStaminaSystem';
 import type { WildlifeManager } from './WildlifeManager';
 import type {
+  AnimalCollisionProfile,
+  AnimalSpecies,
   LeashAttachmentPoint,
   LeashConnection,
   LeashPhysicsState,
@@ -27,6 +32,7 @@ import type {
 export const DEFAULT_MAX_PLAYER_LEASHES = 4;
 export const DEFAULT_TETHER_POST_MAX_ANIMALS = 4;
 export const DEFAULT_WORLD_TETHER_RADIUS = 6.5;
+export const DEFAULT_MAX_CARAVAN_LENGTH = 8;
 
 const ROPE_SEGMENTS = 12;
 const ROPE_RADIAL = 5;
@@ -34,6 +40,8 @@ const ROPE_RADIUS = 0.022;
 const MAX_VISIBLE_ROPE_DIST_SQ = 88 * 88;
 const MED_LOD_ROPE_DIST_SQ = 26 * 26;
 const FAR_LOD_ROPE_DIST_SQ = 55 * 55;
+const TRAIL_CAPACITY = 48;
+const TRAIL_SAMPLE_DIST = 0.42;
 
 const _srcPos = new THREE.Vector3();
 const _halterPos = new THREE.Vector3();
@@ -43,6 +51,23 @@ const _up = new THREE.Vector3(0, 1, 0);
 const _side = new THREE.Vector3();
 const _binorm = new THREE.Vector3();
 const _steerOut = { dirX: 0, dirZ: 1, blocked: false };
+const _trailSampleOut = { x: 0, z: 0 };
+const _frontColProfile: AnimalCollisionProfile = {
+  bodyRadius: 0.4,
+  halfLength: 0.8,
+  frontOffset: 0.45,
+  rearOffset: -0.45,
+  bodyHeight: 1.5,
+  harnessClearanceZ: 0.85,
+};
+const _followerColProfile: AnimalCollisionProfile = {
+  bodyRadius: 0.4,
+  halfLength: 0.8,
+  frontOffset: 0.45,
+  rearOffset: -0.45,
+  bodyHeight: 1.5,
+  harnessClearanceZ: 0.85,
+};
 const NO_VILLAGE_CLEARANCE = (): boolean => false;
 
 function normalizeAngle(rad: number): number {
@@ -99,9 +124,34 @@ export interface LeashActionResult {
     | 'anchor_full'
     | 'no_held_leash'
     | 'invalid_anchor'
+    | 'same_animal'
+    | 'cycle_detected'
+    | 'caravan_full'
+    | 'invalid_leader'
     | 'not_found';
   leash?: LeashConnection;
   alreadyAttached?: boolean;
+}
+
+export interface CaravanMemberInfo {
+  animalId: string;
+  species: AnimalSpecies;
+  customName?: string;
+  index: number;
+  leaderAnimalId: string | null;
+  followerAnimalIds: string[];
+  isLead: boolean;
+  isMounted: boolean;
+  rideable: boolean;
+}
+
+interface CaravanTrailBuffer {
+  xs: Float32Array;
+  zs: Float32Array;
+  head: number;
+  count: number;
+  lastX: number;
+  lastZ: number;
 }
 
 interface RopeVisualSlot {
@@ -119,6 +169,7 @@ export class AnimalLeashSystem {
   private readonly queryCollidersNear: (x: number, z: number) => WorldCollider[];
 
   private maxPlayerLeashes = DEFAULT_MAX_PLAYER_LEASHES;
+  private maxCaravanLength = DEFAULT_MAX_CARAVAN_LENGTH;
   private lowEndLodMode = false;
   private infiniteStamina = false;
   private frameCounter = 0;
@@ -130,6 +181,7 @@ export class AnimalLeashSystem {
   private readonly animalToLeashId = new Map<string, string>();
   private readonly activelyFollowingAnimals = new Set<string>();
   private readonly posts = new Map<string, TetherPostRecord>();
+  private readonly trailBuffers = new Map<string, CaravanTrailBuffer>();
 
   private readonly ropePool: RopeVisualSlot[] = [];
   private readonly ropeMat: THREE.MeshStandardMaterial;
@@ -175,6 +227,16 @@ export class AnimalLeashSystem {
   public setMaxPlayerLeashes(limit: number): void {
     if (Number.isFinite(limit) && limit >= 1) {
       this.maxPlayerLeashes = Math.max(1, Math.min(16, Math.floor(limit)));
+    }
+  }
+
+  public getMaxCaravanLength(): number {
+    return this.maxCaravanLength;
+  }
+
+  public setMaxCaravanLength(limit: number): void {
+    if (Number.isFinite(limit) && limit >= 2) {
+      this.maxCaravanLength = Math.max(2, Math.min(16, Math.floor(limit)));
     }
   }
 
@@ -458,6 +520,135 @@ export class AnimalLeashSystem {
     }
   }
 
+  private refreshCaravanFlags(): void {
+    const hasChild = new Set<string>();
+    for (const conn of this.activeLeashes.values()) {
+      if (conn.sourceType === 'ANIMAL') {
+        hasChild.add(conn.sourceEntityId);
+      }
+    }
+    const allAnimals = this.wildlife.getAnimals();
+    for (let i = 0; i < allAnimals.length; i++) {
+      const a = allAnimals[i];
+      const childFlag = hasChild.has(a.id);
+      const conn = this.getLeashForAnimal(a.id);
+      const leaderId = conn && conn.sourceType === 'ANIMAL' ? conn.sourceEntityId : null;
+      if (a.hasCaravanFollowers !== childFlag || a.caravanLeaderAnimalId !== leaderId) {
+        a.hasCaravanFollowers = childFlag;
+        a.caravanLeaderAnimalId = leaderId;
+        a.syncEquipmentToRig();
+      }
+      if (!childFlag && this.trailBuffers.has(a.id)) {
+        this.trailBuffers.delete(a.id);
+      }
+    }
+  }
+
+  public getCaravanDirectFollowers(frontAnimalId: string): LeashConnection[] {
+    const out: LeashConnection[] = [];
+    for (const conn of this.activeLeashes.values()) {
+      if (conn.sourceType === 'ANIMAL' && conn.sourceEntityId === frontAnimalId) {
+        out.push(conn);
+      }
+    }
+    out.sort((a, b) => a.createdAt - b.createdAt);
+    return out;
+  }
+
+  public getCaravanDirectFollower(frontAnimalId: string): LeashConnection | undefined {
+    let best: LeashConnection | undefined;
+    for (const conn of this.activeLeashes.values()) {
+      if (conn.sourceType === 'ANIMAL' && conn.sourceEntityId === frontAnimalId) {
+        if (!best || conn.createdAt < best.createdAt) {
+          best = conn;
+        }
+      }
+    }
+    return best;
+  }
+
+  public getCaravanRootId(animalId: string): string {
+    let curr = animalId;
+    const visited = new Set<string>();
+    while (curr && !visited.has(curr)) {
+      visited.add(curr);
+      const conn = this.getLeashForAnimal(curr);
+      if (conn && conn.sourceType === 'ANIMAL' && conn.sourceEntityId) {
+        curr = conn.sourceEntityId;
+      } else {
+        break;
+      }
+    }
+    return curr;
+  }
+
+  public getCaravanTailId(anyMemberId: string): string {
+    let curr = anyMemberId;
+    const visited = new Set<string>();
+    while (curr && !visited.has(curr)) {
+      visited.add(curr);
+      const next = this.getCaravanDirectFollower(curr);
+      if (!next) break;
+      curr = next.animalId;
+    }
+    return curr;
+  }
+
+  public isCaravanMember(animalId: string): boolean {
+    const conn = this.getLeashForAnimal(animalId);
+    if (conn && conn.sourceType === 'ANIMAL') return true;
+    return this.getCaravanDirectFollower(animalId) !== undefined;
+  }
+
+  public getCaravanChainIds(anyMemberId: string): string[] {
+    const rootId = this.getCaravanRootId(anyMemberId);
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const queue: string[] = [rootId];
+    while (queue.length > 0) {
+      const id = queue.shift()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+      const followers = this.getCaravanDirectFollowers(id);
+      for (let i = 0; i < followers.length; i++) {
+        queue.push(followers[i].animalId);
+      }
+    }
+    return out;
+  }
+
+  public getCaravanMembers(anyMemberId: string): CaravanMemberInfo[] {
+    const ids = this.getCaravanChainIds(anyMemberId);
+    if (ids.length <= 1) {
+      const only = this.wildlife.getAnimalById(ids[0] ?? anyMemberId);
+      if (!only || (!this.isCaravanMember(only.id) && !only.hasCaravanFollowers)) {
+        return [];
+      }
+    }
+    const out: CaravanMemberInfo[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      const animal = this.wildlife.getAnimalById(id);
+      if (!animal || animal.isDead) continue;
+      const conn = this.getLeashForAnimal(id);
+      const followerIds = this.getCaravanDirectFollowers(id).map((c) => c.animalId);
+      const def = getAnimalDefinition(animal.species);
+      out.push({
+        animalId: animal.id,
+        species: animal.species,
+        customName: animal.customName,
+        index: out.length,
+        leaderAnimalId: conn && conn.sourceType === 'ANIMAL' ? conn.sourceEntityId : null,
+        followerAnimalIds: followerIds,
+        isLead: !(conn && conn.sourceType === 'ANIMAL'),
+        isMounted: animal.getOccupiedSeatCount() > 0,
+        rideable: Boolean(def.capabilities.rideable && animal.ageStage === 'adult'),
+      });
+    }
+    return out;
+  }
+
   private removeLeashRecord(leashId: string, resetAnimalState = true): Animal | null {
     const conn = this.activeLeashes.get(leashId);
     if (!conn) return null;
@@ -473,11 +664,14 @@ export class AnimalLeashSystem {
       if (conn.sourceType === 'PLAYER' && a.leaderPlayerId === conn.sourceEntityId) {
         a.leaderPlayerId = null;
       }
+      if (conn.sourceType === 'ANIMAL' && a.caravanLeaderAnimalId === conn.sourceEntityId) {
+        a.caravanLeaderAnimalId = null;
+      }
       if (a.tetherAnchorId === conn.sourceEntityId) {
         a.setWorldTether(null);
       }
       if (!a.isDead && a.behaviorState === 'led') {
-        a.behaviorState = 'idle';
+        a.behaviorState = a.getOccupiedSeatCount() > 0 ? 'mounted' : 'idle';
       }
       a.velocity.multiplyScalar(0.25);
       a.turnRate = 0;
@@ -486,6 +680,8 @@ export class AnimalLeashSystem {
 
     if (conn.sourceType === 'PLAYER') {
       this.reassignPlayerHandSlots(conn.sourceEntityId);
+    } else if (conn.sourceType === 'ANIMAL') {
+      this.refreshCaravanFlags();
     }
 
     return a;
@@ -764,9 +960,229 @@ export class AnimalLeashSystem {
       return { removed: false, animal: null, wasWorldTether: false };
     }
 
-    const wasWorldTether = conn.sourceType !== 'PLAYER';
+    const wasWorldTether = conn.sourceType !== 'PLAYER' && conn.sourceType !== 'ANIMAL';
     const animal = this.removeLeashRecord(conn.leashId, true);
     return { removed: true, animal, wasWorldTether };
+  }
+
+  public attachAnimalToAnimal(
+    frontAnimal: Animal,
+    followerAnimal: Animal,
+    actorPlayerId: string,
+    explicitLeashId?: string,
+  ): LeashActionResult {
+    if (frontAnimal.isDead || followerAnimal.isDead) {
+      return { ok: false, reason: 'dead' };
+    }
+    if (frontAnimal.id === followerAnimal.id) {
+      return { ok: false, reason: 'same_animal' };
+    }
+    if (!canAnimalJoinCaravan(followerAnimal.species, followerAnimal.ageStage) && !followerAnimal.hasCapability('leashable')) {
+      return { ok: false, reason: 'not_leashable' };
+    }
+    if (followerAnimal.cartId !== null) {
+      return { ok: false, reason: 'hitched' };
+    }
+    if (followerAnimal.getOccupiedSeatCount() > 0 && followerAnimal.riderPlayerId !== actorPlayerId) {
+      return { ok: false, reason: 'mounted' };
+    }
+
+    const existing = this.getLeashForAnimal(followerAnimal.id);
+    if (existing) {
+      if (existing.sourceType === 'ANIMAL' && existing.sourceEntityId === frontAnimal.id) {
+        return { ok: true, leash: existing, alreadyAttached: true };
+      }
+      if (existing.sourceType === 'PLAYER' && existing.sourceEntityId !== actorPlayerId) {
+        return { ok: false, reason: 'locked_by_other' };
+      }
+    }
+    if (followerAnimal.leaderPlayerId && followerAnimal.leaderPlayerId !== actorPlayerId) {
+      return { ok: false, reason: 'locked_by_other' };
+    }
+
+    const def = getAnimalDefinition(followerAnimal.species);
+    if (!def.defaultDomestic && followerAnimal.ownershipState === 'wild') {
+      return { ok: false, reason: 'not_tamed' };
+    }
+
+    // Cycle check: ensure followerAnimal is NOT an ancestor of frontAnimal
+    let ancestorCursor: string | null = frontAnimal.id;
+    const cycleGuard = new Set<string>();
+    while (ancestorCursor && !cycleGuard.has(ancestorCursor)) {
+      if (ancestorCursor === followerAnimal.id) {
+        return { ok: false, reason: 'cycle_detected' };
+      }
+      cycleGuard.add(ancestorCursor);
+      const parentConn = this.getLeashForAnimal(ancestorCursor);
+      ancestorCursor =
+        parentConn && parentConn.sourceType === 'ANIMAL' ? parentConn.sourceEntityId : null;
+    }
+
+    // Enforce combined chain length limit when attaching sub-chains
+    const frontChain = this.getCaravanChainIds(frontAnimal.id);
+    const followerSubtreeCount = (() => {
+      const seen = new Set<string>([followerAnimal.id]);
+      const q = [followerAnimal.id];
+      while (q.length > 0) {
+        const cur = q.shift()!;
+        const kids = this.getCaravanDirectFollowers(cur);
+        for (let i = 0; i < kids.length; i++) {
+          if (!seen.has(kids[i].animalId)) {
+            seen.add(kids[i].animalId);
+            q.push(kids[i].animalId);
+          }
+        }
+      }
+      return seen.size;
+    })();
+    const combinedIds = new Set(frontChain);
+    if (!combinedIds.has(followerAnimal.id) && combinedIds.size + followerSubtreeCount > this.maxCaravanLength) {
+      return { ok: false, reason: 'caravan_full' };
+    }
+
+    // Detach only followerAnimal's previous incoming link (keep anything trailing behind follower intact)
+    if (existing) {
+      this.removeLeashRecord(existing.leashId, true);
+    }
+
+    if (followerAnimal.ownershipState === 'wild') {
+      followerAnimal.ownershipState = 'tamed';
+      followerAnimal.ownerPlayerId = actorPlayerId;
+    }
+    followerAnimal.setWorldTether(null);
+    followerAnimal.leaderPlayerId = null;
+    followerAnimal.caravanLeaderAnimalId = frontAnimal.id;
+    followerAnimal.hasHalter = true;
+    followerAnimal.blackboard.hasTarget = false;
+    if (followerAnimal.getOccupiedSeatCount() > 0) {
+      followerAnimal.behaviorState = 'mounted';
+    } else {
+      followerAnimal.behaviorState = 'led';
+    }
+    frontAnimal.hasCaravanFollowers = true;
+
+    const frontProf = getAnimalCollisionProfile(frontAnimal.species, frontAnimal.scale, _frontColProfile);
+    const folProf = getAnimalCollisionProfile(followerAnimal.species, followerAnimal.scale, _followerColProfile);
+    const desiredGap = this.computeCaravanGap(frontProf, folProf, frontAnimal.scale, followerAnimal.scale);
+    const maxLen = Math.max(4.8, desiredGap * 2.25, def.maxLeashDistance);
+
+    frontAnimal.getWorldRearRopeAttachPoint(_srcPos);
+    const leashId = explicitLeashId || `caravan_${Date.now()}_${++this.leashSeq}`;
+    const conn: LeashConnection = {
+      leashId,
+      animalId: followerAnimal.id,
+      sourceType: 'ANIMAL',
+      sourceEntityId: frontAnimal.id,
+      targetEntityId: followerAnimal.id,
+      attachmentPoint: {
+        x: _srcPos.x,
+        y: _srcPos.y,
+        z: _srcPos.z,
+      },
+      ropeLength: maxLen,
+      currentLength: frontAnimal.position.distanceTo(followerAnimal.position),
+      maximumLength: maxLen,
+      tension: 0,
+      state: 'slack',
+      ownerPlayerId: actorPlayerId,
+      createdAt: Date.now(),
+      anchorLabel: 'Caravan Lead',
+      anchorLabelAr: 'قائد القافلة',
+    };
+
+    this.activeLeashes.set(leashId, conn);
+    this.animalToLeashId.set(followerAnimal.id, leashId);
+    this.seedTrailBehindFront(frontAnimal);
+    this.refreshCaravanFlags();
+    followerAnimal.syncEquipmentToRig();
+    frontAnimal.syncEquipmentToRig();
+    return { ok: true, leash: conn };
+  }
+
+  public attachAnimalToCaravanTail(
+    anchorAnimal: Animal,
+    followerAnimal: Animal,
+    actorPlayerId: string,
+    explicitLeashId?: string,
+  ): LeashActionResult {
+    if (anchorAnimal.id === followerAnimal.id) {
+      return { ok: false, reason: 'same_animal' };
+    }
+    const anchorRoot = this.getCaravanRootId(anchorAnimal.id);
+    const followerRoot = this.getCaravanRootId(followerAnimal.id);
+    if (anchorRoot === followerRoot) {
+      const existing = this.getLeashForAnimal(followerAnimal.id);
+      if (existing && existing.sourceType === 'ANIMAL') {
+        return { ok: true, leash: existing, alreadyAttached: true };
+      }
+      return { ok: false, reason: 'cycle_detected' };
+    }
+    const tailId = this.getCaravanTailId(anchorAnimal.id);
+    const tail = this.wildlife.getAnimalById(tailId) ?? anchorAnimal;
+    return this.attachAnimalToAnimal(tail, followerAnimal, actorPlayerId, explicitLeashId);
+  }
+
+  public detachFromCaravan(
+    animalId: string,
+    actorPlayerId?: string,
+    spliceRemaining = true,
+  ): { removed: boolean; relinkedFollowerId: string | null } {
+    const incoming = this.getLeashForAnimal(animalId);
+    const outgoing = this.getCaravanDirectFollower(animalId);
+
+    if (!incoming && !outgoing) {
+      return { removed: false, relinkedFollowerId: null };
+    }
+
+    if (incoming && incoming.sourceType === 'ANIMAL') {
+      const parentId = incoming.sourceEntityId;
+      const parent = this.wildlife.getAnimalById(parentId);
+      const child = outgoing ? this.wildlife.getAnimalById(outgoing.animalId) : undefined;
+      const childOwner = outgoing?.ownerPlayerId ?? actorPlayerId ?? incoming.ownerPlayerId;
+
+      this.removeLeashRecord(incoming.leashId, true);
+
+      let relinkedFollowerId: string | null = null;
+      if (spliceRemaining && outgoing && parent && !parent.isDead && child && !child.isDead) {
+        const spliceDist = parent.position.distanceTo(child.position);
+        if (spliceDist <= 22.0) {
+          this.removeLeashRecord(outgoing.leashId, true);
+          const res = this.attachAnimalToAnimal(parent, child, childOwner, outgoing.leashId);
+          if (res.ok) {
+            relinkedFollowerId = child.id;
+          }
+        }
+      }
+      this.refreshCaravanFlags();
+      return { removed: true, relinkedFollowerId };
+    }
+
+    // Animal is head/root of chain and has outgoing follower(s): detach direct follower(s)
+    if (outgoing) {
+      const directList = this.getCaravanDirectFollowers(animalId);
+      for (let i = 0; i < directList.length; i++) {
+        this.removeLeashRecord(directList[i].leashId, true);
+      }
+      this.refreshCaravanFlags();
+      return { removed: true, relinkedFollowerId: null };
+    }
+
+    return { removed: false, relinkedFollowerId: null };
+  }
+
+  public disbandCaravan(anyMemberId: string): Animal[] {
+    const chainIds = this.getCaravanChainIds(anyMemberId);
+    const released: Animal[] = [];
+    for (let i = chainIds.length - 1; i >= 0; i--) {
+      const id = chainIds[i];
+      const conn = this.getLeashForAnimal(id);
+      if (conn && conn.sourceType === 'ANIMAL') {
+        const a = this.removeLeashRecord(conn.leashId, true);
+        if (a) released.push(a);
+      }
+    }
+    this.refreshCaravanFlags();
+    return released;
   }
 
   public releaseAllForPlayer(playerId: string): Animal[] {
@@ -796,10 +1212,29 @@ export class AnimalLeashSystem {
   }
 
   public onAnimalRemovedOrDied(animalId: string): void {
-    const conn = this.getLeashForAnimal(animalId);
-    if (conn) {
-      this.removeLeashRecord(conn.leashId, true);
+    this.trailBuffers.delete(animalId);
+    // Cleanly splice or detach any followers attached behind the removed/dead animal
+    const followers = this.getCaravanDirectFollowers(animalId);
+    const incoming = this.getLeashForAnimal(animalId);
+    const parent =
+      incoming && incoming.sourceType === 'ANIMAL'
+        ? this.wildlife.getAnimalById(incoming.sourceEntityId)
+        : undefined;
+
+    if (incoming) {
+      this.removeLeashRecord(incoming.leashId, true);
     }
+    for (let i = 0; i < followers.length; i++) {
+      const fConn = followers[i];
+      const follower = this.wildlife.getAnimalById(fConn.animalId);
+      this.removeLeashRecord(fConn.leashId, true);
+      if (i === 0 && parent && !parent.isDead && follower && !follower.isDead) {
+        if (parent.position.distanceTo(follower.position) <= 22) {
+          this.attachAnimalToAnimal(parent, follower, fConn.ownerPlayerId);
+        }
+      }
+    }
+    this.refreshCaravanFlags();
   }
 
   public onWorldAnchorDestroyed(anchorId: string): Animal[] {
@@ -817,6 +1252,7 @@ export class AnimalLeashSystem {
     for (const postId of Array.from(this.posts.keys())) {
       this.removeTetherPost(postId);
     }
+    this.trailBuffers.clear();
     for (const slot of this.ropePool) {
       slot.assignedLeashId = null;
       slot.mesh.visible = false;
@@ -870,6 +1306,13 @@ export class AnimalLeashSystem {
         anchorLabelAr: conn.anchorLabelAr,
       });
     }
+    // Sort so ANIMAL caravan parent links always precede their followers cleanly
+    out.sort((a, b) => {
+      const aCaravan = a.sourceType === 'ANIMAL' ? 1 : 0;
+      const bCaravan = b.sourceType === 'ANIMAL' ? 1 : 0;
+      if (aCaravan !== bCaravan) return aCaravan - bCaravan;
+      return a.createdAt - b.createdAt;
+    });
     return out;
   }
 
@@ -889,8 +1332,14 @@ export class AnimalLeashSystem {
     }>,
     isAnchorValid?: LeashAnchorValidator,
   ): void {
+    const pendingCaravan: typeof saved[number][] = [];
+
     for (const rec of saved) {
       if (!rec || !rec.animalId || !rec.sourceEntityId || rec.sourceType === 'PLAYER') continue;
+      if (rec.sourceType === 'ANIMAL') {
+        pendingCaravan.push(rec);
+        continue;
+      }
       const animal = this.wildlife.getAnimalById(rec.animalId);
       if (!animal || animal.isDead) continue;
       if (rec.sourceType === 'POST' && !this.posts.has(rec.sourceEntityId)) continue;
@@ -925,6 +1374,23 @@ export class AnimalLeashSystem {
         rec.leashId,
       );
     }
+
+    // Topological pass for caravan ANIMAL -> ANIMAL links
+    if (pendingCaravan.length > 0) {
+      for (let pass = 0; pass < pendingCaravan.length; pass++) {
+        let attachedInPass = 0;
+        for (const rec of pendingCaravan) {
+          if (this.activeLeashes.has(rec.leashId)) continue;
+          const front = this.wildlife.getAnimalById(rec.sourceEntityId);
+          const follower = this.wildlife.getAnimalById(rec.animalId);
+          if (!front || front.isDead || !follower || follower.isDead) continue;
+          const res = this.attachAnimalToAnimal(front, follower, rec.ownerPlayerId, rec.leashId);
+          if (res.ok) attachedInPass++;
+        }
+        if (attachedInPass === 0) break;
+      }
+      this.refreshCaravanFlags();
+    }
   }
 
   public syncAuthoritativeConnections(
@@ -951,18 +1417,23 @@ export class AnimalLeashSystem {
     // Remove leashes no longer present authoritatively
     for (const [lid, conn] of Array.from(this.activeLeashes.entries())) {
       if (!incomingIds.has(lid)) {
-        // Keep a very brief grace if local player just attached? Wait: authoritative snapshots from room win.
         this.removeLeashRecord(lid, true);
-      } else if (conn.sourceType === 'PLAYER') {
+      } else {
         const match = remoteLeashes.find((x) => x.leashId === lid);
-        if (match && match.sourceEntityId !== conn.sourceEntityId) {
+        if (match && (match.sourceEntityId !== conn.sourceEntityId || match.sourceType !== conn.sourceType)) {
           this.removeLeashRecord(lid, true);
         }
       }
     }
 
-    // Add or update incoming connections
+    const caravanQueue: typeof remoteLeashes[number][] = [];
+
+    // Add or update non-caravan connections first
     for (const r of remoteLeashes) {
+      if (r.sourceType === 'ANIMAL') {
+        caravanQueue.push(r);
+        continue;
+      }
       const animal = this.wildlife.getAnimalById(r.animalId);
       if (!animal || animal.isDead) continue;
 
@@ -972,7 +1443,6 @@ export class AnimalLeashSystem {
       }
 
       if (r.sourceType === 'PLAYER') {
-        // Remove conflicting connection on animal
         const prevForAnimal = this.getLeashForAnimal(r.animalId);
         if (prevForAnimal) this.removeLeashRecord(prevForAnimal.leashId, true);
 
@@ -980,8 +1450,9 @@ export class AnimalLeashSystem {
         const maxLen = Math.max(4.8, r.ropeLength || def.maxLeashDistance);
         animal.setWorldTether(null);
         animal.leaderPlayerId = r.sourceEntityId;
+        animal.caravanLeaderAnimalId = null;
         animal.hasHalter = true;
-        if (r.sourceEntityId === localPlayerId) {
+        if (r.sourceEntityId === localPlayerId && animal.getOccupiedSeatCount() === 0) {
           animal.behaviorState = 'led';
         }
         animal.syncEquipmentToRig();
@@ -1034,6 +1505,24 @@ export class AnimalLeashSystem {
         );
       }
     }
+
+    // Apply incoming caravan ANIMAL -> ANIMAL connections
+    for (let pass = 0; pass < caravanQueue.length; pass++) {
+      let applied = 0;
+      for (const r of caravanQueue) {
+        const existing = this.activeLeashes.get(r.leashId);
+        if (existing && existing.animalId === r.animalId && existing.sourceEntityId === r.sourceEntityId) {
+          continue;
+        }
+        const front = this.wildlife.getAnimalById(r.sourceEntityId);
+        const follower = this.wildlife.getAnimalById(r.animalId);
+        if (!front || front.isDead || !follower || follower.isDead) continue;
+        const res = this.attachAnimalToAnimal(front, follower, r.ownerPlayerId, r.leashId);
+        if (res.ok) applied++;
+      }
+      if (applied === 0) break;
+    }
+    this.refreshCaravanFlags();
   }
 
   public restoreLeashedAnimalId(animalId: string | null, localPlayerId: string): void {
@@ -1068,16 +1557,32 @@ export class AnimalLeashSystem {
     for (const [leashId, conn] of Array.from(this.activeLeashes.entries())) {
       const animal = this.wildlife.getAnimalById(conn.animalId);
       if (!animal || animal.isDead) {
+        if (conn.sourceType === 'ANIMAL') {
+          this.onAnimalRemovedOrDied(conn.animalId);
+        } else {
+          this.removeLeashRecord(leashId, true);
+        }
+        continue;
+      }
+      if (animal.cartId !== null) {
         this.removeLeashRecord(leashId, true);
         continue;
       }
-      if (animal.getOccupiedSeatCount() > 0 || animal.cartId !== null) {
+      // Player hand / world anchor leashes detach on mount; ANIMAL caravan links persist while mounted!
+      if (conn.sourceType !== 'ANIMAL' && animal.getOccupiedSeatCount() > 0) {
         this.removeLeashRecord(leashId, true);
         continue;
       }
       if (conn.sourceType === 'POST' && !this.posts.has(conn.sourceEntityId)) {
         this.removeLeashRecord(leashId, true);
         continue;
+      }
+      if (conn.sourceType === 'ANIMAL') {
+        const front = this.wildlife.getAnimalById(conn.sourceEntityId);
+        if (!front || front.isDead) {
+          this.removeLeashRecord(leashId, true);
+          continue;
+        }
       }
     }
 
@@ -1100,7 +1605,44 @@ export class AnimalLeashSystem {
       );
     }
 
-    // 2b. Soft separation pass so 2-4 led animals do not merge/overlap on tight turns or stops
+    // 2b. Step caravan chains in topological root-to-tail order using breadcrumb trails
+    const caravanQueue: LeashConnection[] = [];
+    const seenCaravanLinks = new Set<string>();
+    for (const conn of this.activeLeashes.values()) {
+      if (conn.sourceType !== 'ANIMAL') continue;
+      const rootId = this.getCaravanRootId(conn.animalId);
+      const q = [rootId];
+      const visitedNodes = new Set<string>();
+      while (q.length > 0) {
+        const frontId = q.shift()!;
+        if (visitedNodes.has(frontId)) continue;
+        visitedNodes.add(frontId);
+        const front = this.wildlife.getAnimalById(frontId);
+        if (front && !front.isDead) {
+          this.recordTrailSample(front);
+        }
+        for (const c of this.activeLeashes.values()) {
+          if (c.sourceType === 'ANIMAL' && c.sourceEntityId === frontId && !seenCaravanLinks.has(c.leashId)) {
+            seenCaravanLinks.add(c.leashId);
+            caravanQueue.push(c);
+            q.push(c.animalId);
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < caravanQueue.length; i++) {
+      const conn = caravanQueue[i];
+      const front = this.wildlife.getAnimalById(conn.sourceEntityId);
+      const follower = this.wildlife.getAnimalById(conn.animalId);
+      if (!front || front.isDead || !follower || follower.isDead) continue;
+      this.recordTrailSample(front);
+      if (!follower.networkRemoteControlled) {
+        this.stepCaravanFollowerAnimal(front, follower, conn, clampedDt);
+      }
+    }
+
+    // 2c. Soft separation pass so led & caravan animals do not merge/overlap on tight turns or stops
     if (totalLocalHeld > 1) {
       for (let i = 0; i < totalLocalHeld; i++) {
         const a = this.wildlife.getAnimalById(localHeld[i].animalId);
@@ -1108,42 +1650,41 @@ export class AnimalLeashSystem {
         for (let j = i + 1; j < totalLocalHeld; j++) {
           const b = this.wildlife.getAnimalById(localHeld[j].animalId);
           if (!b || b.isDead) continue;
-          const dx = b.position.x - a.position.x;
-          const dz = b.position.z - a.position.z;
-          const minSep =
-            Math.max(0.55, a.traits.bodyRadius * a.scale) +
-            Math.max(0.55, b.traits.bodyRadius * b.scale) +
-            0.35;
-          const dSq = dx * dx + dz * dz;
-          if (dSq < minSep * minSep) {
-            const d = Math.sqrt(Math.max(1e-5, dSq));
-            const nx = dSq > 1e-5 ? dx / d : Math.cos(localPlayerYaw);
-            const nz = dSq > 1e-5 ? dz / d : -Math.sin(localPlayerYaw);
-            const push = Math.min(0.32, (minSep - d) * 0.5);
-            a.position.x -= nx * push;
-            a.position.z -= nz * push;
-            b.position.x += nx * push;
-            b.position.z += nz * push;
-            a.syncTransportVisuals(
-              0.001,
-              this.elapsedAccum,
-              this.queryCollidersNear(a.position.x, a.position.z),
-              0,
-              'near',
-            );
-            b.syncTransportVisuals(
-              0.001,
-              this.elapsedAccum,
-              this.queryCollidersNear(b.position.x, b.position.z),
-              0,
-              'near',
-            );
-          }
+          this.resolveSoftPairSeparation(a, b, localPlayerYaw);
         }
       }
     }
 
-    // 3. Render ALL active ropes (local player hands, remote player hands, and world-anchor tethers)
+    if (caravanQueue.length > 0) {
+      for (let i = 0; i < caravanQueue.length; i++) {
+        const front = this.wildlife.getAnimalById(caravanQueue[i].sourceEntityId);
+        const follower = this.wildlife.getAnimalById(caravanQueue[i].animalId);
+        if (!front || !follower || follower.networkRemoteControlled) continue;
+        const fProf = getAnimalCollisionProfile(front.species, front.scale, _frontColProfile);
+        const bProf = getAnimalCollisionProfile(follower.species, follower.scale, _followerColProfile);
+        const minTouchSep = Math.max(0.65, Math.abs(fProf.rearOffset) + Math.abs(bProf.frontOffset) + 0.25);
+        const dx = follower.position.x - front.position.x;
+        const dz = follower.position.z - front.position.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minTouchSep * minTouchSep) {
+          const d = Math.sqrt(Math.max(1e-5, dSq));
+          const nx = dSq > 1e-5 ? dx / d : -Math.sin(front.yaw);
+          const nz = dSq > 1e-5 ? dz / d : -Math.cos(front.yaw);
+          const push = Math.min(0.28, (minTouchSep - d) * 0.65);
+          follower.position.x += nx * push;
+          follower.position.z += nz * push;
+          follower.syncTransportVisuals(
+            0.001,
+            this.elapsedAccum,
+            this.queryCollidersNear(follower.position.x, follower.position.z),
+            0,
+            'near',
+          );
+        }
+      }
+    }
+
+    // 3. Render ALL active ropes (player hands, world-anchor tethers, and caravan animal-to-animal ropes)
     const activeList = Array.from(this.activeLeashes.values());
     this.ensureRopePoolSize(activeList.length);
 
@@ -1162,6 +1703,15 @@ export class AnimalLeashSystem {
         } else if (remoteHandResolver) {
           hasSource = remoteHandResolver(conn.sourceEntityId, handSide, handSlot, _srcPos);
         }
+      } else if (conn.sourceType === 'ANIMAL') {
+        const front = this.wildlife.getAnimalById(conn.sourceEntityId);
+        if (front && !front.isDead) {
+          front.getWorldRearRopeAttachPoint(_srcPos);
+          conn.attachmentPoint.x = _srcPos.x;
+          conn.attachmentPoint.y = _srcPos.y;
+          conn.attachmentPoint.z = _srcPos.z;
+          hasSource = true;
+        }
       } else {
         _srcPos.set(
           conn.attachmentPoint.x,
@@ -1173,20 +1723,8 @@ export class AnimalLeashSystem {
 
       if (!hasSource) continue;
 
-      // Compute world halter attach point on animal
-      const def = getAnimalDefinition(animal.species);
-      if (animal.rig) {
-        animal.rig.getWorldRopeAttachPoint(_halterPos);
-      } else {
-        const rPt = def.ropeAttachPoint;
-        const sY = Math.sin(animal.yaw);
-        const cY = Math.cos(animal.yaw);
-        _halterPos.set(
-          animal.position.x + (rPt.x * cY + rPt.z * sY) * animal.scale,
-          animal.position.y + animal.altitude + rPt.y * animal.scale,
-          animal.position.z + (-rPt.x * sY + rPt.z * cY) * animal.scale,
-        );
-      }
+      // Compute world halter attach point on follower / tethered animal
+      animal.getWorldRopeAttachPoint(_halterPos);
 
       const dist3d = _srcPos.distanceTo(_halterPos);
       conn.currentLength = dist3d;
@@ -1244,6 +1782,358 @@ export class AnimalLeashSystem {
         console.warn('[AnimalLeashSystem] Invariant violation:', check.violations);
       }
     }
+  }
+
+  private resolveSoftPairSeparation(a: Animal, b: Animal, fallbackYaw: number): void {
+    const dx = b.position.x - a.position.x;
+    const dz = b.position.z - a.position.z;
+    const minSep =
+      Math.max(0.55, a.traits.bodyRadius * a.scale) +
+      Math.max(0.55, b.traits.bodyRadius * b.scale) +
+      0.35;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < minSep * minSep) {
+      const d = Math.sqrt(Math.max(1e-5, dSq));
+      const nx = dSq > 1e-5 ? dx / d : Math.cos(fallbackYaw);
+      const nz = dSq > 1e-5 ? dz / d : -Math.sin(fallbackYaw);
+      const push = Math.min(0.32, (minSep - d) * 0.5);
+      a.position.x -= nx * push;
+      a.position.z -= nz * push;
+      b.position.x += nx * push;
+      b.position.z += nz * push;
+      a.syncTransportVisuals(
+        0.001,
+        this.elapsedAccum,
+        this.queryCollidersNear(a.position.x, a.position.z),
+        0,
+        'near',
+      );
+      b.syncTransportVisuals(
+        0.001,
+        this.elapsedAccum,
+        this.queryCollidersNear(b.position.x, b.position.z),
+        0,
+        'near',
+      );
+    }
+  }
+
+  private computeCaravanGap(
+    frontProf: AnimalCollisionProfile,
+    followerProf: AnimalCollisionProfile,
+    frontScale: number,
+    followerScale: number,
+  ): number {
+    const minScale = Math.max(0.5, Math.min(frontScale, followerScale));
+    const ropeClearance = 1.15 * minScale;
+    return Math.abs(frontProf.rearOffset) + Math.abs(followerProf.frontOffset) + ropeClearance;
+  }
+
+  private seedTrailBehindFront(front: Animal): void {
+    let buf = this.trailBuffers.get(front.id);
+    if (!buf) {
+      buf = {
+        xs: new Float32Array(TRAIL_CAPACITY),
+        zs: new Float32Array(TRAIL_CAPACITY),
+        head: 0,
+        count: 0,
+        lastX: front.position.x,
+        lastZ: front.position.z,
+      };
+      this.trailBuffers.set(front.id, buf);
+    }
+    const sinY = Math.sin(front.yaw);
+    const cosY = Math.cos(front.yaw);
+    buf.count = 0;
+    buf.head = 0;
+    // Seed 6 breadcrumb points trailing backward along front animal's facing direction
+    for (let k = 5; k >= 0; k--) {
+      const idx = buf.head;
+      buf.xs[idx] = front.position.x - sinY * (k * TRAIL_SAMPLE_DIST);
+      buf.zs[idx] = front.position.z - cosY * (k * TRAIL_SAMPLE_DIST);
+      buf.head = (buf.head + 1) % TRAIL_CAPACITY;
+      buf.count++;
+    }
+    buf.lastX = front.position.x;
+    buf.lastZ = front.position.z;
+  }
+
+  private recordTrailSample(front: Animal): void {
+    let buf = this.trailBuffers.get(front.id);
+    if (!buf) {
+      this.seedTrailBehindFront(front);
+      return;
+    }
+    const dx = front.position.x - buf.lastX;
+    const dz = front.position.z - buf.lastZ;
+    if (dx * dx + dz * dz < TRAIL_SAMPLE_DIST * TRAIL_SAMPLE_DIST) {
+      return;
+    }
+    buf.xs[buf.head] = front.position.x;
+    buf.zs[buf.head] = front.position.z;
+    buf.head = (buf.head + 1) % TRAIL_CAPACITY;
+    if (buf.count < TRAIL_CAPACITY) buf.count++;
+    buf.lastX = front.position.x;
+    buf.lastZ = front.position.z;
+  }
+
+  private sampleTrailPointBehind(
+    front: Animal,
+    backDist: number,
+    out: { x: number; z: number },
+  ): void {
+    const buf = this.trailBuffers.get(front.id);
+    if (!buf || buf.count === 0) {
+      out.x = front.position.x - Math.sin(front.yaw) * backDist;
+      out.z = front.position.z - Math.cos(front.yaw) * backDist;
+      return;
+    }
+
+    let prevX = front.position.x;
+    let prevZ = front.position.z;
+    let remaining = backDist;
+
+    for (let i = 0; i < buf.count; i++) {
+      const idx = (buf.head - 1 - i + TRAIL_CAPACITY * 2) % TRAIL_CAPACITY;
+      const sx = buf.xs[idx];
+      const sz = buf.zs[idx];
+      const segLen = Math.hypot(prevX - sx, prevZ - sz);
+      if (segLen >= remaining && segLen > 1e-4) {
+        const t = remaining / segLen;
+        out.x = prevX + (sx - prevX) * t;
+        out.z = prevZ + (sz - prevZ) * t;
+        return;
+      }
+      remaining -= segLen;
+      prevX = sx;
+      prevZ = sz;
+    }
+
+    // Fallback behind tail of buffer
+    out.x = prevX - Math.sin(front.yaw) * Math.min(remaining, 1.5);
+    out.z = prevZ - Math.cos(front.yaw) * Math.min(remaining, 1.5);
+  }
+
+  private stepCaravanFollowerAnimal(
+    front: Animal,
+    follower: Animal,
+    conn: LeashConnection,
+    clampedDt: number,
+  ): void {
+    const def = getAnimalDefinition(follower.species);
+    const profile = getAnimalLocomotionProfile(follower.species);
+    const frontProf = getAnimalCollisionProfile(front.species, front.scale, _frontColProfile);
+    const followerProf = getAnimalCollisionProfile(follower.species, follower.scale, _followerColProfile);
+    const desiredGap = this.computeCaravanGap(frontProf, followerProf, front.scale, follower.scale);
+    const maxLen = Math.max(conn.maximumLength, desiredGap * 2.25);
+
+    const directDx = front.position.x - follower.position.x;
+    const directDz = front.position.z - follower.position.z;
+    const directDist = Math.hypot(directDx, directDz);
+    const frontSpeed = Math.hypot(front.velocity.x, front.velocity.z);
+
+    // Emergency recovery if separated by extreme terrain/chunk jump (> 3.8x rope length)
+    if (directDist > Math.max(maxLen * 3.8, 20.0)) {
+      const backX = front.position.x - Math.sin(front.yaw) * (desiredGap + 0.35);
+      const backZ = front.position.z - Math.cos(front.yaw) * (desiredGap + 0.35);
+      const rgY = groundHeightAt(backX, backZ);
+      const rbY = sampleWalkableBridgeHeight(
+        backX,
+        backZ,
+        front.position.y,
+        this.queryCollidersNear(backX, backZ),
+      );
+      const safeY = rbY !== null ? Math.max(rgY, rbY) : rgY;
+      if (follower.hasCapability('swimmable') || safeY >= WATER_LEVEL + 0.25) {
+        follower.position.set(backX, safeY, backZ);
+        follower.velocity.set(0, 0, 0);
+        follower.yaw = front.yaw;
+        this.seedTrailBehindFront(front);
+      }
+    }
+
+    this.sampleTrailPointBehind(front, desiredGap * 0.9, _trailSampleOut);
+    // Blend slightly toward front animal directly if falling far behind so curved shortcuts stay tight
+    const directBlend = THREE.MathUtils.clamp((directDist - desiredGap * 1.45) / 4.5, 0, 0.55);
+    const idealX = THREE.MathUtils.lerp(
+      _trailSampleOut.x,
+      front.position.x - Math.sin(front.yaw) * (desiredGap * 0.7),
+      directBlend,
+    );
+    const idealZ = THREE.MathUtils.lerp(
+      _trailSampleOut.z,
+      front.position.z - Math.cos(front.yaw) * (desiredGap * 0.7),
+      directBlend,
+    );
+
+    const dx = idealX - follower.position.x;
+    const dz = idealZ - follower.position.z;
+    const distToTrailSlot = Math.hypot(dx, dz);
+
+    // Hysteresis start/stop so followers don't oscillate nervously at rest
+    const wasFollowing = this.activelyFollowingAnimals.has(follower.id);
+    if (directDist > desiredGap + 0.42 || (frontSpeed > 0.35 && directDist > desiredGap * 0.86)) {
+      this.activelyFollowingAnimals.add(follower.id);
+    } else if (directDist <= desiredGap + 0.08 && frontSpeed < 0.2 && distToTrailSlot < 0.52) {
+      this.activelyFollowingAnimals.delete(follower.id);
+    }
+
+    const tooClose = directDist < desiredGap * 0.76;
+    const wantsMove =
+      !tooClose &&
+      (this.activelyFollowingAnimals.has(follower.id) || wasFollowing) &&
+      (distToTrailSlot > 0.28 || directDist > desiredGap + 0.35);
+
+    const needsSprint =
+      directDist > maxLen * 0.88 ||
+      (frontSpeed > def.runSpeed * 0.9 && directDist > desiredGap + 1.1);
+
+    const nearColliders = this.queryCollidersNear(follower.position.x, follower.position.z);
+    const gY = groundHeightAt(follower.position.x, follower.position.z);
+    const bY = sampleWalkableBridgeHeight(
+      follower.position.x,
+      follower.position.z,
+      follower.position.y,
+      nearColliders,
+    );
+    const surfY = bY !== null ? Math.max(gY, bY) : gY;
+    const waterDepth = Math.max(0, WATER_LEVEL - surfY);
+    const inWater = follower.hasCapability('swimmable') && waterDepth > 0.45;
+    const slope = bY !== null ? 0 : groundSlopeAt(follower.position.x, follower.position.z);
+
+    const mod = stepAnimalStamina({
+      species: follower.species,
+      staminaState: follower.staminaState,
+      dt: clampedDt,
+      isMoving: wantsMove,
+      wantsSprint: needsSprint,
+      isPullingCart: false,
+      cartLoadFraction: 0,
+      packLoadFraction: 0,
+      hasRider: follower.getOccupiedSeatCount() > 0,
+      inWater,
+      slope,
+      pullSupportCount: 1,
+      infiniteStamina: this.infiniteStamina,
+    });
+
+    const prevYaw = follower.yaw;
+    if (wantsMove && distToTrailSlot > 0.06) {
+      const gapErr = Math.max(0, directDist - desiredGap);
+      const catchupBoost = THREE.MathUtils.clamp(gapErr * 1.15, 0, def.runSpeed * 0.85);
+      const speedTarget = Math.min(
+        mod.effectiveSpeed,
+        Math.max(
+          frontSpeed > 0.2 ? frontSpeed * 1.04 : def.walkSpeed * 0.82,
+          def.walkSpeed * 0.65,
+        ) + catchupBoost,
+      );
+
+      computeSteeredDirection(
+        follower.position.x,
+        follower.position.z,
+        follower.position.y,
+        follower.yaw,
+        dx / distToTrailSlot,
+        dz / distToTrailSlot,
+        speedTarget,
+        Math.max(0.45, followerProf.bodyRadius),
+        follower.hasCapability('swimmable'),
+        false,
+        false,
+        true,
+        def.maxSlope + 0.12,
+        NO_VILLAGE_CLEARANCE,
+        nearColliders,
+        _steerOut,
+        undefined,
+        followerProf.bodyHeight,
+      );
+
+      const dirX = _steerOut.blocked ? dx / distToTrailSlot : _steerOut.dirX;
+      const dirZ = _steerOut.blocked ? dz / distToTrailSlot : _steerOut.dirZ;
+      const targetYaw = Math.atan2(dirX, dirZ);
+      const diff = normalizeAngle(targetYaw - follower.yaw);
+      const maxTurn = mod.effectiveTurnSpeed * clampedDt;
+      const appliedTurn = Math.max(-maxTurn, Math.min(maxTurn, diff * Math.min(1, clampedDt * 8.5)));
+      follower.yaw = normalizeAngle(follower.yaw + appliedTurn);
+
+      const accelBlend = 1 - Math.exp(-def.acceleration * clampedDt);
+      follower.velocity.x += (dirX * speedTarget - follower.velocity.x) * accelBlend;
+      follower.velocity.z += (dirZ * speedTarget - follower.velocity.z) * accelBlend;
+
+      moveBodySubstepped(
+        follower.position,
+        follower.velocity.x * clampedDt,
+        follower.velocity.z * clampedDt,
+        follower.yaw,
+        follower.velocity,
+        followerProf,
+        {
+          queryCollidersNear: this.queryCollidersNear,
+          maxSlope: def.maxSlope + 0.14,
+          swimmable: follower.hasCapability('swimmable'),
+          maxWaterDepth: 0.95,
+          layer: CollisionLayer.ANIMAL,
+          selfId: follower.id,
+          lod: 'high',
+        },
+      );
+    } else {
+      const decel = 1 - Math.exp(-profile.deceleration * 1.25 * clampedDt);
+      follower.velocity.x += (0 - follower.velocity.x) * decel;
+      follower.velocity.z += (0 - follower.velocity.z) * decel;
+      if (Math.hypot(follower.velocity.x, follower.velocity.z) < 0.05) {
+        follower.velocity.set(0, 0, 0);
+      }
+      // Gentle turn to face toward leader's rear when halted
+      if (directDist > 0.6) {
+        const faceYaw = Math.atan2(directDx, directDz);
+        const diff = normalizeAngle(faceYaw - follower.yaw);
+        follower.yaw = normalizeAngle(follower.yaw + diff * Math.min(1, clampedDt * 2.8));
+      }
+    }
+
+    follower.turnRate = normalizeAngle(follower.yaw - prevYaw) / clampedDt;
+    follower.locomotionCtrl.visualTurnRate = THREE.MathUtils.damp(
+      follower.locomotionCtrl.visualTurnRate,
+      follower.turnRate,
+      10,
+      clampedDt,
+    );
+
+    const distOrigin = Math.hypot(follower.position.x, follower.position.z);
+    if (distOrigin > PLAYABLE_RADIUS - 2) {
+      const r = (PLAYABLE_RADIUS - 2) / distOrigin;
+      follower.position.x *= r;
+      follower.position.z *= r;
+    }
+
+    const postColliders = this.queryCollidersNear(follower.position.x, follower.position.z);
+    const postG = groundHeightAt(follower.position.x, follower.position.z);
+    const postB = sampleWalkableBridgeHeight(
+      follower.position.x,
+      follower.position.z,
+      follower.position.y,
+      postColliders,
+    );
+    const postSurf = postB !== null ? Math.max(postG, postB) : postG;
+    const postDepth = Math.max(0, WATER_LEVEL - postSurf);
+    if (follower.hasCapability('swimmable') && postDepth > 0.55) {
+      follower.blackboard.inWater = true;
+      follower.position.y = THREE.MathUtils.damp(
+        follower.position.y,
+        Math.max(postSurf, WATER_LEVEL - 0.5 * follower.scale),
+        10,
+        clampedDt,
+      );
+    } else {
+      follower.blackboard.inWater = postDepth > 0.14;
+      follower.position.y = THREE.MathUtils.damp(follower.position.y, postSurf, 18, clampedDt);
+    }
+
+    follower.behaviorState = follower.getOccupiedSeatCount() > 0 ? 'mounted' : 'led';
+    follower.syncTransportVisuals(clampedDt, this.elapsedAccum, postColliders, 0, 'near');
   }
 
   private stepFollowedPlayerAnimal(
@@ -1599,12 +2489,46 @@ export class AnimalLeashSystem {
         violations.push(`missing or dead leashed animal: ${conn.animalId}`);
       } else {
         if (conn.sourceType === 'PLAYER') {
-          if (animal.leaderPlayerId !== conn.sourceEntityId || animal.tetherAnchorId !== null) {
+          if (
+            animal.leaderPlayerId !== conn.sourceEntityId ||
+            animal.tetherAnchorId !== null ||
+            animal.caravanLeaderAnimalId !== null
+          ) {
             violations.push(`animal ${conn.animalId} player leash state mismatch`);
           }
           playerCounts.set(conn.sourceEntityId, (playerCounts.get(conn.sourceEntityId) ?? 0) + 1);
+        } else if (conn.sourceType === 'ANIMAL') {
+          const front = this.wildlife.getAnimalById(conn.sourceEntityId);
+          if (!front || front.isDead) {
+            violations.push(`caravan follower ${conn.animalId} missing front animal ${conn.sourceEntityId}`);
+          } else if (!front.hasCaravanFollowers) {
+            violations.push(`caravan front animal ${conn.sourceEntityId} missing hasCaravanFollowers flag`);
+          }
+          if (
+            animal.caravanLeaderAnimalId !== conn.sourceEntityId ||
+            animal.leaderPlayerId !== null ||
+            animal.tetherAnchorId !== null
+          ) {
+            violations.push(`caravan follower ${conn.animalId} state mismatch`);
+          }
+          // Cycle detection along ANIMAL parent pointers
+          let cursor: string | null = conn.sourceEntityId;
+          const seenChain = new Set<string>([conn.animalId]);
+          while (cursor) {
+            if (seenChain.has(cursor)) {
+              violations.push(`caravan cycle detected involving ${conn.animalId}`);
+              break;
+            }
+            seenChain.add(cursor);
+            const pConn = this.getLeashForAnimal(cursor);
+            cursor = pConn && pConn.sourceType === 'ANIMAL' ? pConn.sourceEntityId : null;
+          }
         } else {
-          if (animal.tetherAnchorId !== conn.sourceEntityId || animal.leaderPlayerId !== null) {
+          if (
+            animal.tetherAnchorId !== conn.sourceEntityId ||
+            animal.leaderPlayerId !== null ||
+            animal.caravanLeaderAnimalId !== null
+          ) {
             violations.push(`animal ${conn.animalId} world tether state mismatch`);
           }
           anchorCounts.set(conn.sourceEntityId, (anchorCounts.get(conn.sourceEntityId) ?? 0) + 1);

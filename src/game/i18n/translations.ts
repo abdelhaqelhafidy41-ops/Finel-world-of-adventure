@@ -1790,6 +1790,17 @@ export interface UiStrings {
   leashReleaseAllBtn: string;
   leashTieHereBtn: string;
   leashPlacePostBtn: string;
+  caravanLabel: string;
+  caravanLeadBadge: string;
+  caravanFollowingTag: string;
+  caravanAttachBtn: string;
+  caravanDetachBtn: string;
+  caravanDisbandBtn: string;
+  caravanAttachedNotice: (followerName: string, frontName: string) => string;
+  caravanDetachedNotice: (name: string) => string;
+  caravanDisbandedNotice: (count: number) => string;
+  caravanFullNotice: (max: number) => string;
+  caravanNeedLeaderNotice: string;
   transportCartPlacedNotice: (name: string) => string;
   transportCartPackedNotice: (name: string) => string;
   transportCartNotEmptyNotice: string;
@@ -3316,6 +3327,19 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     leashReleaseAllBtn: 'Release All',
     leashTieHereBtn: 'Tie Here',
     leashPlacePostBtn: 'Place Post',
+    caravanLabel: 'Caravan',
+    caravanLeadBadge: 'Lead',
+    caravanFollowingTag: 'In Caravan',
+    caravanAttachBtn: 'Attach to Caravan',
+    caravanDetachBtn: 'Detach',
+    caravanDisbandBtn: 'Disband',
+    caravanAttachedNotice: (followerName, frontName) =>
+      `${followerName} joined the caravan behind ${frontName}.`,
+    caravanDetachedNotice: (name) => `Detached ${name} from the caravan.`,
+    caravanDisbandedNotice: (count) =>
+      `Disbanded the caravan (${count} link${count === 1 ? '' : 's'} released).`,
+    caravanFullNotice: (max) => `Caravans can hold up to ${max} animals.`,
+    caravanNeedLeaderNotice: 'Ride or lead an eligible animal near another animal to form a caravan.',
     transportCartPlacedNotice: (name) => `Deployed ${name} in front of you.`,
     transportCartPackedNotice: (name) => `Packed ${name} back into your inventory.`,
     transportCartNotEmptyNotice: 'Empty the cart cargo and unhitch animals before packing it up.',
@@ -4823,6 +4847,18 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     leashReleaseAllBtn: 'فك الكل',
     leashTieHereBtn: 'ربط هنا',
     leashPlacePostBtn: 'وضع عمود',
+    caravanLabel: 'القافلة',
+    caravanLeadBadge: 'القائد',
+    caravanFollowingTag: 'في القافلة',
+    caravanAttachBtn: 'ربط بالقافلة',
+    caravanDetachBtn: 'فصل',
+    caravanDisbandBtn: 'حل القافلة',
+    caravanAttachedNotice: (followerName, frontName) =>
+      `انضم ${followerName} إلى القافلة خلف ${frontName}.`,
+    caravanDetachedNotice: (name) => `تم فصل ${name} عن القافلة.`,
+    caravanDisbandedNotice: (count) => `تم حل القافلة (تحرير ${count} روابط).`,
+    caravanFullNotice: (max) => `الحد الأقصى لطول القافلة هو ${max} حيوانات.`,
+    caravanNeedLeaderNotice: 'اركب أو قُد دابة مؤهلة قرب حيوان آخر لتشكيل قافلة.',
     transportCartPlacedNotice: (name) => `تم نشر ${name} أمامك.`,
     transportCartPackedNotice: (name) => `تم طي ${name} وإعادتها إلى الحقيبة.`,
     transportCartNotEmptyNotice: 'أفرغ حمولة العربة وفكّ الحيوانات قبل طيّها.',

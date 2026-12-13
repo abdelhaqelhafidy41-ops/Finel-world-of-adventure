@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
   ANIMAL_DEFINITIONS,
+  canAnimalBeCaravanLead,
   canAnimalBeFed,
   canAnimalBeLed,
   canAnimalBeRidden,
   canAnimalCarryPassenger,
   canAnimalInteract,
+  canAnimalJoinCaravan,
   canAnimalPullCart,
   getAllAnimalSpeciesList,
   getAnimalCapabilities,
@@ -34,6 +36,7 @@ import {
 } from './src/game/wildlife/AnimalCartSystem';
 import {
   AnimalLeashSystem,
+  DEFAULT_MAX_CARAVAN_LENGTH,
   DEFAULT_MAX_PLAYER_LEASHES,
   DEFAULT_TETHER_POST_MAX_ANIMALS,
 } from './src/game/wildlife/AnimalLeashSystem';
@@ -935,9 +938,223 @@ function runRidingAndCartRigCalibrationTests(): void {
   console.log('[PASS] 18-species calibration, articulated knees, rig anchors, 3 cart classes + traces, mount anim states, safe dismount, and dev gizmo gating');
 }
 
+function runCaravanSystemTests(): void {
+  const scene = new THREE.Scene();
+  const dummyTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  const wildlife = new WildlifeManager(scene, dummyTex, true, 901, () => false);
+  const animalsArr = (wildlife as unknown as { animals: ReturnType<typeof createAnimalBySpecies>[] }).animals;
+
+  const camelA = createAnimalBySpecies('camel', { id: 'caravan_camel_a', home: { x: 0, z: 0 }, seed: 101 });
+  const horseB = createAnimalBySpecies('horse', { id: 'caravan_horse_b', home: { x: 0, z: -3.2 }, seed: 102 });
+  const donkeyC = createAnimalBySpecies('donkey', { id: 'caravan_donkey_c', home: { x: 0, z: -6.2 }, seed: 103 });
+  const sheepD = createAnimalBySpecies('sheep', { id: 'caravan_sheep_d', home: { x: 0, z: -9.0 }, seed: 104 });
+  const goatE = createAnimalBySpecies('goat', { id: 'caravan_goat_e', home: { x: 0, z: -11.5 }, seed: 105 });
+
+  for (const a of [camelA, horseB, donkeyC, sheepD, goatE]) {
+    a.ownershipState = 'tamed';
+    a.ownerPlayerId = 'p1';
+    a.ageStage = 'adult';
+    animalsArr.push(a);
+  }
+  camelA.position.set(0, groundHeightAt(0, 0), 0);
+  horseB.position.set(0, groundHeightAt(0, -3.2), -3.2);
+  donkeyC.position.set(0, groundHeightAt(0, -6.2), -6.2);
+  sheepD.position.set(0, groundHeightAt(0, -9.0), -9.0);
+  goatE.position.set(0, groundHeightAt(0, -11.5), -11.5);
+
+  // 1. Capabilities check: non-rideable species cannot be mounted, but can join caravan
+  assert.equal(canAnimalBeRidden('camel', 'adult', 'tamed'), true);
+  assert.equal(canAnimalBeRidden('horse', 'adult', 'tamed'), true);
+  assert.equal(canAnimalBeRidden('sheep', 'adult', 'tamed'), false);
+  assert.equal(canAnimalBeRidden('cow', 'adult', 'tamed'), false);
+  assert.equal(canAnimalJoinCaravan('sheep', 'adult'), true);
+  assert.equal(canAnimalJoinCaravan('cow', 'adult'), true);
+  assert.equal(canAnimalBeCaravanLead('camel', 'adult', 'tamed', true), true);
+  assert.equal(canAnimalBeCaravanLead('sheep', 'adult', 'tamed', true), false);
+
+  const mountSys = new AnimalMountSystem(wildlife);
+  assert.equal(mountSys.mountAnimal(sheepD, 'p1').ok, false, 'Non-rideable sheep must be rejected by mountAnimal');
+
+  // Bridge surface elevation test + pillar obstacle
+  const bridgeY = groundHeightAt(9, 8) + 1.2;
+  const bridgeCollider: WorldCollider = {
+    kind: 'box',
+    x: 9,
+    z: 8,
+    halfW: 5,
+    halfD: 2.2,
+    minY: bridgeY - 0.5,
+    maxY: bridgeY,
+    yaw: 0,
+    walkableTop: true,
+    tag: 'floor',
+  };
+  const obstacleCollider: WorldCollider = {
+    kind: 'box',
+    x: 6,
+    z: 3,
+    halfW: 0.7,
+    halfD: 0.7,
+    minY: -5,
+    maxY: 20,
+    yaw: 0,
+    tag: 'wall',
+  };
+
+  const leashSys = new AnimalLeashSystem(
+    scene,
+    wildlife,
+    (x, z) => {
+      const list: WorldCollider[] = [];
+      if (Math.hypot(x - 6, z - 3) < 6) list.push(obstacleCollider);
+      if (Math.hypot(x - 9, z - 8) < 9) list.push(bridgeCollider);
+      return list;
+    },
+  );
+
+  // 2. Mount Lead Camel A & form 4-animal sequential caravan (Camel A -> Horse B -> Donkey C -> Sheep D)
+  assert.equal(mountSys.mountAnimal(camelA, 'p1').ok, true);
+  const l1 = leashSys.attachAnimalToCaravanTail(camelA, horseB, 'p1');
+  const l2 = leashSys.attachAnimalToCaravanTail(camelA, donkeyC, 'p1');
+  const l3 = leashSys.attachAnimalToCaravanTail(camelA, sheepD, 'p1');
+  assert.equal(l1.ok, true);
+  assert.equal(l2.ok, true);
+  assert.equal(l3.ok, true);
+  assert.equal(leashSys.validateInvariants(true).ok, true);
+
+  const chainIds = leashSys.getCaravanChainIds(camelA.id);
+  assert.deepEqual(chainIds, [camelA.id, horseB.id, donkeyC.id, sheepD.id]);
+  assert.equal(horseB.caravanLeaderAnimalId, camelA.id);
+  assert.equal(donkeyC.caravanLeaderAnimalId, horseB.id);
+  assert.equal(sheepD.caravanLeaderAnimalId, donkeyC.id);
+  assert.equal(camelA.hasCaravanFollowers, true);
+  assert.equal(sheepD.hasCaravanFollowers, false);
+
+  // Cycle rejection check: cannot attach Camel A behind Sheep D
+  assert.equal(leashSys.attachAnimalToAnimal(sheepD, camelA, 'p1').reason, 'cycle_detected');
+
+  // 3. Drive Lead Camel A forward & around a corner (and across elevated bridge zone) then stop cleanly
+  const playerPos = new THREE.Vector3();
+  for (let step = 0; step < 190; step++) {
+    const dt = 0.033;
+    if (step < 85) {
+      // Straight north-east toward bridge approach
+      camelA.position.z += 5.4 * dt;
+      camelA.yaw = 0;
+      camelA.velocity.set(0, 0, 5.4);
+    } else if (step < 140) {
+      // Corner right onto bridge area
+      camelA.position.x += 5.4 * dt;
+      camelA.yaw = Math.PI * 0.5;
+      camelA.velocity.set(5.4, 0, 0);
+    } else {
+      // Stop smoothly and hold rest
+      camelA.velocity.set(0, 0, 0);
+    }
+    const onBridge =
+      Math.abs(camelA.position.x - bridgeCollider.x) <= bridgeCollider.halfW &&
+      Math.abs(camelA.position.z - bridgeCollider.z) <= bridgeCollider.halfD;
+    camelA.position.y = onBridge ? bridgeCollider.maxY : groundHeightAt(camelA.position.x, camelA.position.z);
+    playerPos.copy(camelA.position);
+
+    leashSys.update(
+      dt,
+      'p1',
+      (_pid, _hand, _idx, out) => { out.copy(playerPos); return true; },
+      playerPos,
+      camelA.yaw,
+      Math.hypot(camelA.velocity.x, camelA.velocity.z),
+      step * dt,
+    );
+  }
+
+  // Verify followers caught up cleanly in ordered train without overlapping or drifting too far
+  const distAB = horseB.position.distanceTo(camelA.position);
+  const distBC = donkeyC.position.distanceTo(horseB.position);
+  const distCD = sheepD.position.distanceTo(donkeyC.position);
+  assert.ok(distAB > 1.8 && distAB < 6.8, `Horse B gap out of calibrated range: ${distAB.toFixed(2)}`);
+  assert.ok(distBC > 1.8 && distBC < 6.8, `Donkey C gap out of calibrated range: ${distBC.toFixed(2)}`);
+  assert.ok(distCD > 1.4 && distCD < 6.8, `Sheep D gap out of calibrated range: ${distCD.toFixed(2)}`);
+  assert.ok(
+    Math.hypot(sheepD.velocity.x, sheepD.velocity.z) < 0.35,
+    `Sheep D should settle near rest after lead stops (got ${Math.hypot(sheepD.velocity.x, sheepD.velocity.z).toFixed(2)})`,
+  );
+  assert.equal(leashSys.validateInvariants(true).ok, true);
+
+  // 4. Mount follower Horse B: keeps caravan link intact and operates in passive follower mode
+  mountSys.dismountWithDetails('p1');
+  assert.equal(camelA.hasCaravanFollowers, true, 'Dismounting Lead Camel A must preserve caravan followers');
+  const mountFollowerRes = mountSys.mountAnimal(horseB, 'p1');
+  assert.equal(mountFollowerRes.ok, true);
+  assert.equal(horseB.caravanLeaderAnimalId, camelA.id, 'Mounting follower Horse B must preserve A->B caravan tether');
+  const followerPose = mountSys.stepMountedRiding(
+    0.016,
+    {
+      moveX: 1, moveY: 1, lookX: 0, lookY: 0, jump: true, sprint: true,
+      attack: false, attackHeld: false, attackReleased: false, attackCancel: false,
+      crouch: false, interact: false,
+    },
+    0, 1, 0, 'p1', 12,
+  );
+  assert.ok(followerPose);
+  assert.equal(followerPose.isCaravanFollower, true, 'Mounted caravan follower must report passive isCaravanFollower mode');
+  mountSys.dismountWithDetails('p1');
+
+  // 5. Middle detach splicing: detach Horse B -> Donkey C splices directly behind Camel A
+  const detachMid = leashSys.detachFromCaravan(horseB.id, 'p1', true);
+  assert.equal(detachMid.removed, true);
+  assert.equal(detachMid.relinkedFollowerId, donkeyC.id);
+  assert.deepEqual(leashSys.getCaravanChainIds(camelA.id), [camelA.id, donkeyC.id, sheepD.id]);
+  assert.equal(horseB.caravanLeaderAnimalId, null);
+  assert.equal(donkeyC.caravanLeaderAnimalId, camelA.id);
+  assert.equal(leashSys.validateInvariants(true).ok, true);
+
+  // 6. Save / load round-trip preserves remaining caravan chain (Camel A -> Donkey C -> Sheep D) without duplicates
+  const exported = leashSys.exportWorldLeashes();
+  assert.equal(exported.filter((e) => e.sourceType === 'ANIMAL').length, 2);
+  leashSys.clearAll();
+  assert.equal(camelA.hasCaravanFollowers, false);
+  assert.equal(donkeyC.caravanLeaderAnimalId, null);
+  leashSys.restoreSavedWorldLeashes(exported);
+  assert.deepEqual(leashSys.getCaravanChainIds(camelA.id), [camelA.id, donkeyC.id, sheepD.id]);
+  assert.equal(camelA.hasCaravanFollowers, true);
+  assert.equal(donkeyC.caravanLeaderAnimalId, camelA.id);
+  assert.equal(sheepD.caravanLeaderAnimalId, donkeyC.id);
+  assert.equal(leashSys.validateInvariants(true).ok, true);
+
+  // 7. Max length enforcement & Disband Caravan
+  const chainOrder = [camelA, donkeyC, sheepD, goatE];
+  assert.equal(leashSys.attachAnimalToCaravanTail(camelA, goatE, 'p1').ok, true);
+  const extras: ReturnType<typeof createAnimalBySpecies>[] = [];
+  for (let i = 0; i < DEFAULT_MAX_CARAVAN_LENGTH; i++) {
+    const extra = createAnimalBySpecies('goat', { id: `caravan_extra_${i}`, home: { x: 0, z: -15 - i }, seed: 200 + i });
+    extra.ownershipState = 'tamed';
+    extra.ageStage = 'adult';
+    extra.position.set(0, groundHeightAt(0, -15 - i), -15 - i);
+    animalsArr.push(extra);
+    extras.push(extra);
+    const res = leashSys.attachAnimalToCaravanTail(camelA, extra, 'p1');
+    if (chainOrder.length + i < DEFAULT_MAX_CARAVAN_LENGTH) {
+      assert.equal(res.ok, true);
+    } else {
+      assert.equal(res.reason, 'caravan_full');
+    }
+  }
+  const disbanded = leashSys.disbandCaravan(camelA.id);
+  assert.ok(disbanded.length >= 3);
+  assert.equal(camelA.hasCaravanFollowers, false);
+  assert.equal(donkeyC.caravanLeaderAnimalId, null);
+  assert.equal(sheepD.caravanLeaderAnimalId, null);
+  assert.equal(leashSys.validateInvariants(true).ok, true);
+
+  leashSys.dispose();
+  console.log('[PASS] Animal Caravan System: chain attach, trail following, bridges/obstacles, passive follower riding, middle splice, save/load round-trip, length cap, and disband');
+}
+
 runCapabilityAndDefinitionTests();
 runTraitSyncAndFeedingTests();
 runStateExclusionAndSimulationTests();
 runMultiLeashAndTetherTests();
 runRidingAndCartRigCalibrationTests();
+runCaravanSystemTests();
 console.log('ALL ANIMAL SYSTEMS VERIFIED SUCCESSFULLY');

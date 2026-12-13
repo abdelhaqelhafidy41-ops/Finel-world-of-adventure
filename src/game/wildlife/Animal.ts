@@ -179,6 +179,8 @@ export abstract class Animal {
   public ownerPlayerId: string | null = null;
   public seatAssignments: Array<string | null> = [];
   public leaderPlayerId: string | null = null;
+  public caravanLeaderAnimalId: string | null = null;
+  public hasCaravanFollowers = false;
   public tetherAnchorId: string | null = null;
   public tetherSourceType: LeashSourceType | null = null;
   public readonly tetherAnchorPoint = new THREE.Vector3();
@@ -655,6 +657,51 @@ export abstract class Animal {
     );
   }
 
+  public getWorldRopeAttachPoint(out: THREE.Vector3): THREE.Vector3 {
+    if (this.rig) {
+      this.rig.root.position.set(this.position.x, this.position.y, this.position.z);
+      this.rig.root.rotation.y = this.yaw;
+      this.rig.root.scale.setScalar(this.scale);
+      return this.rig.getWorldRopeAttachPoint(out);
+    }
+    const def = getAnimalDefinition(this.species);
+    const pt = def.ropeAttachPoint;
+    const sinY = Math.sin(this.yaw);
+    const cosY = Math.cos(this.yaw);
+    out.set(
+      this.position.x + (pt.x * cosY + pt.z * sinY) * this.scale,
+      this.position.y + pt.y * this.scale,
+      this.position.z + (-pt.x * sinY + pt.z * cosY) * this.scale,
+    );
+    return out;
+  }
+
+  public getWorldRearRopeAttachPoint(out: THREE.Vector3): THREE.Vector3 {
+    if (this.rig) {
+      this.rig.root.position.set(this.position.x, this.position.y, this.position.z);
+      this.rig.root.rotation.y = this.yaw;
+      this.rig.root.scale.setScalar(this.scale);
+      return this.rig.getWorldRearRopeAttachPoint(out);
+    }
+    const def = getAnimalDefinition(this.species);
+    const colProf = getAnimalCollisionProfile(this.species, 1);
+    const rearY = Math.max(
+      0.34,
+      def.capabilities.rideable || def.capabilities.packAnimal
+        ? def.mountOffset.saddlePoint.y - 0.14
+        : def.ropeAttachPoint.y - 0.08,
+    );
+    const rearZ = Math.min(-0.18, colProf.rearOffset + 0.04);
+    const sinY = Math.sin(this.yaw);
+    const cosY = Math.cos(this.yaw);
+    out.set(
+      this.position.x + rearZ * sinY * this.scale,
+      this.position.y + rearY * this.scale,
+      this.position.z + rearZ * cosY * this.scale,
+    );
+    return out;
+  }
+
   public isMature(): boolean {
     return this.ageStage === 'adult';
   }
@@ -757,6 +804,8 @@ export abstract class Animal {
       leashed:
         this.hasHalter ||
         this.leaderPlayerId !== null ||
+        this.caravanLeaderAnimalId !== null ||
+        this.hasCaravanFollowers ||
         this.tetherAnchorId !== null ||
         this.ownershipState === 'being_led',
       hitched: this.hasHarness || this.cartId !== null || this.ownershipState === 'pulling_cart',
@@ -818,7 +867,8 @@ export abstract class Animal {
       this.behaviorState === 'led' ||
       this.getOccupiedSeatCount() > 0 ||
       this.cartId !== null ||
-      this.leaderPlayerId !== null;
+      this.leaderPlayerId !== null ||
+      this.caravanLeaderAnimalId !== null;
     if (!transportBusy && !this.blackboard.airborne && !this.blackboard.inWater) {
       const locProfile = getAnimalLocomotionProfile(this.species);
       this.velocity.set(0, 0, 0);
@@ -888,6 +938,8 @@ export abstract class Animal {
       this.deathAge = 0;
       this.behaviorState = 'dead';
       this.leaderPlayerId = null;
+      this.caravanLeaderAnimalId = null;
+      this.hasCaravanFollowers = false;
       this.tetherAnchorId = null;
       this.tetherSourceType = null;
       this.velocity.set(0, 0, 0);
@@ -1124,6 +1176,8 @@ export abstract class Animal {
       }
       this.behaviorState = 'dead';
       this.leaderPlayerId = null;
+      this.caravanLeaderAnimalId = null;
+      this.hasCaravanFollowers = false;
       this.tetherAnchorId = null;
       this.tetherSourceType = null;
       this.velocity.set(0, 0, 0);
@@ -1227,7 +1281,10 @@ export abstract class Animal {
       next === 'drink' ||
       next === 'alert';
     const transportActive =
-      this.getOccupiedSeatCount() > 0 || this.cartId !== null || this.leaderPlayerId !== null;
+      this.getOccupiedSeatCount() > 0 ||
+      this.cartId !== null ||
+      this.leaderPlayerId !== null ||
+      this.caravanLeaderAnimalId !== null;
     if (transportActive && isAutonomous) {
       recordAnimalDiagnosticEvent(
         'INVALID_STATE',
@@ -2082,7 +2139,9 @@ export abstract class Animal {
       this.blackboard.inWater,
       this.blackboard.airborne,
       this.isDead,
-      this.behaviorState === 'led' || this.leaderPlayerId !== null,
+      this.behaviorState === 'led' ||
+        this.leaderPlayerId !== null ||
+        this.caravanLeaderAnimalId !== null,
       this.behaviorState === 'mounted' || this.getOccupiedSeatCount() > 0,
       this.behaviorState === 'pulling_cart' || this.cartId !== null,
     );

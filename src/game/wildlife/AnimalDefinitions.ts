@@ -3694,7 +3694,13 @@ export function canAnimalBeRidden(
   ageStage: AnimalAgeStage = 'adult',
   ownershipState?: string,
 ): boolean {
-  if (!hasAnimalCapability(species, 'canRide', ageStage)) return false;
+  if (
+    !hasAnimalCapability(species, 'rideable', ageStage) ||
+    !hasAnimalCapability(species, 'canCarryPlayer', ageStage) ||
+    !hasAnimalCapability(species, 'canRide', ageStage)
+  ) {
+    return false;
+  }
   if (ownershipState === 'wild') return false;
   return true;
 }
@@ -3738,6 +3744,26 @@ export function canAnimalBeLed(
   ageStage: AnimalAgeStage = 'adult',
 ): boolean {
   return hasAnimalCapability(species, 'canBeLed', ageStage);
+}
+
+export function canAnimalJoinCaravan(
+  species: AnimalSpecies,
+  ageStage: AnimalAgeStage = 'adult',
+): boolean {
+  return canAnimalBeLed(species, ageStage);
+}
+
+export function canAnimalBeCaravanLead(
+  species: AnimalSpecies,
+  ageStage: AnimalAgeStage = 'adult',
+  ownershipState?: string,
+  requireRideable = true,
+): boolean {
+  if (!canAnimalBeLed(species, ageStage)) return false;
+  if (requireRideable) {
+    return canAnimalBeRidden(species, ageStage, ownershipState);
+  }
+  return ownershipState !== 'wild';
 }
 
 export function canAnimalInteract(species: AnimalSpecies): boolean {

@@ -732,6 +732,23 @@ export class PlayerController {
     );
   }
 
+  public syncMountedSeatTransform(
+    seatX: number,
+    seatY: number,
+    seatZ: number,
+    seatYaw: number,
+  ): void {
+    this.position.set(seatX, seatY, seatZ);
+    const isAimingBow = this.callbacks.isBowAiming?.() ?? false;
+    const isFirstPerson = this.cameraRig.getPerspective() === 'first-person';
+    if (!isAimingBow && !isFirstPerson) {
+      this.yaw = seatYaw;
+    }
+    this.character.root.position.copy(this.position);
+    this.character.root.rotation.y = this.yaw;
+    this.cameraRig.updateFollow(0.016, this.position, false, isAimingBow);
+  }
+
   public clearMountedPose(smoothFromWorldPos?: THREE.Vector3): void {
     this.character.setMountPose({ active: false });
     this.cameraRig.setMountCameraAdjustment(0, 1);

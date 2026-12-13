@@ -97,13 +97,20 @@ function estimateTransportCardHeight(
   } else if (transport.leashedAnimal) {
     h += veryCompact ? 16 : compact ? 18 : 22;
   }
+  const caravanCount = transport.caravanMembers?.length ?? 0;
+  if (caravanCount > 1) {
+    const headerH = veryCompact ? 16 : compact ? 18 : 20;
+    const rowH = veryCompact ? 18 : compact ? 20 : 22;
+    const shownRows = Math.min(caravanCount, compact ? 3 : 5);
+    h += headerH + shownRows * rowH;
+  }
   const actionCount = transport.actions?.length ?? 0;
   if (actionCount > 0) {
     const rows = actionCount > 3 ? 2 : 1;
     const btnH = veryCompact ? 26 : compact ? 28 : 32;
     h += rows * btnH + (rows > 1 ? 4 : 0);
   }
-  const maxCap = leashedListCount > 1 ? (compact ? 176 : 210) : 128;
+  const maxCap = leashedListCount > 1 || caravanCount > 1 ? (compact ? 186 : 240) : 128;
   return Math.max(52, Math.min(maxCap, h));
 }
 

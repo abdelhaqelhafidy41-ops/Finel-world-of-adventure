@@ -90,6 +90,7 @@ import {
   type WaterfowlGeometries,
 } from './TransportAnimalSculptor';
 import {
+  getAnimalCollisionProfile,
   getAnimalDefinition,
   getAnimalLocomotionProfile,
   getAnimalSeatLayout,
@@ -1161,6 +1162,7 @@ export class AnimalRig {
   private readonly passengerSeatAnchor = new THREE.Object3D();
   private readonly mountAnchor = this.driverSeatAnchor;
   private readonly ropeAttachAnchor = new THREE.Object3D();
+  private readonly rearRopeAttachAnchor = new THREE.Object3D();
   private readonly harnessRoot = new THREE.Group();
   private readonly harnessLeftAnchor = new THREE.Object3D();
   private readonly harnessRightAnchor = new THREE.Object3D();
@@ -1318,6 +1320,18 @@ export class AnimalRig {
       def.ropeAttachPoint.z,
     );
     this.bodyPivot.add(this.ropeAttachAnchor);
+
+    const colProf = getAnimalCollisionProfile(this.species, 1);
+    const rearAttachY = Math.max(
+      0.34,
+      def.capabilities.rideable || def.capabilities.packAnimal
+        ? def.mountOffset.saddlePoint.y - 0.14
+        : def.ropeAttachPoint.y - 0.08,
+    );
+    const rearAttachZ = Math.min(-0.18, colProf.rearOffset + 0.04);
+    this.rearRopeAttachAnchor.name = 'RearRopeAttachAnchor';
+    this.rearRopeAttachAnchor.position.set(0, rearAttachY, rearAttachZ);
+    this.bodyPivot.add(this.rearRopeAttachAnchor);
 
     const gearScale =
       this.species === 'elephant'
@@ -1477,6 +1491,11 @@ export class AnimalRig {
   public getWorldRopeAttachPoint(out: THREE.Vector3): THREE.Vector3 {
     this.root.updateMatrixWorld(true);
     return this.ropeAttachAnchor.getWorldPosition(out);
+  }
+
+  public getWorldRearRopeAttachPoint(out: THREE.Vector3): THREE.Vector3 {
+    this.root.updateMatrixWorld(true);
+    return this.rearRopeAttachAnchor.getWorldPosition(out);
   }
 
   public getWorldHarnessAttachPoint(out: THREE.Vector3): THREE.Vector3 {

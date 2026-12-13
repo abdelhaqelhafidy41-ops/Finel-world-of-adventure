@@ -84,7 +84,10 @@ export type TransportActionKind =
   | 'unhitch_cart'
   | 'drive_cart'
   | 'exit_cart'
-  | 'pack_cart';
+  | 'pack_cart'
+  | 'attach_caravan'
+  | 'detach_caravan'
+  | 'disband_caravan';
 
 export interface TransportHudActionButton {
   action: TransportActionKind;
@@ -112,6 +115,8 @@ export interface TransportHudSnapshot {
     seatRole?: 'driver' | 'passenger';
     seatOccupiedCount?: number;
     seatCapacity?: number;
+    isCaravanLead?: boolean;
+    isCaravanFollower?: boolean;
   } | null;
   leashedAnimal: {
     id: string;
@@ -173,6 +178,17 @@ export interface TransportHudSnapshot {
   nearbySeatOccupied?: number;
   nearbySeatCapacity?: number;
   nearbyTargetFull?: boolean;
+  caravanMembers?: Array<{
+    animalId: string;
+    species: string;
+    label: string;
+    labelAr: string;
+    isLead: boolean;
+    isMounted: boolean;
+    index: number;
+  }>;
+  caravanCount?: number;
+  maxCaravanLength?: number;
   actions: TransportHudActionButton[];
 }
 

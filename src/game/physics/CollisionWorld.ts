@@ -342,8 +342,9 @@ export function resolveCircleVsWorldCollider(
 
   const dx = cx - c.x;
   const dz = cz - c.z;
-  const cos = Math.cos(c.yaw);
-  const sin = Math.sin(c.yaw);
+  const yaw = Number.isFinite(c.yaw) ? c.yaw : 0;
+  const cos = Math.cos(yaw);
+  const sin = Math.sin(yaw);
   const lx = dx * cos - dz * sin;
   const lz = dx * sin + dz * cos;
 

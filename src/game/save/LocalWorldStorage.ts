@@ -778,11 +778,11 @@ export function buildLanRoomSeedFromSaveData(
         createdAt: p.createdAt,
       })),
       activeLeashes: (saved.world.worldLeashes ?? [])
-        .filter((l) => l.sourceType !== 'PLAYER' && l.sourceType !== 'ANIMAL')
+        .filter((l) => l.sourceType !== 'PLAYER')
         .map((l) => ({
           leashId: l.leashId,
           animalId: l.animalId,
-          sourceType: l.sourceType as 'TREE' | 'POST' | 'FENCE' | 'OTHER_VALID_WORLD_ANCHOR',
+          sourceType: l.sourceType as 'ANIMAL' | 'TREE' | 'POST' | 'FENCE' | 'OTHER_VALID_WORLD_ANCHOR',
           sourceEntityId: l.sourceEntityId,
           attachmentPoint: { ...l.attachmentPoint },
           ropeLength: l.ropeLength,

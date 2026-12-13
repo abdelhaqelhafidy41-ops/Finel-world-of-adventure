@@ -87,8 +87,9 @@ export function sampleWalkableBridgeHeight(
     if (c.kind !== 'box' || !c.walkableTop) continue;
     const dx = x - c.x;
     const dz = z - c.z;
-    const cos = Math.cos(c.yaw);
-    const sin = Math.sin(c.yaw);
+    const yaw = Number.isFinite(c.yaw) ? c.yaw : 0;
+    const cos = Math.cos(yaw);
+    const sin = Math.sin(yaw);
     const lx = dx * cos - dz * sin;
     const lz = dx * sin + dz * cos;
     if (Math.abs(lx) <= c.halfW + 0.12 && Math.abs(lz) <= c.halfD + 0.12) {

@@ -1863,7 +1863,7 @@ export interface SyncedTetherPostState {
 export interface SyncedWorldLeashState {
   leashId: string;
   animalId: string;
-  sourceType: 'PLAYER' | 'TREE' | 'POST' | 'FENCE' | 'OTHER_VALID_WORLD_ANCHOR';
+  sourceType: 'PLAYER' | 'ANIMAL' | 'TREE' | 'POST' | 'FENCE' | 'OTHER_VALID_WORLD_ANCHOR';
   sourceEntityId: string;
   attachmentPoint: {
     x: number;
@@ -2372,6 +2372,8 @@ export const CLIENT_COORDINATE_EVENTS = new Set<string>([
   'ANIMAL_MOUNT_LOCK',
   'ANIMAL_LEASH_LOCK',
   'ANIMAL_TETHER_ANCHOR',
+  'ANIMAL_CARAVAN_LINK',
+  'ANIMAL_CARAVAN_DISBAND',
   'ANIMAL_UNLEASH_ONE',
   'ANIMAL_RELEASE_ALL',
   'TETHER_POST_PLACE',

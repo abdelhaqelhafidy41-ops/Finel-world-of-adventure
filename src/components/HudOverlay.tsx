@@ -2236,6 +2236,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                             {t.mountExhaustedTag}
                           </span>
                         )}
+                        {(m.isCaravanLead || m.isCaravanFollower) && (
+                          <span
+                            data-testid="transport-mount-caravan-badge"
+                            className="px-1.5 py-0.5 rounded bg-[#2c2516] text-[9px] font-semibold text-[#f5d388]"
+                          >
+                            {m.isCaravanFollower ? t.caravanFollowingTag : t.caravanLabel}
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div className={`${isCompact ? 'mt-1' : 'mt-1'} flex items-center gap-1.5`}>
@@ -2477,6 +2485,87 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                     </span>
                   </div>
                 )
+              )}
+
+              {tr.caravanMembers && tr.caravanMembers.length > 1 && (
+                <div
+                  data-testid="transport-caravan-list"
+                  className={isCompact ? 'mb-1' : 'mb-1.5'}
+                >
+                  <div
+                    className={`flex items-center justify-between gap-1.5 ${
+                      isCompact ? 'mb-0.5 text-[10px]' : 'mb-1 text-[11px]'
+                    } text-[#dce8dc]`}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-semibold text-[#f5d388] truncate">
+                        {t.caravanLabel}
+                      </span>
+                      <span
+                        dir="ltr"
+                        data-testid="transport-caravan-count-badge"
+                        className="px-1.5 py-0.5 rounded bg-[#1a2b22] font-mono-num text-[9px] text-[#dce8dc] shrink-0"
+                      >
+                        {tr.caravanCount ?? tr.caravanMembers.length}/{tr.maxCaravanLength ?? 8}
+                      </span>
+                    </div>
+                    {onTransportAction && (
+                      <button
+                        type="button"
+                        data-testid="transport-caravan-disband"
+                        onClick={() =>
+                          onTransportAction('disband_caravan', tr.caravanMembers![0].animalId)
+                        }
+                        className="px-1.5 py-0.5 rounded bg-[#3a211d] hover:bg-[#4d2b25] border border-white/14 text-[9px] font-semibold text-[#fca5a5] cursor-pointer shrink-0"
+                      >
+                        {t.caravanDisbandBtn}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-col gap-0.5 max-h-[110px] overflow-y-auto">
+                    {tr.caravanMembers.map((member) => (
+                      <div
+                        key={member.animalId}
+                        data-testid={`transport-caravan-row-${member.animalId}`}
+                        className={`flex items-center justify-between gap-1.5 rounded-md bg-[#111f17]/75 border border-white/8 px-1.5 py-0.5 ${
+                          isCompact ? 'text-[9.5px]' : 'text-[10.5px]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1 min-w-0">
+                          <span
+                            dir="ltr"
+                            className="font-mono-num text-[9px] text-[#9cb0a0] shrink-0"
+                          >
+                            {member.index + 1}.
+                          </span>
+                          <span className="font-semibold text-[#f5f8f2] truncate">
+                            {isRtl ? member.labelAr : member.label}
+                          </span>
+                          {member.isLead && (
+                            <span className="px-1 py-0.2 rounded bg-[#2a331d] text-[8.5px] font-semibold text-[#f5d388] shrink-0">
+                              {t.caravanLeadBadge}
+                            </span>
+                          )}
+                          {member.isMounted && (
+                            <span className="px-1 py-0.2 rounded bg-[#1f313d] text-[8.5px] text-[#93d9fa] shrink-0">
+                              {t.transportDriverRoleTag}
+                            </span>
+                          )}
+                        </div>
+                        {onTransportAction && !member.isLead && (
+                          <button
+                            type="button"
+                            data-testid={`transport-caravan-detach-${member.animalId}`}
+                            onClick={() => onTransportAction('detach_caravan', member.animalId)}
+                            className="px-1.5 py-0.5 rounded bg-[#27382e] hover:bg-[#344b3d] border border-white/15 text-[9px] font-semibold text-[#eef3eb] cursor-pointer shrink-0"
+                          >
+                            {t.caravanDetachBtn}
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
 
               {tr.nearbyTargetLabel &&
