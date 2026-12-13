@@ -1569,13 +1569,23 @@ export abstract class Animal {
       return;
     }
 
-    // Regenerate animal stamina gently during idle/wander/rest
+    const isAiFleeOrChase =
+      this.behaviorState === 'flee' || this.behaviorState === 'chase';
+    const isAiMoving =
+      this.behaviorState === 'wander' ||
+      this.behaviorState === 'swim' ||
+      isAiFleeOrChase;
+    const isAiSprinting =
+      isAiFleeOrChase &&
+      (!this.staminaState.exhausted || Boolean(ctx.infiniteStamina));
+
+    // Step AI animal stamina cleanly: sprint during chase/flee, recover naturally when idle/walking, infinite in Creative mode
     stepAnimalStamina({
       species: this.species,
       staminaState: this.staminaState,
       dt: stepDt,
-      isMoving: this.behaviorState === 'wander' || this.behaviorState === 'swim',
-      wantsSprint: false,
+      isMoving: isAiMoving,
+      wantsSprint: isAiSprinting,
       isPullingCart: false,
       cartLoadFraction: 0,
       packLoadFraction: 0,
@@ -1583,14 +1593,26 @@ export abstract class Animal {
       inWater: this.blackboard.inWater,
       slope: 0,
       pullSupportCount: 1,
+      infiniteStamina: Boolean(ctx.infiniteStamina),
     });
-    if (this.behaviorState === 'exhausted' && !this.staminaState.exhausted) {
-      this.behaviorState = 'idle';
-    } else if (this.staminaState.exhausted && this.behaviorState !== 'sleep') {
-      this.behaviorState = 'exhausted';
-    }
 
     const bb = this.blackboard;
+    if (this.behaviorState === 'exhausted' && !this.staminaState.exhausted) {
+      this.enterState('idle', 1.4 + this.nextRand() * 1.8);
+    } else if (this.staminaState.exhausted && this.behaviorState !== 'sleep') {
+      if (this.behaviorState !== 'exhausted') {
+        this.behaviorState = 'exhausted';
+        bb.hasTarget = false;
+        this.velocity.set(0, 0, 0);
+      }
+      bb.stateTimer = Math.max(0, bb.stateTimer - stepDt);
+      if (this.activeAlertTimer > 0) this.activeAlertTimer = Math.max(0, this.activeAlertTimer - stepDt);
+      if (this.chaseCooldown > 0) this.chaseCooldown = Math.max(0, this.chaseCooldown - stepDt);
+      if (this.aggroPlayerTimer > 0) this.aggroPlayerTimer = Math.max(0, this.aggroPlayerTimer - stepDt);
+      if (this.playerAttackCooldown > 0) this.playerAttackCooldown = Math.max(0, this.playerAttackCooldown - stepDt);
+      return;
+    }
+
     bb.stateTimer -= stepDt;
     if (this.activeAlertTimer > 0) this.activeAlertTimer = Math.max(0, this.activeAlertTimer - stepDt);
     if (this.chaseCooldown > 0) this.chaseCooldown = Math.max(0, this.chaseCooldown - stepDt);

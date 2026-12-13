@@ -638,6 +638,7 @@ export interface WildlifeTickContext {
   elapsed: number;
   worldHours: number;
   totalWorldHours?: number;
+  infiniteStamina?: boolean;
   playerPos: THREE.Vector3;
   localPlayerId?: string;
   remoteTargets?: RemoteWildlifePlayerTarget[];

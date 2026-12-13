@@ -143,10 +143,15 @@ export class AnimalMountSystem {
   private swimEnterLock = false;
   private elapsedAccum = 0;
   private mountBlendTimer = 0;
+  private infiniteStamina = false;
 
   constructor(wildlife: WildlifeManager, callbacks: MountSystemCallbacks) {
     this.wildlife = wildlife;
     this.callbacks = callbacks;
+  }
+
+  public setInfiniteStamina(infinite: boolean): void {
+    this.infiniteStamina = infinite;
   }
 
   public getActiveMountId(): string | null {
@@ -525,6 +530,7 @@ export class AnimalMountSystem {
       inWater,
       slope: slopeNow,
       pullSupportCount: pullTeamCount,
+      infiniteStamina: this.infiniteStamina,
     });
 
     if (staminaRes.justExhausted) {
@@ -620,13 +626,15 @@ export class AnimalMountSystem {
     );
 
     // Jumping with 6-stage animation linkage
+    const hasJumpStamina =
+      this.infiniteStamina ||
+      (!animal.staminaState.exhausted && animal.staminaState.stamina >= 8);
     if (
       input.jump &&
       this.grounded &&
       !inWater &&
       def.canJump &&
-      !animal.staminaState.exhausted &&
-      animal.staminaState.stamina >= 8 &&
+      hasJumpStamina &&
       animal.locomotionCtrl.jumpCooldownTimer <= 0
     ) {
       this.verticalVel = def.jumpStrength;
@@ -635,7 +643,9 @@ export class AnimalMountSystem {
       animal.locomotionCtrl.jumpPhase = 'takeoff';
       animal.locomotionCtrl.jumpTimer = 0;
       animal.locomotionCtrl.jumpVerticalVel = def.jumpStrength;
-      animal.staminaState.stamina = Math.max(0, animal.staminaState.stamina - 6);
+      if (!this.infiniteStamina) {
+        animal.staminaState.stamina = Math.max(0, animal.staminaState.stamina - 6);
+      }
       this.callbacks.onMountJump?.(animal);
     }
 

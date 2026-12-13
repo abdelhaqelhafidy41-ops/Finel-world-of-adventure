@@ -2173,7 +2173,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             >
               {tr.mountedAnimal && (() => {
                 const m = tr.mountedAnimal;
-                const pct = Math.max(0, Math.min(100, (m.stamina / Math.max(1, m.maxStamina)) * 100));
+                const pct = isInfiniteStamina
+                  ? 100
+                  : Math.max(0, Math.min(100, (m.stamina / Math.max(1, m.maxStamina)) * 100));
                 const showSeats = typeof m.seatCapacity === 'number' && m.seatCapacity > 1;
                 const seatsFull =
                   showSeats && (m.seatOccupiedCount ?? 1) >= (m.seatCapacity ?? 1);
@@ -2229,7 +2231,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                               : `${t.mountBagsTag} ${m.cargoUsed}/${m.cargoSlots}`}
                           </span>
                         )}
-                        {m.exhausted && (
+                        {!isInfiniteStamina && m.exhausted && (
                           <span className="px-1.5 py-0.5 rounded bg-[#4a201b] text-[9px] text-[#fca5a5]">
                             {t.mountExhaustedTag}
                           </span>
@@ -2245,11 +2247,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                       <div className="h-1.5 flex-1 rounded-full bg-[#1a2b22] overflow-hidden">
                         <div
                           className={`h-full transition-[width] duration-100 ${
-                            m.exhausted
-                              ? 'bg-[#e05a47]'
-                              : pct < 30
-                                ? 'bg-[#e5a93c]'
-                                : 'bg-[#48b874]'
+                            isInfiniteStamina
+                              ? 'bg-[#48b874]'
+                              : m.exhausted
+                                ? 'bg-[#e05a47]'
+                                : pct < 30
+                                  ? 'bg-[#e5a93c]'
+                                  : 'bg-[#48b874]'
                           }`}
                           style={{ width: `${Math.round(pct)}%` }}
                         />
@@ -2260,7 +2264,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                           isCompact ? 'text-[9px]' : 'text-[10px]'
                         }`}
                       >
-                        {Math.round(m.stamina)}/{Math.round(m.maxStamina)}
+                        {isInfiniteStamina ? '∞' : `${Math.round(m.stamina)}/${Math.round(m.maxStamina)}`}
                       </span>
                     </div>
                   </div>
@@ -2339,10 +2343,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                       <div className="h-1.5 flex-1 rounded-full bg-[#1a2b22] overflow-hidden">
                         <div
                           className={`h-full transition-[width] duration-100 ${
-                            c.teamStaminaPct < 25 ? 'bg-[#e05a47]' : 'bg-[#e5a93c]'
+                            isInfiniteStamina
+                              ? 'bg-[#48b874]'
+                              : c.teamStaminaPct < 25
+                                ? 'bg-[#e05a47]'
+                                : 'bg-[#e5a93c]'
                           }`}
                           style={{
-                            width: `${Math.round(Math.max(0, Math.min(100, c.teamStaminaPct)))}%`,
+                            width: `${isInfiniteStamina ? 100 : Math.round(Math.max(0, Math.min(100, c.teamStaminaPct)))}%`,
                           }}
                         />
                       </div>
@@ -2428,7 +2436,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                           <div className="flex items-center gap-1 shrink-0">
                             {!isVeryCompact && (
                               <span dir="ltr" className="font-mono-num text-[9px] text-[#9cb0a0]">
-                                {Math.round(entry.stamina)}/{Math.round(entry.maxStamina)}
+                                {isInfiniteStamina
+                                  ? '∞'
+                                  : `${Math.round(entry.stamina)}/${Math.round(entry.maxStamina)}`}
                               </span>
                             )}
                             {onTransportAction && (
@@ -2461,7 +2471,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                       </strong>
                     </span>
                     <span dir="ltr" className="font-mono-num text-[9.5px] text-[#9cb0a0] shrink-0">
-                      {Math.round(tr.leashedAnimal.stamina)}/{Math.round(tr.leashedAnimal.maxStamina)}
+                      {isInfiniteStamina
+                        ? '∞'
+                        : `${Math.round(tr.leashedAnimal.stamina)}/${Math.round(tr.leashedAnimal.maxStamina)}`}
                     </span>
                   </div>
                 )

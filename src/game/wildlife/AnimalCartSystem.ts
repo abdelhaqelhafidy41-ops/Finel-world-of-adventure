@@ -688,6 +688,7 @@ export class AnimalCartSystem {
   private readonly dynamicBoxActive: DynamicBoxObstacle[] = [];
   private cartRollAccum = 0;
   private elapsedAccum = 0;
+  private infiniteStamina = false;
 
   constructor(
     scene: THREE.Scene,
@@ -697,6 +698,10 @@ export class AnimalCartSystem {
     this.scene = scene;
     this.wildlife = wildlife;
     this.callbacks = callbacks;
+  }
+
+  public setInfiniteStamina(infinite: boolean): void {
+    this.infiniteStamina = infinite;
   }
 
   public getCarts(): readonly WorldCartEntity[] {
@@ -1453,6 +1458,7 @@ export class AnimalCartSystem {
             inWater,
             slope: cartSlope,
             pullSupportCount: pullers.length,
+            infiniteStamina: this.infiniteStamina,
           });
           teamMinSpeed = Math.min(teamMinSpeed, mod.effectiveSpeed);
           teamTurnSpeed = Math.min(teamTurnSpeed, mod.effectiveTurnSpeed);
@@ -1924,6 +1930,7 @@ export class AnimalCartSystem {
             inWater: false,
             slope: 0,
             pullSupportCount: pullers.length,
+            infiniteStamina: this.infiniteStamina,
           });
           puller.syncTransportVisuals(clampedDt, this.elapsedAccum, pCols, loadFraction, 'near');
         }

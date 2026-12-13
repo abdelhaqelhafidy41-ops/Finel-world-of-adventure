@@ -1,4 +1,5 @@
 import type { AnimalSpecies } from './wildlifeTypes';
+import type { WorldType } from '../save/saveTypes';
 import { getAnimalDefinition } from './AnimalDefinitions';
 
 export interface AnimalStaminaState {
@@ -20,6 +21,7 @@ export interface AnimalMovementStepInput {
   inWater: boolean;
   slope: number;
   pullSupportCount: number;
+  infiniteStamina?: boolean;
 }
 
 export interface AnimalMovementModifiers {
@@ -32,6 +34,10 @@ export interface AnimalMovementModifiers {
   justRecovered: boolean;
 }
 
+export function isAnimalStaminaUnlimited(worldType?: WorldType | null): boolean {
+  return worldType === 'creative';
+}
+
 export function createInitialAnimalStamina(species: AnimalSpecies): AnimalStaminaState {
   const def = getAnimalDefinition(species);
   return {
@@ -41,6 +47,26 @@ export function createInitialAnimalStamina(species: AnimalSpecies): AnimalStamin
   };
 }
 
+export function syncAnimalStaminaForMode(
+  st: AnimalStaminaState,
+  species: AnimalSpecies,
+  infiniteStamina: boolean,
+): void {
+  const def = getAnimalDefinition(species);
+  if (!Number.isFinite(st.maxStamina) || st.maxStamina <= 0 || st.maxStamina !== def.maxStamina) {
+    st.maxStamina = def.maxStamina;
+  }
+  if (infiniteStamina) {
+    st.stamina = st.maxStamina;
+    st.exhausted = false;
+  } else if (!Number.isFinite(st.stamina)) {
+    st.stamina = st.maxStamina;
+    st.exhausted = false;
+  } else {
+    st.stamina = Math.max(0, Math.min(st.maxStamina, st.stamina));
+  }
+}
+
 /**
  * Pure independent animal stamina simulation.
  * Never touches or depends on player stamina!
@@ -48,12 +74,13 @@ export function createInitialAnimalStamina(species: AnimalSpecies): AnimalStamin
 export function stepAnimalStamina(input: AnimalMovementStepInput): AnimalMovementModifiers {
   const def = getAnimalDefinition(input.species);
   const st = input.staminaState;
-  if (st.maxStamina <= 0) {
+  if (!Number.isFinite(st.maxStamina) || st.maxStamina <= 0) {
     st.maxStamina = def.maxStamina;
   }
 
   const dt = Math.max(0, Math.min(0.25, input.dt));
   const wasExhausted = st.exhausted;
+  const isInfinite = Boolean(input.infiniteStamina);
 
   // Compute load factor from cargo & cart pulling shared across pulling team
   const teamDiv = Math.max(1, input.pullSupportCount);
@@ -63,39 +90,49 @@ export function stepAnimalStamina(input: AnimalMovementStepInput): AnimalMovemen
   const packWeight = Math.max(0, Math.min(1, input.packLoadFraction)) * 0.14;
   const loadPenalty = Math.min(0.45, effectiveCartWeight + packWeight);
 
-  const allowSprint =
-    input.wantsSprint &&
-    input.isMoving &&
-    !st.exhausted &&
-    st.stamina > 0.5;
-
-  if (allowSprint) {
-    const haulExtra = input.isPullingCart
-      ? (def.cartPullDrainPerSec * (1 + input.cartLoadFraction * 0.7)) / teamDiv
-      : 0;
-    const riderExtra = input.hasRider ? 1.5 : 0;
-    const waterExtra = input.inWater ? 6.0 : 0;
-    const drain = (def.sprintDrainPerSec + haulExtra + riderExtra + waterExtra) * dt;
-    st.stamina = Math.max(0, st.stamina - drain);
-    if (st.stamina <= 0.05) {
-      st.stamina = 0;
-      st.exhausted = true;
-    }
+  let allowSprint: boolean;
+  if (isInfinite) {
+    st.stamina = st.maxStamina;
+    st.exhausted = false;
+    allowSprint = input.wantsSprint && input.isMoving;
   } else {
-    // Active haul drains modest stamina if overloaded; otherwise walks regenerate gently
-    const activeCartDrain =
-      input.isMoving && input.isPullingCart
-        ? ((def.cartPullDrainPerSec * (0.45 + input.cartLoadFraction * 0.65)) / teamDiv) * dt
-        : 0;
-    const regenRate = input.isMoving ? def.staminaRegenWalk : def.staminaRegenIdle;
-    const next = st.stamina + (regenRate * dt) - activeCartDrain;
-    st.stamina = Math.max(0, Math.min(st.maxStamina, next));
-    if (st.stamina <= 0.05 && activeCartDrain > 0) {
-      st.stamina = 0;
-      st.exhausted = true;
+    if (!Number.isFinite(st.stamina)) {
+      st.stamina = st.maxStamina;
     }
-    if (st.exhausted && st.stamina >= st.maxStamina * def.exhaustedRecoveryFraction) {
-      st.exhausted = false;
+    allowSprint =
+      input.wantsSprint &&
+      input.isMoving &&
+      !st.exhausted &&
+      st.stamina > 0.5;
+
+    if (allowSprint) {
+      const haulExtra = input.isPullingCart
+        ? (def.cartPullDrainPerSec * (1 + input.cartLoadFraction * 0.7)) / teamDiv
+        : 0;
+      const riderExtra = input.hasRider ? 1.5 : 0;
+      const waterExtra = input.inWater ? 6.0 : 0;
+      const drain = (def.sprintDrainPerSec + haulExtra + riderExtra + waterExtra) * dt;
+      st.stamina = Math.max(0, st.stamina - drain);
+      if (st.stamina <= 0.05) {
+        st.stamina = 0;
+        st.exhausted = true;
+      }
+    } else {
+      // Active haul drains modest stamina if overloaded; otherwise walks and resting regenerate smoothly
+      const activeCartDrain =
+        input.isMoving && input.isPullingCart
+          ? ((def.cartPullDrainPerSec * (0.45 + input.cartLoadFraction * 0.65)) / teamDiv) * dt
+          : 0;
+      const regenRate = input.isMoving ? def.staminaRegenWalk : def.staminaRegenIdle;
+      const next = st.stamina + (regenRate * dt) - activeCartDrain;
+      st.stamina = Math.max(0, Math.min(st.maxStamina, next));
+      if (st.stamina <= 0.05 && activeCartDrain > 0) {
+        st.stamina = 0;
+        st.exhausted = true;
+      }
+      if (st.exhausted && st.stamina >= st.maxStamina * def.exhaustedRecoveryFraction) {
+        st.exhausted = false;
+      }
     }
   }
 
@@ -107,7 +144,7 @@ export function stepAnimalStamina(input: AnimalMovementStepInput): AnimalMovemen
   }
 
   if (st.exhausted) {
-    baseSpeed = Math.min(baseSpeed, def.walkSpeed * 0.62);
+    baseSpeed = Math.min(baseSpeed, def.walkSpeed * 0.72);
   }
 
   // Slope penalty on steep climbs (capped)
@@ -116,7 +153,7 @@ export function stepAnimalStamina(input: AnimalMovementStepInput): AnimalMovemen
   const effectiveSpeed = Math.max(0.9, baseSpeed * (1 - loadPenalty) * slopeFactor * waterFactor);
 
   const effectiveAcceleration =
-    def.acceleration * (st.exhausted ? 0.55 : 1 - loadPenalty * 0.45);
+    def.acceleration * (st.exhausted ? 0.62 : 1 - loadPenalty * 0.45);
   const effectiveTurnSpeed =
     def.turnSpeed * (input.isPullingCart ? 0.72 : 1 - loadPenalty * 0.25);
 
@@ -140,7 +177,8 @@ export function applyFeedingStaminaBoost(
   boostFraction = 0.45,
 ): void {
   const def = getAnimalDefinition(species);
-  if (st.maxStamina <= 0) st.maxStamina = def.maxStamina;
+  if (!Number.isFinite(st.maxStamina) || st.maxStamina <= 0) st.maxStamina = def.maxStamina;
+  if (!Number.isFinite(st.stamina)) st.stamina = st.maxStamina;
   st.stamina = Math.min(st.maxStamina, st.stamina + st.maxStamina * boostFraction);
   if (st.stamina >= st.maxStamina * def.exhaustedRecoveryFraction) {
     st.exhausted = false;

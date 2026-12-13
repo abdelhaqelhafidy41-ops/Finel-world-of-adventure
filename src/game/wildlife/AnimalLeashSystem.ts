@@ -120,6 +120,7 @@ export class AnimalLeashSystem {
 
   private maxPlayerLeashes = DEFAULT_MAX_PLAYER_LEASHES;
   private lowEndLodMode = false;
+  private infiniteStamina = false;
   private frameCounter = 0;
   private elapsedAccum = 0;
   private leashSeq = 0;
@@ -161,6 +162,10 @@ export class AnimalLeashSystem {
 
   public setLowEndLodMode(lowEnd: boolean): void {
     this.lowEndLodMode = lowEnd;
+  }
+
+  public setInfiniteStamina(infinite: boolean): void {
+    this.infiniteStamina = infinite;
   }
 
   public getMaxPlayerLeashes(): number {
@@ -1340,6 +1345,7 @@ export class AnimalLeashSystem {
       inWater,
       slope,
       pullSupportCount: 1,
+      infiniteStamina: this.infiniteStamina,
     });
 
     const prevYaw = animal.yaw;

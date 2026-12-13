@@ -184,7 +184,10 @@ import {
 } from '../world/WorldEntityRegistry';
 import { worldToChunkCoords } from '../world/ChunkManager';
 import { ENEMY_ARCHETYPES } from '../combat/EnemyController';
-import { STAMINA_CONFIG_VERSION } from '../player/staminaConfig';
+import {
+  isInfiniteStaminaMode,
+  STAMINA_CONFIG_VERSION,
+} from '../player/staminaConfig';
 import { SaveManager, generateWorldId, type SaveSourceState } from '../save/SaveManager';
 import { LoadManager } from '../save/LoadManager';
 import type {
@@ -7994,6 +7997,7 @@ export class GameEngine {
           this.activeDifficulty,
           this.activeWorldType,
         );
+        this.syncAnimalStaminaMode();
       }
       if (snap.worldSettingsPermission) {
         this.worldSettingsPermission = snap.worldSettingsPermission;
@@ -9129,6 +9133,7 @@ export class GameEngine {
     this.unsavedTimer = 0;
 
     this.controller.setGameplayModifiers(this.activeDifficulty, this.activeWorldType);
+    this.syncAnimalStaminaMode();
 
     this.isSleeping = false;
     this.sleepTimer = 0;
@@ -9555,6 +9560,7 @@ export class GameEngine {
       this.unsavedTimer = 0;
 
       this.controller.setGameplayModifiers(options.difficulty, options.worldType);
+      this.syncAnimalStaminaMode();
 
       this.dialogueEngine.quests.reset();
       this.dialogueEngine.restoreFlags([]);
@@ -9784,6 +9790,7 @@ export class GameEngine {
     this.activeWorldType = resolvedWorldType;
     this.activeDifficulty = resolvedDifficulty;
     this.controller.setGameplayModifiers(resolvedDifficulty, resolvedWorldType);
+    this.syncAnimalStaminaMode();
 
     if (saved) {
       this.playTimeSeconds = saved.meta.playTimeSeconds;
@@ -10460,6 +10467,7 @@ export class GameEngine {
       this.activeDifficulty,
       this.activeWorldType,
     );
+    this.syncAnimalStaminaMode();
     this.graphicsManager?.setDynamicQualityEnabled(ext.dynamicQuality);
     this.setWorldGenDebugEnabled(
       import.meta.env?.DEV ? Boolean(ext.gameplay.showWorldGenDebug) : false,
@@ -14183,6 +14191,15 @@ export class GameEngine {
       },
     });
     this.syncWildlifeNameplateOptions();
+    this.syncAnimalStaminaMode();
+  }
+
+  private syncAnimalStaminaMode(): void {
+    const unlimited = isInfiniteStaminaMode(this.activeWorldType);
+    this.world?.wildlife.setInfiniteStamina(unlimited);
+    this.animalMountSystem?.setInfiniteStamina(unlimited);
+    this.animalCartSystem?.setInfiniteStamina(unlimited);
+    this.animalLeashSystem?.setInfiniteStamina(unlimited);
   }
 
   private disposeTransportSystems(): void {
@@ -17474,7 +17491,9 @@ export class GameEngine {
           ? 'young'
           : nearAnimal.ownershipState === 'wild'
             ? `${nearAnimal.tameProgress}/${def.tameFeedsRequired}`
-            : `${Math.round(nearAnimal.staminaState.stamina)}%`;
+            : isInfiniteStaminaMode(this.activeWorldType)
+              ? '∞'
+              : `${Math.round((nearAnimal.staminaState.stamina / Math.max(1, nearAnimal.staminaState.maxStamina)) * 100)}%`;
       nearbySeatOccupied = nearAnimal.getOccupiedSeatCount();
       nearbySeatCapacity = nearAnimal.getSeatCapacity();
       nearbyTargetFull = nearAnimal.isSeatFull();

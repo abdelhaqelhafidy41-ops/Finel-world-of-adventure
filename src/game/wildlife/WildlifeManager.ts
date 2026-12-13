@@ -80,7 +80,11 @@ import {
   canAnimalInteract,
   getAnimalDefinition,
 } from './AnimalDefinitions';
-import { createInitialAnimalStamina, type AnimalStaminaState } from './AnimalStaminaSystem';
+import {
+  createInitialAnimalStamina,
+  syncAnimalStaminaForMode,
+  type AnimalStaminaState,
+} from './AnimalStaminaSystem';
 import {
   AnimalRigPool,
   createWildlifeSharedAssets,
@@ -569,6 +573,7 @@ export class WildlifeManager {
   private maxActiveRigs = MAX_ACTIVE_RIGS;
   private shadowsEnabled = true;
   private farPause = false;
+  private infiniteStamina = false;
   private visibleAnimalCount = 0;
   private networkRemoteControlled = false;
   private remoteTargets: RemoteWildlifePlayerTarget[] = [];
@@ -1897,6 +1902,26 @@ export class WildlifeManager {
     this.simThrottleScale = profile.simThrottleScale;
   }
 
+  public setInfiniteStamina(infinite: boolean): void {
+    this.infiniteStamina = infinite;
+    this.tickCtx.infiniteStamina = infinite;
+    for (let i = 0; i < this.animals.length; i++) {
+      const a = this.animals[i];
+      if (a.isDead) continue;
+      syncAnimalStaminaForMode(a.staminaState, a.species, infinite);
+      if (infinite && a.behaviorState === 'exhausted') {
+        a.behaviorState =
+          a.getOccupiedSeatCount() > 0 || a.riderPlayerId !== null
+            ? 'mounted'
+            : a.cartId !== null
+              ? 'pulling_cart'
+              : a.leaderPlayerId !== null
+                ? 'led'
+                : 'idle';
+      }
+    }
+  }
+
   public getAnimalById(id: string): Animal | undefined {
     for (let i = 0; i < this.animals.length; i++) {
       if (this.animals[i].id === id) return this.animals[i];
@@ -2034,10 +2059,12 @@ export class WildlifeManager {
     animal.staminaState = {
       ...baseStamina,
       stamina:
-        typeof snap.stamina === 'number' && Number.isFinite(snap.stamina)
-          ? Math.max(0, Math.min(baseStamina.maxStamina, snap.stamina))
-          : baseStamina.maxStamina,
-      exhausted: Boolean(snap.exhausted),
+        this.infiniteStamina
+          ? baseStamina.maxStamina
+          : typeof snap.stamina === 'number' && Number.isFinite(snap.stamina)
+            ? Math.max(0, Math.min(baseStamina.maxStamina, snap.stamina))
+            : baseStamina.maxStamina,
+      exhausted: this.infiniteStamina ? false : Boolean(snap.exhausted),
     };
 
     if (Array.isArray(snap.packInventory) && animal.packInventory.length > 0) {
@@ -2107,6 +2134,7 @@ export class WildlifeManager {
     ctx.elapsed = elapsed;
     ctx.worldHours = worldHours;
     ctx.totalWorldHours = totalWorldHours;
+    ctx.infiniteStamina = this.infiniteStamina;
     ctx.playerPos = playerPos;
     ctx.isNearPlayer = false;
     ctx.queryCollidersNear = queryCollidersNear;
