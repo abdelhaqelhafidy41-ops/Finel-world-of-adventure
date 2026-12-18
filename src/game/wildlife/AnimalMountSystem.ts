@@ -466,6 +466,16 @@ export class AnimalMountSystem {
       const horizSpeed = Math.hypot(animal.velocity.x, animal.velocity.z);
       const gSurf = groundHeightAt(animal.position.x, animal.position.z);
       const inWater = animal.position.y < WATER_LEVEL - 0.14 || gSurf < WATER_LEVEL - 0.45;
+      if (
+        (animal.species === 'camel' || animal.species === 'dromedary') &&
+        animal.rig &&
+        (animal.altitude <= 0.1 || inWater)
+      ) {
+        const camelStep = animal.rig.consumePendingStepEvent();
+        if (camelStep !== null && horizSpeed > 0.25) {
+          this.callbacks.onMountStep?.(animal, camelStep !== 'walk', inWater);
+        }
+      }
       return {
         seatIndex,
         role,
@@ -770,9 +780,10 @@ export class AnimalMountSystem {
 
     animal.behaviorState = animal.staminaState.exhausted ? 'exhausted' : 'mounted';
 
-    // Hoof / step audio cadence
+    // Hoof / step audio cadence (non-horse mounts keep existing distance cadence; horses use AnimalRig phase below)
     const horizSpeed = Math.hypot(animal.velocity.x, animal.velocity.z);
-    if (horizSpeed > 0.9 && (this.grounded || animal.blackboard.inWater)) {
+    const isCamel = animal.species === 'camel' || animal.species === 'dromedary';
+    if (animal.species !== 'horse' && !isCamel && horizSpeed > 0.9 && (this.grounded || animal.blackboard.inWater)) {
       this.stepAccum += horizSpeed * clampedDt;
       const stride = (1.65 * animal.scale) / (staminaRes.canSprint ? 1.25 : 1.0);
       if (this.stepAccum >= stride) {
@@ -783,6 +794,45 @@ export class AnimalMountSystem {
 
     // Synchronize animal rig BEFORE computing seat world position (zero 1-frame saddle lag!)
     animal.syncTransportVisuals(clampedDt, this.elapsedAccum, postColliders, cartLoadFraction, 'near');
+
+    if (animal.species === 'horse' && (this.grounded || animal.blackboard.inWater)) {
+      if (animal.rig) {
+        const horseStep = animal.rig.consumePendingStepEvent();
+        if (horseStep !== null && horizSpeed > 0.25) {
+          this.callbacks.onMountStep?.(
+            animal,
+            horseStep === 'gallop',
+            animal.blackboard.inWater,
+          );
+        }
+      } else if (horizSpeed > 0.9) {
+        this.stepAccum += horizSpeed * clampedDt;
+        const stride = 2.35 * animal.scale;
+        if (this.stepAccum >= stride) {
+          this.stepAccum %= stride;
+          this.callbacks.onMountStep?.(animal, staminaRes.canSprint, animal.blackboard.inWater);
+        }
+      }
+    }
+    if (isCamel && (this.grounded || animal.blackboard.inWater)) {
+      if (animal.rig) {
+        const camelStep = animal.rig.consumePendingStepEvent();
+        if (camelStep !== null && horizSpeed > 0.25) {
+          this.callbacks.onMountStep?.(
+            animal,
+            camelStep !== 'walk',
+            animal.blackboard.inWater,
+          );
+        }
+      } else if (horizSpeed > 0.9) {
+        this.stepAccum += horizSpeed * clampedDt;
+        const stride = 1.2 * animal.scale;
+        if (this.stepAccum >= stride) {
+          this.stepAccum %= stride;
+          this.callbacks.onMountStep?.(animal, staminaRes.canSprint, animal.blackboard.inWater);
+        }
+      }
+    }
 
     // Compute exact rider seat point from rig anchor or AnimalDefinition mountOffset
     animal.getSeatWorldPosition(seatIndex, _saddleVec);

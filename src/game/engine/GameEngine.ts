@@ -6515,8 +6515,12 @@ export class GameEngine {
           this.emitHud();
         }
       },
-      onAnimalVocalize: (_animalId, species, behaviorState, x, y, z) => {
-        this.sound.playAnimalVocalize(species, behaviorState, { x, y, z });
+      onAnimalVocalize: (animalId, species, behaviorState, x, y, z) => {
+        this.sound.playAnimalVocalize(species, behaviorState, { x, y, z }, {
+          animalId,
+          important: behaviorState === 'chase' || behaviorState === 'alert',
+          dedupKey: `${behaviorState}:${Math.round(x * 0.5)}:${Math.round(z * 0.5)}`,
+        });
       },
       onAnimalStep: (animalId, species, gait, x, y, z, inWater) => {
         const surface = this.world
@@ -6609,7 +6613,11 @@ export class GameEngine {
         if (!dog || dog.isDead || !enemyInfo || enemyInfo.isDead) return false;
         if (this.multiplayerSessionActive) {
           if (!this.isLocalMultiplayerHost()) return false;
-          this.sound.playAnimalVocalize('dog', 'chase', dog.position);
+          this.sound.playAnimalVocalize('dog', 'chase', dog.position, {
+            animalId,
+            important: false,
+            dedupKey: `combat:${enemyId}`,
+          });
           this.sound.playHitImpact(false, { position: { x: enemyInfo.x, y: enemyInfo.y + 0.9, z: enemyInfo.z } });
           this.combat.spawnHitSparks(enemyInfo.x, enemyInfo.y + 0.9, enemyInfo.z, 4);
           this.multiplayerService?.sendGameEvent('COMPANION_COMBAT_HIT', {
@@ -6630,7 +6638,11 @@ export class GameEngine {
           dog.position,
         );
         if (res?.applied) {
-          this.sound.playAnimalVocalize('dog', 'chase', dog.position);
+          this.sound.playAnimalVocalize('dog', 'chase', dog.position, {
+            animalId,
+            important: false,
+            dedupKey: `combat:${enemyId}`,
+          });
           this.emitHud();
           return true;
         }
@@ -6652,7 +6664,11 @@ export class GameEngine {
         }
         if (this.multiplayerSessionActive) {
           if (!this.isLocalMultiplayerHost()) return false;
-          this.sound.playAnimalVocalize('dog', 'chase', attacker.position);
+          this.sound.playAnimalVocalize('dog', 'chase', attacker.position, {
+            animalId: attackerAnimalId,
+            important: false,
+            dedupKey: `combat:${targetAnimalId}`,
+          });
           this.sound.playHitImpact(false, { position: target.position });
           this.combat?.spawnHitSparks(target.position.x, target.position.y + 0.65, target.position.z, 4);
           this.multiplayerService?.sendGameEvent('COMPANION_COMBAT_HIT', {
@@ -6674,7 +6690,11 @@ export class GameEngine {
           `animal:${attackerAnimalId}`,
         );
         if (res.hit) {
-          this.sound.playAnimalVocalize('dog', 'chase', attacker.position);
+          this.sound.playAnimalVocalize('dog', 'chase', attacker.position, {
+            animalId: attackerAnimalId,
+            important: false,
+            dedupKey: `combat:${targetAnimalId}`,
+          });
           this.sound.playHitImpact(false, { position: target.position });
           this.combat?.spawnHitSparks(target.position.x, target.position.y + 0.65, target.position.z, 4);
           this.emitHud();
@@ -14373,6 +14393,48 @@ export class GameEngine {
       debugContactOut: debugContacts,
       getCategory,
       onMountStep: (animal, sprinting, inWater) => {
+        if (animal.species === 'horse') {
+          const surface = this.world
+            ? this.world.detectFootstepSurfaceAt(
+                animal.position.x,
+                animal.position.y,
+                animal.position.z,
+                inWater,
+              )
+            : inWater
+              ? 'water'
+              : 'grass';
+          this.sound.playAnimalStep(
+            animal.position,
+            'horse',
+            sprinting ? 'gallop' : 'walk',
+            surface,
+            inWater,
+            animal.id,
+          );
+          return;
+        }
+        if (animal.species === 'camel' || animal.species === 'dromedary') {
+          const surface = this.world
+            ? this.world.detectFootstepSurfaceAt(
+                animal.position.x,
+                animal.position.y,
+                animal.position.z,
+                inWater,
+              )
+            : inWater
+              ? 'water'
+              : 'grass';
+          this.sound.playAnimalStep(
+            animal.position,
+            animal.species,
+            sprinting ? 'run' : 'walk',
+            surface,
+            inWater,
+            animal.id,
+          );
+          return;
+        }
         this.sound.playAnimalHoofStep(animal.position, sprinting, inWater);
       },
       onMountJump: (animal) => {
@@ -16266,7 +16328,11 @@ export class GameEngine {
       });
     }
 
-    this.sound.playAnimalVocalize('dog', command === 'attack_target' ? 'chase' : 'idle', dog.position);
+    this.sound.playAnimalVocalize('dog', command === 'attack_target' ? 'chase' : 'idle', dog.position, {
+      animalId: dog.id,
+      important: true,
+      dedupKey: `cmd:${command}`,
+    });
     this.hasUnsavedProgress = true;
     this.callbacks.onWorldNotice(
       t.dogCommandUpdatedNotice(this.getLocalizedAnimalName(dog), stateLabel),

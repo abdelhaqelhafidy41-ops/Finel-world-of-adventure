@@ -363,7 +363,7 @@ export const AUDIO_CUE_REGISTRY: Record<AudioCueId, AudioCueDefinition> = {
   animal_run: def('animal_run', 'footstep', 'LOW', { variantCount: 4, baseGain: 0.13, minIntervalMs: 100, maxDistance: 30 }),
   animal_eat: def('animal_eat', 'environment', 'LOW', { variantCount: 2, baseGain: 0.14, bus: 'effects', minIntervalMs: 400, refDistance: 3.0, maxDistance: 26, rolloff: 0.14 }),
   animal_horse_snort: def('animal_horse_snort', 'environment', 'LOW', { variantCount: 2, baseGain: 0.14, bus: 'effects', minIntervalMs: 1800, refDistance: 3.5, maxDistance: 38, rolloff: 0.12 }),
-  animal_horse_gallop: def('animal_horse_gallop', 'footstep', 'LOW', { variantCount: 2, baseGain: 0.135, minIntervalMs: 260, maxDistance: 38 }),
+  animal_horse_gallop: def('animal_horse_gallop', 'footstep', 'MEDIUM', { variantCount: 6, baseGain: 0.17, minIntervalMs: 110, maxDistance: 38 }),
   animal_donkey_breath: def('animal_donkey_breath', 'environment', 'LOW', { variantCount: 2, baseGain: 0.12, bus: 'ambient', minIntervalMs: 2800, refDistance: 3.5, maxDistance: 34, rolloff: 0.12 }),
   animal_leash_attach: def('animal_leash_attach', 'building', 'MEDIUM', { variantCount: 3, baseGain: 0.18, minIntervalMs: 120, maxDistance: 24 }),
   animal_hitch: def('animal_hitch', 'building', 'MEDIUM', { variantCount: 3, baseGain: 0.21, minIntervalMs: 140, maxDistance: 30 }),
@@ -419,10 +419,14 @@ export const AUDIO_SAMPLE_ASSETS: Partial<Record<AudioCueId, AudioCueSampleConfi
     ],
   },
   animal_horse_gallop: {
-    sampleGain: 1.6,
+    sampleGain: 1.75,
     variants: [
-      { path: 'animals/Horse gallop.mp3', maxDurationSec: 1.6, fadeOutSec: 0.2, randomSlice: true },
-      { path: 'animals/horse-fast-gallop.wav', maxDurationSec: 1.6, fadeOutSec: 0.2, randomSlice: true },
+      { path: 'animals/Horse gallop.mp3', startOffsetSec: 2.45, maxDurationSec: 0.14, fadeOutSec: 0.04, gainScale: 1.0 },
+      { path: 'animals/horse-fast-gallop.wav', startOffsetSec: 0.78, maxDurationSec: 0.14, fadeOutSec: 0.04, gainScale: 0.82 },
+      { path: 'animals/Horse gallop.mp3', startOffsetSec: 3.40, maxDurationSec: 0.14, fadeOutSec: 0.04, gainScale: 0.96 },
+      { path: 'animals/horse-fast-gallop.wav', startOffsetSec: 2.32, maxDurationSec: 0.14, fadeOutSec: 0.04, gainScale: 0.90 },
+      { path: 'animals/Horse gallop.mp3', startOffsetSec: 3.87, maxDurationSec: 0.14, fadeOutSec: 0.04, gainScale: 0.98 },
+      { path: 'animals/horse-fast-gallop.wav', startOffsetSec: 1.80, maxDurationSec: 0.14, fadeOutSec: 0.04, gainScale: 1.05 },
     ],
   },
 

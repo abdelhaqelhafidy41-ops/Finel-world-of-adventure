@@ -107,6 +107,15 @@ export class AudioVoiceScheduler {
     return slot;
   }
 
+  public releaseSlot(slotId: number): void {
+    for (let i = this.active.length - 1; i >= 0; i--) {
+      if (this.active[i].id === slotId) {
+        this.active.splice(i, 1);
+        return;
+      }
+    }
+  }
+
   public clear(): void {
     this.active.length = 0;
     this.lastTriggeredAt.clear();
@@ -180,6 +189,21 @@ export class SoundEngine {
   // Voice & variation coordination
   private readonly voiceScheduler = new AudioVoiceScheduler(14);
   private readonly variationTracker = new VariationTracker();
+
+  // Dog-only bark cooldown, event deduplication, and nearby-group stagger state
+  private static readonly DOG_BARK_MIN_INTERVAL_MS = 4000;
+  private static readonly DOG_BARK_IMPORTANT_INTERVAL_MS = 2500;
+  private static readonly DOG_BARK_EVENT_DEDUP_MS = 900;
+  private static readonly DOG_BARK_GROUP_COOLDOWN_MS = 2200;
+  private static readonly DOG_BARK_GROUP_RADIUS_SQ = 24 * 24;
+  private static readonly DOG_BARK_STAGGER_MIN_MS = 450;
+  private static readonly DOG_BARK_STAGGER_JITTER_MS = 950;
+  private static readonly DOG_BARK_MAX_PENDING = 6;
+  private static readonly DOG_BARK_MAX_TRACKED = 128;
+  private readonly dogLastBarkAtMs = new Map<string, number>();
+  private readonly dogLastEventKey = new Map<string, { key: string; atMs: number }>();
+  private readonly recentDogBarks: Array<{ animalId: string; x: number; y: number; z: number; atMs: number }> = [];
+  private readonly pendingDogBarkTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
 
   // Listener state for automatic 3D attenuation/panning
   private listenerX = 0;
@@ -1202,6 +1226,7 @@ export class SoundEngine {
     };
     src.onended = () => {
       slot.onPreempt = undefined;
+      this.voiceScheduler.releaseSlot(slot.id);
       cleanup();
     };
 
@@ -1292,7 +1317,8 @@ export class SoundEngine {
     if (cueId.startsWith('wildlife_')) return 480;
     if (cueId === 'animal_eat') return 520;
     if (cueId === 'animal_horse_snort' || cueId === 'animal_donkey_breath') return 650;
-    if (cueId === 'animal_horse_gallop') return 700;
+    if (cueId === 'animal_horse_gallop') return 160;
+    if (cueId === 'animal_hoof_step') return 110;
     if (cueId === 'animal_walk' || cueId === 'animal_run' || cueId === 'animal_land') return 300;
     if (cueId === 'chest_open' || cueId === 'door_open' || cueId === 'door_close') return 320;
     if (cueId === 'pickup_quest' || cueId === 'enemy_death' || cueId === 'player_death') return 320;
@@ -1732,6 +1758,72 @@ export class SoundEngine {
       return;
     }
 
+    if (species === 'horse') {
+      const horseSurfacePitch: Record<FootstepSurface, number> = {
+        grass: 1.0,
+        dirt: 0.96,
+        sand: 0.89,
+        stone: 1.1,
+        wood: 1.05,
+        snow: 0.9,
+        water: 0.86,
+      };
+      const horseSurfaceGain: Record<FootstepSurface, number> = {
+        grass: 0.94,
+        dirt: 0.98,
+        sand: 0.82,
+        stone: 1.08,
+        wood: 1.04,
+        snow: 0.84,
+        water: 0.95,
+      };
+      if (gait === 'walk') {
+        this.playCue('animal_hoof_step', {
+          position: pos,
+          intensity: 0.72 * horseSurfaceGain[surface] * volScale,
+          pitchScale: 0.88 * horseSurfacePitch[surface],
+          cooldownKey: `animal_horse_walk:${keySuffix}`,
+        });
+      } else {
+        this.playCue('animal_horse_gallop', {
+          position: pos,
+          intensity: 0.98 * horseSurfaceGain[surface] * volScale,
+          pitchScale: 1.02 * horseSurfacePitch[surface],
+          cooldownKey: `animal_gallop:${keySuffix}`,
+        });
+      }
+      return;
+    }
+
+    if (species === 'camel' || species === 'dromedary') {
+      const camelSurfacePitch: Record<FootstepSurface, number> = {
+        grass: 1.0,
+        dirt: 0.96,
+        sand: 0.88,
+        stone: 1.08,
+        wood: 1.04,
+        snow: 0.9,
+        water: 0.86,
+      };
+      const camelSurfaceGain: Record<FootstepSurface, number> = {
+        grass: 0.9,
+        dirt: 0.96,
+        sand: 0.84,
+        stone: 1.04,
+        wood: 1.0,
+        snow: 0.84,
+        water: 0.92,
+      };
+      const isRun = gait !== 'walk';
+      this.playCue('animal_horse_gallop', {
+        position: pos,
+        intensity: (isRun ? 0.9 : 0.72) * camelSurfaceGain[surface] * volScale,
+        pitchScale: (isRun ? 0.88 : 0.8) * camelSurfacePitch[surface],
+        cooldownKey: `animal_camel_step:${keySuffix}`,
+      });
+      return;
+    }
+
     if (gait === 'gallop' && isEquine) {
       this.playCue('animal_horse_gallop', {
         position: pos,
@@ -1864,10 +1956,140 @@ export class SoundEngine {
     });
   }
 
+  private playControlledDogBark(
+    pos: SpatialAudioPosition,
+    aggressive: boolean,
+    options?: {
+      animalId?: string;
+      important?: boolean;
+      dedupKey?: string;
+    },
+    isStaggeredRetry = false,
+  ): void {
+    if (this.muted || !this.soundEffectsEnabled || this.effectsVolume <= 0.001) return;
+
+    const maxDist = resolveSoundCue('wildlife_dog_bark')?.maxDistance ?? 54;
+    const lx = pos.x - this.listenerX;
+    const ly = (pos.y ?? 0) - this.listenerY;
+    const lz = pos.z - this.listenerZ;
+    if (lx * lx + ly * ly + lz * lz > maxDist * maxDist) return;
+
+    const nowMs = Date.now();
+    const dogKey =
+      options?.animalId ??
+      `dog_anon_${Math.round(pos.x * 0.5)}_${Math.round(pos.z * 0.5)}`;
+    const important = Boolean(options?.important);
+
+    // Prune expired group-bark entries
+    for (let i = this.recentDogBarks.length - 1; i >= 0; i--) {
+      if (nowMs - this.recentDogBarks[i].atMs >= SoundEngine.DOG_BARK_GROUP_COOLDOWN_MS) {
+        this.recentDogBarks.splice(i, 1);
+      }
+    }
+
+    // Event deduplication (same event emitted by multiple systems inside a short window)
+    if (!isStaggeredRetry && options?.dedupKey) {
+      const prevEv = this.dogLastEventKey.get(dogKey);
+      if (
+        prevEv &&
+        prevEv.key === options.dedupKey &&
+        nowMs - prevEv.atMs < SoundEngine.DOG_BARK_EVENT_DEDUP_MS
+      ) {
+        return;
+      }
+      this.dogLastEventKey.set(dogKey, { key: options.dedupKey, atMs: nowMs });
+    }
+
+    // Per-dog cooldown (4.0s normal; 2.5s only for genuinely important alert/target/command events)
+    const minDogIntervalMs = important
+      ? SoundEngine.DOG_BARK_IMPORTANT_INTERVAL_MS
+      : SoundEngine.DOG_BARK_MIN_INTERVAL_MS;
+    const lastDogBark = this.dogLastBarkAtMs.get(dogKey) ?? -Infinity;
+    if (nowMs - lastDogBark < minDogIntervalMs) return;
+
+    // Nearby-dog group debounce & natural stagger
+    let mostRecentNearbyMs = -Infinity;
+    for (let i = 0; i < this.recentDogBarks.length; i++) {
+      const entry = this.recentDogBarks[i];
+      if (entry.animalId === dogKey) continue;
+      const dx = pos.x - entry.x;
+      const dy = (pos.y ?? 0) - entry.y;
+      const dz = pos.z - entry.z;
+      if (dx * dx + dy * dy + dz * dz <= SoundEngine.DOG_BARK_GROUP_RADIUS_SQ) {
+        if (entry.atMs > mostRecentNearbyMs) {
+          mostRecentNearbyMs = entry.atMs;
+        }
+      }
+    }
+
+    if (mostRecentNearbyMs > -Infinity) {
+      const elapsedSinceGroup = nowMs - mostRecentNearbyMs;
+      if (elapsedSinceGroup < SoundEngine.DOG_BARK_GROUP_COOLDOWN_MS) {
+        if (
+          !important ||
+          isStaggeredRetry ||
+          this.pendingDogBarkTimeouts.has(dogKey) ||
+          this.pendingDogBarkTimeouts.size >= SoundEngine.DOG_BARK_MAX_PENDING
+        ) {
+          return;
+        }
+        const remainingMs = SoundEngine.DOG_BARK_GROUP_COOLDOWN_MS - elapsedSinceGroup;
+        const delayMs =
+          Math.max(SoundEngine.DOG_BARK_STAGGER_MIN_MS, remainingMs) +
+          Math.floor(Math.random() * SoundEngine.DOG_BARK_STAGGER_JITTER_MS);
+        const snapPos = { x: pos.x, y: pos.y, z: pos.z };
+        const timer = setTimeout(() => {
+          this.pendingDogBarkTimeouts.delete(dogKey);
+          if (!this.ctx) return;
+          this.playControlledDogBark(snapPos, aggressive, options, true);
+        }, delayMs);
+        this.pendingDogBarkTimeouts.set(dogKey, timer);
+        return;
+      }
+    }
+
+    // Cancel any stale pending retry for this dog before playing now
+    const existingTimer = this.pendingDogBarkTimeouts.get(dogKey);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      this.pendingDogBarkTimeouts.delete(dogKey);
+    }
+
+    const played = this.playCue('wildlife_dog_bark', {
+      position: pos,
+      intensity: aggressive ? 1.2 : 0.9,
+      pitchScale: aggressive ? 0.94 : 1.02,
+    });
+    if (!played) return;
+
+    this.dogLastBarkAtMs.set(dogKey, nowMs);
+    this.recentDogBarks.push({
+      animalId: dogKey,
+      x: pos.x,
+      y: pos.y ?? 0,
+      z: pos.z,
+      atMs: nowMs,
+    });
+
+    // Cap tracking maps cleanly for long sessions
+    if (this.dogLastBarkAtMs.size > SoundEngine.DOG_BARK_MAX_TRACKED) {
+      const oldestKey = this.dogLastBarkAtMs.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.dogLastBarkAtMs.delete(oldestKey);
+        this.dogLastEventKey.delete(oldestKey);
+      }
+    }
+  }
+
   public playAnimalVocalize(
     species: AnimalSpecies,
     behaviorState: AnimalBehaviorState,
     pos: SpatialAudioPosition,
+    options?: {
+      animalId?: string;
+      important?: boolean;
+      dedupKey?: string;
+    },
   ): void {
     if (behaviorState === 'eat') {
       this.playCue('animal_eat', {
@@ -1885,11 +2107,7 @@ export class SoundEngine {
         this.playCue('wildlife_wolf_howl', { position: pos, intensity });
         break;
       case 'dog':
-        this.playCue('wildlife_dog_bark', {
-          position: pos,
-          intensity: aggressive ? 1.2 : 0.9,
-          pitchScale: aggressive ? 0.94 : 1.02,
-        });
+        this.playControlledDogBark(pos, aggressive, options);
         break;
       case 'fox':
       case 'jackal':
@@ -2867,6 +3085,13 @@ export class SoundEngine {
     this.caveSource = null;
     this.nightSource = null;
     this.ambientInitialized = false;
+    for (const timer of this.pendingDogBarkTimeouts.values()) {
+      clearTimeout(timer);
+    }
+    this.pendingDogBarkTimeouts.clear();
+    this.dogLastBarkAtMs.clear();
+    this.dogLastEventKey.clear();
+    this.recentDogBarks.length = 0;
     this.voiceScheduler.clear();
     this.variationTracker.clear();
     this.audioBufferCache.clear();

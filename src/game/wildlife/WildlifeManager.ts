@@ -707,6 +707,10 @@ export class WildlifeManager {
       },
       onAnimalVocalize: (animalId, species, behaviorState, x, y, z) => {
         if (!this.callbacks.onAnimalVocalize) return;
+        if (species === 'dog') {
+          this.callbacks.onAnimalVocalize(animalId, species, behaviorState, x, y, z);
+          return;
+        }
         if (this.tickCtx.elapsed - this.lastVocalizeElapsed < VOCALIZE_GLOBAL_COOLDOWN_SEC) {
           return;
         }
@@ -719,10 +723,12 @@ export class WildlifeManager {
         const dx = x - p.x;
         const dz = z - p.z;
         if (dx * dx + dz * dz > ANIMAL_STEP_AUDIO_DIST_SQ) return;
-        const now = this.tickCtx.elapsed;
-        if (now < this.lastAnimalStepElapsed) this.lastAnimalStepElapsed = -99;
-        if (now - this.lastAnimalStepElapsed < ANIMAL_STEP_GLOBAL_COOLDOWN_SEC) return;
-        this.lastAnimalStepElapsed = now;
+        if (species !== 'horse' && species !== 'camel' && species !== 'dromedary') {
+          const now = this.tickCtx.elapsed;
+          if (now < this.lastAnimalStepElapsed) this.lastAnimalStepElapsed = -99;
+          if (now - this.lastAnimalStepElapsed < ANIMAL_STEP_GLOBAL_COOLDOWN_SEC) return;
+          this.lastAnimalStepElapsed = now;
+        }
         this.callbacks.onAnimalStep(animalId, species, gait, x, y, z, inWater);
       },
       onAnimalJump: (animalId, species, x, y, z) => {

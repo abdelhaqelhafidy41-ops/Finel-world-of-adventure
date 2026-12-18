@@ -272,6 +272,8 @@ export abstract class Animal {
   private verticalOscWindowTimer = 0;
   private eatAudioCooldown = 0;
   private lastObservedBehaviorState: AnimalBehaviorState = 'idle';
+  private dogLastBarkState: AnimalBehaviorState | null = null;
+  private dogLastAlertTargetKey = '';
   private prevJumpPhase: AnimalLocomotionController['jumpPhase'] = 'none';
   private prevRemoteAirborne = false;
   private lastVerticalGrounded = true;
@@ -1946,7 +1948,7 @@ export abstract class Animal {
     if (this.aggroPlayerTimer > 0) this.aggroPlayerTimer = Math.max(0, this.aggroPlayerTimer - stepDt);
     if (this.playerAttackCooldown > 0) this.playerAttackCooldown = Math.max(0, this.playerAttackCooldown - stepDt);
 
-    if (ctx.isNearPlayer && ctx.onAnimalVocalize) {
+    if (this.species !== 'dog' && ctx.isNearPlayer && ctx.onAnimalVocalize) {
       this.vocalCooldown -= stepDt;
       if (this.vocalCooldown <= 0) {
         this.vocalCooldown = 12 + this.nextRand() * 18;
@@ -3859,6 +3861,34 @@ export abstract class Animal {
       }
     }
     this.lastObservedBehaviorState = this.behaviorState;
+
+    // 1b. Dog-only state-transition bark (alert/chase entry or new threat target only)
+    if (this.species === 'dog') {
+      const prevDogState = this.dogLastBarkState;
+      const inThreatState = this.behaviorState === 'chase' || this.behaviorState === 'alert';
+      const threatKey = inThreatState ? (this.combatTargetId || bb.chaseTargetId || '') : '';
+      const enteredThreat =
+        inThreatState &&
+        prevDogState !== null &&
+        prevDogState !== 'chase' &&
+        prevDogState !== 'alert';
+      const acquiredNewThreat =
+        this.behaviorState === 'chase' &&
+        threatKey !== '' &&
+        threatKey !== this.dogLastAlertTargetKey;
+      if (canEmit && ctx.onAnimalVocalize && (enteredThreat || acquiredNewThreat)) {
+        ctx.onAnimalVocalize(
+          this.id,
+          'dog',
+          this.behaviorState,
+          this.position.x,
+          this.position.y + this.altitude,
+          this.position.z,
+        );
+      }
+      this.dogLastBarkState = this.behaviorState;
+      this.dogLastAlertTargetKey = threatKey;
+    }
 
     // Locally mounted animals keep their existing AnimalMountSystem step/jump/land audio
     if (isLocallyMounted) {

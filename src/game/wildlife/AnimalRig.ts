@@ -1218,6 +1218,10 @@ export class AnimalRig {
   private readonly shadowCasters: THREE.Mesh[] = [];
 
   private phase = 0;
+  private stepPhaseAccum = 0;
+  private horseGalloping = false;
+  private camelStepPhaseAccum = 0;
+  private camelRunning = false;
   private pendingStepGait: 'walk' | 'run' | 'gallop' | null = null;
   private baseBodyY = 0;
   private baseHeadRotX = 0;
@@ -1596,6 +1600,10 @@ export class AnimalRig {
 
   public resetPose(): void {
     this.phase = 0;
+    this.stepPhaseAccum = 0;
+    this.horseGalloping = false;
+    this.camelStepPhaseAccum = 0;
+    this.camelRunning = false;
     this.pendingStepGait = null;
     this.wSleep = 0;
     this.wSit = 0;
@@ -3543,6 +3551,14 @@ export class AnimalRig {
     const jumpPhase = motion ? motion.jumpPhase : airborne ? 'airborne' : 'none';
     const jumpProg = motion ? motion.jumpPhaseProgress : 0;
 
+    // Keep horse phase bounded to an exact multiple of 2*PI to prevent float drift during multi-minute runs
+    if (this.species === 'horse' && this.phase > Math.PI * 2000) {
+      this.phase %= Math.PI * 2;
+    }
+    // Keep camel/dromedary phase bounded to an exact multiple of 2*PI to prevent float drift on long treks
+    if ((this.species === 'camel' || this.species === 'dromedary') && this.phase > Math.PI * 2000) {
+      this.phase %= Math.PI * 2;
+    }
     // Speed-locked stride phase (prevents foot sliding when scale/speed changes)
     const prevPhase = this.phase;
     const scaleFactor = Math.max(0.45, this.root.scale.x || 1);
@@ -4317,15 +4333,68 @@ export class AnimalRig {
       behaviorState === 'idle' ||
       behaviorState === 'alert' ||
       behaviorState === 'exhausted' ||
-      behaviorState === 'mounted'
+      (behaviorState === 'mounted' &&
+        this.species !== 'horse' &&
+        this.species !== 'camel' &&
+        this.species !== 'dromedary')
     ) {
       return;
     }
+
+    if (this.species === 'horse') {
+      const horseMinSpeed = Math.max(0.25, walkSpeed * 0.22);
+      if (effSpeed <= horseMinSpeed) {
+        this.horseGalloping = false;
+        this.stepPhaseAccum = 0;
+        return;
+      }
+      if (inWater) {
+        this.horseGalloping = false;
+      } else if (!this.horseGalloping) {
+        if (effSpeed >= 6.6 || (behaviorState === 'flee' && effSpeed >= 5.2)) {
+          this.horseGalloping = true;
+        }
+      } else if (effSpeed < 6.0 && behaviorState !== 'flee') {
+        this.horseGalloping = false;
+      }
+      const strideSpan = Math.PI * 2;
+      this.stepPhaseAccum += this.phase - prevPhase;
+      if (this.stepPhaseAccum >= strideSpan) {
+        this.stepPhaseAccum %= strideSpan;
+        this.pendingStepGait = this.horseGalloping ? 'gallop' : 'walk';
+      }
+      return;
+    }
+
+    if (this.species === 'camel' || this.species === 'dromedary') {
+      const camelMinSpeed = 0.3;
+      if (effSpeed <= camelMinSpeed) {
+        this.camelRunning = false;
+        this.camelStepPhaseAccum = 0;
+        return;
+      }
+      if (inWater) {
+        this.camelRunning = false;
+      } else if (!this.camelRunning) {
+        if (effSpeed >= 5.8 || (behaviorState === 'flee' && effSpeed >= 4.8)) {
+          this.camelRunning = true;
+        }
+      } else if (effSpeed < 5.2 && behaviorState !== 'flee') {
+        this.camelRunning = false;
+      }
+      const strideSpan = Math.PI;
+      this.camelStepPhaseAccum += this.phase - prevPhase;
+      if (this.camelStepPhaseAccum >= strideSpan) {
+        this.camelStepPhaseAccum %= strideSpan;
+        this.pendingStepGait = this.camelRunning ? 'run' : 'walk';
+      }
+      return;
+    }
+
     const minSpeed = Math.max(0.22, walkSpeed * 0.28);
     if (effSpeed <= minSpeed) return;
 
     const isEquine =
-      this.species === 'horse' ||
       this.species === 'pony' ||
       this.species === 'zebra';
     const isGallop =
