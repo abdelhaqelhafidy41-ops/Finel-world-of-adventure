@@ -3,6 +3,8 @@ import type { AnimalBehaviorState, AnimalSpecies } from '../wildlife/wildlifeTyp
 import {
   type AudioCueDefinition,
   type AudioCueId,
+  type AudioCueSampleConfig,
+  type AudioSampleVariant,
   type BreakMaterial,
   type FootstepSurface,
   type ImpactMaterial,
@@ -10,7 +12,9 @@ import {
   type PickupCategory,
   type SpatialAudioPosition,
   VariationTracker,
+  buildAudioAssetUrl,
   computeSpatialAudioParams,
+  getCueSampleConfig,
   resolveSoundCue,
 } from './AudioRegistry';
 
@@ -164,8 +168,10 @@ export class SoundEngine {
   private footstepVolume = 0.3;
   private lowPowerMode = false;
 
-  // Reusable audio buffer cache & lazy shared PCM noise buffers (initialized once on unlock)
+  // Reusable audio buffer cache, in-flight request deduplication & lazy shared PCM noise buffers
   private readonly audioBufferCache = new Map<string, AudioBuffer>();
+  private readonly pendingBufferLoads = new Map<string, Promise<AudioBuffer | null>>();
+  private readonly failedBufferUrls = new Set<string>();
   private noiseBuffer: AudioBuffer | null = null;
   private longNoiseBuffer: AudioBuffer | null = null;
   private brownNoiseBuffer: AudioBuffer | null = null;
@@ -299,6 +305,8 @@ export class SoundEngine {
 
   public clearBufferCache(): void {
     this.audioBufferCache.clear();
+    this.pendingBufferLoads.clear();
+    this.failedBufferUrls.clear();
   }
 
   public setAudioVolumes(vols: {
@@ -409,6 +417,8 @@ export class SoundEngine {
       maxVoices: this.voiceScheduler.maxVoices,
       activeVoices: this.voiceScheduler.getActiveCount(),
       cacheSize: this.audioBufferCache.size,
+      pendingSampleLoads: this.pendingBufferLoads.size,
+      failedSampleCount: this.failedBufferUrls.size,
       effectiveMultipliers: {
         master: this.muted ? 0 : this.masterVolume,
         sfx: this.getEffectiveSfxMultiplier(),
@@ -991,6 +1001,45 @@ export class SoundEngine {
     const finalScale = Math.max(0.001, spatialGain * intensity);
     const out = this.createPannedSubmix(pan, finalScale, busDest);
 
+    const sampleConfig = getCueSampleConfig(cue.id);
+    if (sampleConfig && sampleConfig.variants.length > 0) {
+      const sampleIdx = this.variationTracker.pickVariant(
+        `sample:${cue.id}`,
+        sampleConfig.variants.length,
+      );
+      const preferredVariant = sampleConfig.variants[sampleIdx];
+      const preferredUrl = buildAudioAssetUrl(preferredVariant.path);
+      let chosenVariant: AudioSampleVariant | null = null;
+      let decoded = this.audioBufferCache.get(preferredUrl);
+
+      if (decoded) {
+        chosenVariant = preferredVariant;
+      } else {
+        // Lazily load the requested variant in the background (deduplicated)
+        if (!this.failedBufferUrls.has(preferredUrl) && !this.pendingBufferLoads.has(preferredUrl)) {
+          void this.loadAudioBuffer(preferredUrl);
+        }
+        // Reuse another already-decoded variant for this cue if available right now
+        for (let i = 0; i < sampleConfig.variants.length; i++) {
+          if (i === sampleIdx) continue;
+          const alt = sampleConfig.variants[i];
+          const altBuf = this.audioBufferCache.get(buildAudioAssetUrl(alt.path));
+          if (altBuf) {
+            decoded = altBuf;
+            chosenVariant = alt;
+            break;
+          }
+        }
+      }
+
+      if (decoded && chosenVariant) {
+        const samplePitch =
+          (opts.pitchScale ?? 1) * (0.96 + Math.random() * 0.08);
+        this.playSampleBuffer(decoded, cue, sampleConfig, chosenVariant, out, samplePitch, slot);
+        return true;
+      }
+    }
+
     this.synthesizeCue(cue, out, variant, pitchJitter, opts);
     return true;
   }
@@ -1019,6 +1068,147 @@ export class SoundEngine {
       return bytes.buffer;
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Lazily fetches and decodes an audio asset with in-flight request deduplication
+   * and failure memoization so concurrent requests never double-download or throw.
+   */
+  public loadAudioBuffer(url: string): Promise<AudioBuffer | null> {
+    const cached = this.audioBufferCache.get(url);
+    if (cached) return Promise.resolve(cached);
+    if (!this.ctx || this.failedBufferUrls.has(url)) return Promise.resolve(null);
+
+    const inflight = this.pendingBufferLoads.get(url);
+    if (inflight) return inflight;
+
+    const activeCtx = this.ctx;
+    const loadPromise = (async (): Promise<AudioBuffer | null> => {
+      try {
+        const directBuf = this.decodeDataUrlToBytes(url);
+        let rawBuf: ArrayBuffer | null = directBuf;
+        if (!rawBuf) {
+          if (typeof fetch !== 'function') {
+            this.failedBufferUrls.add(url);
+            return null;
+          }
+          const res = await fetch(url);
+          if (!res.ok) {
+            this.failedBufferUrls.add(url);
+            return null;
+          }
+          rawBuf = await res.arrayBuffer();
+        }
+        if (!rawBuf || !this.ctx || this.ctx !== activeCtx) return null;
+        const decoded = await activeCtx.decodeAudioData(rawBuf);
+        if (!this.ctx || this.ctx !== activeCtx) return null;
+        this.audioBufferCache.set(url, decoded);
+        return decoded;
+      } catch {
+        this.failedBufferUrls.add(url);
+        return null;
+      } finally {
+        this.pendingBufferLoads.delete(url);
+      }
+    })();
+
+    this.pendingBufferLoads.set(url, loadPromise);
+    return loadPromise;
+  }
+
+  private playSampleBuffer(
+    buffer: AudioBuffer,
+    cue: AudioCueDefinition,
+    sampleConfig: AudioCueSampleConfig,
+    variant: AudioSampleVariant,
+    out: AudioNode,
+    pitchScale: number,
+    slot: ActiveVoiceSlot,
+  ): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const rate = Number.isFinite(pitchScale) && pitchScale > 0
+      ? Math.max(0.55, Math.min(1.9, pitchScale))
+      : 1.0;
+    src.playbackRate.value = rate;
+
+    const totalDur = Math.max(0.05, buffer.duration);
+    const shouldLoop = Boolean(sampleConfig.loop && cue.looping);
+    const sliceDur =
+      !shouldLoop && variant.maxDurationSec && variant.maxDurationSec > 0
+        ? Math.min(totalDur, variant.maxDurationSec)
+        : totalDur;
+
+    let offset = 0;
+    if (typeof variant.startOffsetSec === 'number' && variant.startOffsetSec >= 0) {
+      offset = Math.min(Math.max(0, totalDur - 0.05), variant.startOffsetSec);
+    } else if (!shouldLoop && variant.randomSlice && totalDur > sliceDur + 0.15) {
+      offset = Math.random() * (totalDur - sliceDur);
+    }
+
+    const playDur = shouldLoop ? totalDur : Math.max(0.05, Math.min(sliceDur, totalDur - offset));
+    const realDur = playDur / rate;
+
+    const sampleGainNode = this.ctx.createGain();
+    const targetGain = Math.max(
+      0.001,
+      Math.min(1.25, cue.baseGain * (sampleConfig.sampleGain ?? 1) * (variant.gainScale ?? 1)),
+    );
+    sampleGainNode.gain.setValueAtTime(0.001, now);
+    sampleGainNode.gain.linearRampToValueAtTime(targetGain, now + Math.min(0.015, realDur * 0.15));
+
+    if (!shouldLoop) {
+      const fadeOut = Math.min(
+        realDur * 0.45,
+        Math.max(0.02, variant.fadeOutSec ?? 0.06),
+      );
+      if (realDur > fadeOut + 0.02) {
+        sampleGainNode.gain.setValueAtTime(targetGain, now + realDur - fadeOut);
+      }
+      sampleGainNode.gain.exponentialRampToValueAtTime(0.0008, now + realDur);
+    }
+
+    src.loop = shouldLoop;
+    src.connect(sampleGainNode);
+    sampleGainNode.connect(out);
+
+    slot.expiresAtMs = Math.max(
+      slot.expiresAtMs,
+      Date.now() + Math.ceil((shouldLoop ? 4000 : realDur * 1000) + 25),
+    );
+    const cleanup = () => {
+      try {
+        src.disconnect();
+      } catch {
+        // Ignore already disconnected
+      }
+      try {
+        sampleGainNode.disconnect();
+      } catch {
+        // Ignore already disconnected
+      }
+    };
+    slot.onPreempt = () => {
+      try {
+        src.stop();
+      } catch {
+        // Ignore already stopped
+      }
+      cleanup();
+    };
+    src.onended = () => {
+      slot.onPreempt = undefined;
+      cleanup();
+    };
+
+    if (shouldLoop) {
+      src.start(now, offset);
+    } else {
+      src.start(now, offset, playDur);
     }
   }
 
@@ -1077,22 +1267,9 @@ export class SoundEngine {
       pan = sp.pan;
     }
 
-    let decoded = this.audioBufferCache.get(url);
-    if (!decoded) {
-      try {
-        const directBuf = this.decodeDataUrlToBytes(url);
-        const rawBuf =
-          directBuf ??
-          (typeof fetch === 'function' ? await (await fetch(url)).arrayBuffer() : null);
-        if (!rawBuf || !this.ctx) return false;
-        decoded = await this.ctx.decodeAudioData(rawBuf);
-        this.audioBufferCache.set(url, decoded);
-      } catch {
-        return false;
-      }
-    }
+    const decoded = await this.loadAudioBuffer(url);
+    if (!decoded || !this.ctx) return false;
 
-    if (!this.ctx) return false;
     const baseVol = Math.max(0, Math.min(1, opts.volume ?? 0.8));
     const intensity = Math.max(0.15, Math.min(1.6, opts.intensity ?? 1.0));
     const finalScale = Math.max(0.001, baseVol * spatialGain * intensity);
@@ -1113,6 +1290,10 @@ export class SoundEngine {
     if (cueId.startsWith('footstep_')) return 130;
     if (cueId.startsWith('break_')) return 340;
     if (cueId.startsWith('wildlife_')) return 480;
+    if (cueId === 'animal_eat') return 520;
+    if (cueId === 'animal_horse_snort' || cueId === 'animal_donkey_breath') return 650;
+    if (cueId === 'animal_horse_gallop') return 700;
+    if (cueId === 'animal_walk' || cueId === 'animal_run' || cueId === 'animal_land') return 300;
     if (cueId === 'chest_open' || cueId === 'door_open' || cueId === 'door_close') return 320;
     if (cueId === 'pickup_quest' || cueId === 'enemy_death' || cueId === 'player_death') return 320;
     return 210;
@@ -1518,8 +1699,145 @@ export class SoundEngine {
     });
   }
 
-  public playAnimalJump(pos?: SpatialAudioPosition): void {
-    this.playCue('animal_jump', { position: pos });
+  public playAnimalStep(
+    pos: SpatialAudioPosition,
+    species: AnimalSpecies,
+    gait: 'walk' | 'run' | 'gallop',
+    surface: FootstepSurface = 'grass',
+    inWater = false,
+    animalId?: string,
+  ): void {
+    if (this.footstepVolume <= 0.001 || this.muted || !this.soundEffectsEnabled) return;
+    const volScale = Math.max(0.15, Math.min(1.15, (this.footstepVolume / 0.3) * 0.78));
+    const isEquine = species === 'horse' || species === 'pony' || species === 'zebra';
+    const keySuffix = animalId ?? species;
+
+    if (inWater || surface === 'water') {
+      this.playCue('footstep_water', {
+        position: pos,
+        intensity: (gait === 'walk' ? 0.68 : 0.92) * volScale,
+        pitchScale: gait === 'walk' ? 0.86 : 0.98,
+        cooldownKey: `animal_step_water:${keySuffix}`,
+      });
+      return;
+    }
+
+    if (surface === 'snow') {
+      this.playCue('footstep_snow', {
+        position: pos,
+        intensity: (gait === 'walk' ? 0.62 : 0.84) * volScale,
+        pitchScale: gait === 'walk' ? 0.92 : 1.02,
+        cooldownKey: `animal_step_snow:${keySuffix}`,
+      });
+      return;
+    }
+
+    if (gait === 'gallop' && isEquine) {
+      this.playCue('animal_horse_gallop', {
+        position: pos,
+        intensity: 0.92 * volScale,
+        pitchScale: surface === 'stone' ? 1.05 : surface === 'sand' ? 0.92 : 1.0,
+        cooldownKey: `animal_gallop:${keySuffix}`,
+      });
+      return;
+    }
+
+    const surfacePitch: Record<FootstepSurface, number> = {
+      grass: 1.0,
+      dirt: 0.96,
+      sand: 0.9,
+      stone: 1.08,
+      wood: 1.04,
+      snow: 0.92,
+      water: 0.86,
+    };
+    const surfaceGain: Record<FootstepSurface, number> = {
+      grass: 0.92,
+      dirt: 0.96,
+      sand: 0.82,
+      stone: 1.06,
+      wood: 1.02,
+      snow: 0.85,
+      water: 0.95,
+    };
+    const gaitCue: AudioCueId = gait === 'walk' ? 'animal_walk' : 'animal_run';
+    const gaitGain = gait === 'walk' ? 0.72 : 0.92;
+    this.playCue(gaitCue, {
+      position: pos,
+      intensity: gaitGain * surfaceGain[surface] * volScale,
+      pitchScale: surfacePitch[surface] * (gait === 'run' ? 1.04 : 0.98),
+      cooldownKey: `animal_step:${keySuffix}`,
+    });
+
+    // Soft terrain-aware surface accent only when close to listener (shared cooldown avoids stacking)
+    const dx = pos.x - this.listenerX;
+    const dy = (pos.y ?? 0) - this.listenerY;
+    const dz = pos.z - this.listenerZ;
+    if (dx * dx + dy * dy + dz * dz <= 16 * 16) {
+      const surfaceCueMap: Record<FootstepSurface, AudioCueId> = {
+        grass: 'footstep_grass',
+        dirt: 'footstep_dirt',
+        stone: 'footstep_stone',
+        sand: 'footstep_sand',
+        wood: 'footstep_wood',
+        snow: 'footstep_snow',
+        water: 'footstep_water',
+      };
+      this.playCue(surfaceCueMap[surface], {
+        position: pos,
+        intensity: (gait === 'walk' ? 0.34 : 0.44) * volScale,
+        pitchScale: surfacePitch[surface],
+        cooldownKey: `animal_surface:${surface}`,
+      });
+    }
+  }
+
+  public playAnimalJump(pos?: SpatialAudioPosition, animalId?: string): void {
+    this.playCue('animal_jump', {
+      position: pos,
+      cooldownKey: animalId ? `animal_jump:${animalId}` : undefined,
+    });
+  }
+
+  public playAnimalLand(
+    pos: SpatialAudioPosition,
+    impactStrength = 0.85,
+    surface: FootstepSurface = 'grass',
+    animalId?: string,
+  ): void {
+    if (this.footstepVolume <= 0.001 || this.muted || !this.soundEffectsEnabled) return;
+    const strength = Math.min(Math.max(impactStrength, 0.35), 1.35);
+    const keySuffix = animalId ?? 'generic';
+    if (surface === 'water') {
+      this.playCue('footstep_water', {
+        position: pos,
+        intensity: Math.min(1.15, strength * 0.95),
+        pitchScale: 0.84,
+        cooldownKey: `animal_land_splash:${keySuffix}`,
+      });
+      return;
+    }
+    this.playCue('animal_land', {
+      position: pos,
+      intensity: strength,
+      pitchScale: surface === 'stone' ? 1.06 : surface === 'sand' ? 0.9 : 1.0,
+      cooldownKey: `animal_land:${keySuffix}`,
+    });
+    if (surface === 'snow') {
+      this.playCue('footstep_snow', {
+        position: pos,
+        intensity: strength * 0.45,
+        cooldownKey: `animal_land_snow:${keySuffix}`,
+      });
+    }
+  }
+
+  public playAnimalEat(pos: SpatialAudioPosition, animalId?: string): void {
+    this.playCue('animal_eat', {
+      position: pos,
+      intensity: 0.9,
+      cooldownKey: animalId ? `animal_eat:${animalId}` : 'animal_eat',
+    });
   }
 
   public playLeashCue(attached: boolean, pos?: SpatialAudioPosition): void {
@@ -1551,6 +1869,14 @@ export class SoundEngine {
     behaviorState: AnimalBehaviorState,
     pos: SpatialAudioPosition,
   ): void {
+    if (behaviorState === 'eat') {
+      this.playCue('animal_eat', {
+        position: pos,
+        intensity: 0.9,
+        cooldownKey: 'animal_eat',
+      });
+      return;
+    }
     const aggressive = behaviorState === 'chase' || behaviorState === 'alert';
     const intensity = aggressive ? 1.18 : 0.85;
     const s = species as string;
@@ -1562,7 +1888,7 @@ export class SoundEngine {
         this.playCue('wildlife_dog_bark', {
           position: pos,
           intensity: aggressive ? 1.2 : 0.9,
-          pitchScale: aggressive ? 0.94 : behaviorState === 'eat' ? 1.14 : 1.02,
+          pitchScale: aggressive ? 0.94 : 1.02,
         });
         break;
       case 'fox':
@@ -1698,18 +2024,40 @@ export class SoundEngine {
       case 'horse':
       case 'pony':
       case 'zebra':
-        this.playCue('wildlife_horse_neigh', {
-          position: pos,
-          intensity,
-          pitchScale: species === 'pony' ? 1.18 : species === 'zebra' ? 1.1 : 1.0,
-        });
+        if (behaviorState === 'exhausted') {
+          this.playCue('animal_horse_snort', {
+            position: pos,
+            intensity: 0.95,
+            pitchScale: species === 'pony' ? 1.14 : species === 'zebra' ? 1.06 : 1.0,
+          });
+        } else {
+          this.playCue('wildlife_horse_neigh', {
+            position: pos,
+            intensity,
+            pitchScale: species === 'pony' ? 1.18 : species === 'zebra' ? 1.1 : 1.0,
+          });
+        }
         break;
       case 'donkey':
       case 'mule':
-        this.playCue('wildlife_donkey_bray', {
+        if (behaviorState === 'exhausted') {
+          this.playCue('animal_donkey_breath', {
+            position: pos,
+            intensity: 0.95,
+            pitchScale: species === 'mule' ? 0.94 : 1.0,
+          });
+        } else {
+          this.playCue('wildlife_donkey_bray', {
+            position: pos,
+            intensity,
+            pitchScale: species === 'mule' ? 0.92 : 1.0,
+          });
+        }
+        break;
+      case 'cat':
+        this.playCue('wildlife_cat_meow', {
           position: pos,
           intensity,
-          pitchScale: species === 'mule' ? 0.92 : 1.0,
         });
         break;
       case 'elephant':
@@ -2358,6 +2706,47 @@ export class SoundEngine {
       this.synthTone(out, 'sawtooth', f * 1.04, f * 0.82, gScale * 0.58, 0.12, now + 0.13);
       return;
     }
+    if (id === 'wildlife_cat_meow') {
+      const now = this.ctx.currentTime;
+      const f = (540 + variant * 40) * pitch;
+      this.synthTone(out, 'triangle', f * 0.9, f * 1.32, gScale * 0.62, 0.16, now);
+      this.synthTone(out, 'triangle', f * 1.32, f * 0.86, gScale * 0.52, 0.2, now + 0.14);
+      return;
+    }
+    if (id === 'animal_eat') {
+      const now = this.ctx.currentTime;
+      this.synthNoiseSweep(out, 780 * pitch, 340 * pitch, 1.3, gScale * 0.55, 0.08, 'bandpass', true);
+      this.synthTone(out, 'triangle', 180 * pitch, 120 * pitch, gScale * 0.35, 0.06, now + 0.08);
+      return;
+    }
+    if (id === 'animal_horse_snort') {
+      this.synthNoiseSweep(out, 1180 * pitch, 320 * pitch, 1.1, gScale * 0.85, 0.26, 'bandpass', true);
+      this.synthTone(out, 'sawtooth', 92 * pitch, 54 * pitch, gScale * 0.32, 0.22);
+      return;
+    }
+    if (id === 'animal_donkey_breath') {
+      this.synthNoiseSweep(out, 520 * pitch, 240 * pitch, 0.9, gScale * 0.65, 0.42, 'lowpass', false);
+      return;
+    }
+    if (id === 'animal_horse_gallop') {
+      const now = this.ctx.currentTime;
+      const base = (175 + variant * 18) * pitch;
+      this.synthTone(out, 'triangle', base, base * 0.46, gScale * 0.85, 0.06, now);
+      this.synthTone(out, 'triangle', base * 0.92, base * 0.42, gScale * 0.8, 0.06, now + 0.11);
+      this.synthTone(out, 'triangle', base * 1.05, base * 0.48, gScale * 0.82, 0.06, now + 0.21);
+      return;
+    }
+    if (id === 'animal_walk' || id === 'animal_run') {
+      const base = (id === 'animal_run' ? 185 : 145) * pitch;
+      this.synthTone(out, 'triangle', base, base * 0.45, gScale * 0.78, 0.065);
+      this.synthNoiseSweep(out, 780 * pitch, 310 * pitch, 1.2, gScale * 0.48, 0.055, 'bandpass', false);
+      return;
+    }
+    if (id === 'animal_land') {
+      this.synthTone(out, 'sine', 124 * pitch, 46 * pitch, gScale * 0.92, 0.13);
+      this.synthNoiseSweep(out, 520 * pitch, 190 * pitch, 1.0, gScale * 0.45, 0.09, 'lowpass', false);
+      return;
+    }
   }
 
   private synthTone(
@@ -2481,6 +2870,8 @@ export class SoundEngine {
     this.voiceScheduler.clear();
     this.variationTracker.clear();
     this.audioBufferCache.clear();
+    this.pendingBufferLoads.clear();
+    this.failedBufferUrls.clear();
     this.noiseBuffer = null;
     this.longNoiseBuffer = null;
     this.brownNoiseBuffer = null;

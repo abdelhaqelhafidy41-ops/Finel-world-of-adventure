@@ -1218,6 +1218,7 @@ export class AnimalRig {
   private readonly shadowCasters: THREE.Mesh[] = [];
 
   private phase = 0;
+  private pendingStepGait: 'walk' | 'run' | 'gallop' | null = null;
   private baseBodyY = 0;
   private baseHeadRotX = 0;
   private lastCastShadow: boolean;
@@ -1595,6 +1596,7 @@ export class AnimalRig {
 
   public resetPose(): void {
     this.phase = 0;
+    this.pendingStepGait = null;
     this.wSleep = 0;
     this.wSit = 0;
     this.wEat = 0;
@@ -3542,6 +3544,7 @@ export class AnimalRig {
     const jumpProg = motion ? motion.jumpPhaseProgress : 0;
 
     // Speed-locked stride phase (prevents foot sliding when scale/speed changes)
+    const prevPhase = this.phase;
     const scaleFactor = Math.max(0.45, this.root.scale.x || 1);
     const strideLen = Math.max(0.38, profile.strideLength * scaleFactor);
     const strideHz = effSpeed > 0.08 ? effSpeed / strideLen : 0;
@@ -3690,6 +3693,7 @@ export class AnimalRig {
           10,
           blendDt,
         );
+        this.recordStepContact(prevPhase, effSpeed, def.walkSpeed, def.runSpeed, profile.fastWalkSpeed, true, airborne, behaviorState, false);
         return;
       }
 
@@ -3718,6 +3722,7 @@ export class AnimalRig {
         blendDt,
       );
       this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, Math.sin(t * 1.9) * 0.3, 8, blendDt);
+      this.recordStepContact(prevPhase, effSpeed, def.walkSpeed, def.runSpeed, profile.fastWalkSpeed, inWater, airborne, behaviorState, false);
       return;
     }
 
@@ -3760,6 +3765,7 @@ export class AnimalRig {
       const wingFlap = behaviorState === 'flee' ? Math.sin(t * 18) * 0.45 : 0;
       this.wingL.rotation.z = THREE.MathUtils.damp(this.wingL.rotation.z, wingFlap, 12, blendDt);
       this.wingR.rotation.z = -this.wingL.rotation.z;
+      this.recordStepContact(prevPhase, effSpeed, def.walkSpeed, def.runSpeed, profile.fastWalkSpeed, inWater, airborne, behaviorState, false);
       return;
     }
 
@@ -3797,6 +3803,7 @@ export class AnimalRig {
       if (this.extraGroups[0]) {
         this.extraGroups[0].rotation.x = aggressive ? -0.14 + Math.sin(t * 9) * 0.08 : Math.sin(t * 1.6) * 0.03;
       }
+      this.recordStepContact(prevPhase, effSpeed, def.walkSpeed, def.runSpeed, profile.fastWalkSpeed, inWater, airborne, behaviorState, false);
       return;
     }
 
@@ -3825,6 +3832,7 @@ export class AnimalRig {
         this.legBL.rotation.x = THREE.MathUtils.damp(this.legBL.rotation.x, 0, 12, blendDt);
         this.legBR.rotation.x = THREE.MathUtils.damp(this.legBR.rotation.x, 0, 12, blendDt);
       }
+      this.recordStepContact(prevPhase, effSpeed, def.walkSpeed, def.runSpeed, profile.fastWalkSpeed, inWater, airborne, behaviorState, false);
       return;
     }
 
@@ -3870,6 +3878,7 @@ export class AnimalRig {
         this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, this.wSleep * 0.08 + this.wAttack * -0.18, 8, blendDt);
         if (isNearLod) this.tailPivot.rotation.y = Math.sin(t * 1.6) * 0.08;
       }
+      this.recordStepContact(prevPhase, effSpeed, def.walkSpeed, def.runSpeed, profile.fastWalkSpeed, inWater, airborne, behaviorState, false);
       return;
     }
 
@@ -3904,6 +3913,7 @@ export class AnimalRig {
         this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, terrainRoll * 0.6, 8, blendDt);
         this.headPivot.rotation.y = Math.sin(t * 1.2) * 0.22;
       }
+      this.recordStepContact(prevPhase, effSpeed, def.walkSpeed, def.runSpeed, profile.fastWalkSpeed, inWater, airborne, behaviorState, false);
       return;
     }
 
@@ -3942,6 +3952,7 @@ export class AnimalRig {
         this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, 0, 10, blendDt);
         this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, Math.sin(t * 1.4) * 0.28 * (1 - this.wSleep), 8, blendDt);
       }
+      this.recordStepContact(prevPhase, effSpeed, def.walkSpeed, def.runSpeed, profile.fastWalkSpeed, inWater, airborne, behaviorState, false);
       return;
     }
 
@@ -3988,6 +3999,7 @@ export class AnimalRig {
       this.legBL.rotation.x = THREE.MathUtils.damp(this.legBL.rotation.x, -stroke * 0.85, 12, blendDt);
       this.legBR.rotation.x = THREE.MathUtils.damp(this.legBR.rotation.x, stroke * 0.85, 12, blendDt);
       this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, -0.18, 8, blendDt);
+      this.recordStepContact(prevPhase, effSpeed, def.walkSpeed, def.runSpeed, profile.fastWalkSpeed, true, airborne, behaviorState, true);
       return;
     }
 
@@ -4272,6 +4284,66 @@ export class AnimalRig {
         10,
         blendDt,
       );
+    }
+
+    this.recordStepContact(prevPhase, effSpeed, def.walkSpeed, def.runSpeed, profile.fastWalkSpeed, inWater, airborne, behaviorState, true);
+  }
+
+  public consumePendingStepEvent(): 'walk' | 'run' | 'gallop' | null {
+    const ev = this.pendingStepGait;
+    this.pendingStepGait = null;
+    return ev;
+  }
+
+  private recordStepContact(
+    prevPhase: number,
+    effSpeed: number,
+    walkSpeed: number,
+    runSpeed: number,
+    fastWalkSpeed: number,
+    inWater: boolean,
+    airborne: boolean,
+    behaviorState: AnimalBehaviorState,
+    isQuadruped: boolean,
+  ): void {
+    if (
+      airborne ||
+      this.phase <= prevPhase ||
+      behaviorState === 'dead' ||
+      behaviorState === 'sleep' ||
+      behaviorState === 'sit' ||
+      behaviorState === 'eat' ||
+      behaviorState === 'drink' ||
+      behaviorState === 'idle' ||
+      behaviorState === 'alert' ||
+      behaviorState === 'exhausted' ||
+      behaviorState === 'mounted'
+    ) {
+      return;
+    }
+    const minSpeed = Math.max(0.22, walkSpeed * 0.28);
+    if (effSpeed <= minSpeed) return;
+
+    const isEquine =
+      this.species === 'horse' ||
+      this.species === 'pony' ||
+      this.species === 'zebra';
+    const isGallop =
+      isEquine &&
+      !inWater &&
+      (effSpeed >= runSpeed * 0.72 ||
+        (behaviorState === 'flee' && effSpeed >= fastWalkSpeed * 0.92));
+    const isRun =
+      !isGallop &&
+      (effSpeed >= fastWalkSpeed * 0.88 ||
+        behaviorState === 'flee' ||
+        (behaviorState === 'chase' && effSpeed >= walkSpeed * 1.15));
+
+    const stepInterval = isGallop || (inWater && !isQuadruped) ? Math.PI * 2 : Math.PI;
+    const prevCycle = Math.floor(prevPhase / stepInterval);
+    const currCycle = Math.floor(this.phase / stepInterval);
+    if (currCycle > prevCycle) {
+      this.pendingStepGait = isGallop ? 'gallop' : isRun ? 'run' : 'walk';
     }
   }
 

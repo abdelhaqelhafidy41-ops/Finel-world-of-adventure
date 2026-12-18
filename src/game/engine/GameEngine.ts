@@ -6518,6 +6518,28 @@ export class GameEngine {
       onAnimalVocalize: (_animalId, species, behaviorState, x, y, z) => {
         this.sound.playAnimalVocalize(species, behaviorState, { x, y, z });
       },
+      onAnimalStep: (animalId, species, gait, x, y, z, inWater) => {
+        const surface = this.world
+          ? this.world.detectFootstepSurfaceAt(x, y, z, inWater)
+          : inWater
+            ? 'water'
+            : 'grass';
+        this.sound.playAnimalStep({ x, y, z }, species, gait, surface, inWater, animalId);
+      },
+      onAnimalJump: (animalId, _species, x, y, z) => {
+        this.sound.playAnimalJump({ x, y, z }, animalId);
+      },
+      onAnimalLand: (animalId, _species, x, y, z, inWater, impactStrength) => {
+        const surface = this.world
+          ? this.world.detectFootstepSurfaceAt(x, y, z, inWater)
+          : inWater
+            ? 'water'
+            : 'grass';
+        this.sound.playAnimalLand({ x, y, z }, impactStrength, surface, animalId);
+      },
+      onAnimalEat: (animalId, _species, x, y, z) => {
+        this.sound.playAnimalEat({ x, y, z }, animalId);
+      },
       onCompanionDamaged: (animalId, _species, damage, hp, maxHp, killed, x, y, z) => {
         if (this.multiplayerSessionActive && this.isLocalMultiplayerHost()) {
           this.multiplayerService?.sendGameEvent('COMPANION_DAMAGED', {

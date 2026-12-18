@@ -270,6 +270,11 @@ export abstract class Animal {
   private prevVerticalDeltaSign = 0;
   private verticalSignFlips = 0;
   private verticalOscWindowTimer = 0;
+  private eatAudioCooldown = 0;
+  private lastObservedBehaviorState: AnimalBehaviorState = 'idle';
+  private prevJumpPhase: AnimalLocomotionController['jumpPhase'] = 'none';
+  private prevRemoteAirborne = false;
+  private lastVerticalGrounded = true;
 
   public readonly locomotionCtrl: AnimalLocomotionController;
   public readonly motion: AnimalMotionTelemetry;
@@ -918,6 +923,9 @@ export abstract class Animal {
     } else if (tamedNow && !transportBusy && (this.behaviorState === 'flee' || this.behaviorState === 'chase')) {
       this.enterState('idle', 2.4);
     }
+
+    // Manual feed triggers animal_eat immediately in GameEngine; suppress duplicate transition trigger
+    this.eatAudioCooldown = 4.5;
 
     return { accepted: true, tamedNow, healed };
   }
@@ -2921,6 +2929,7 @@ export abstract class Animal {
     if (ctrl.attackTimer > 0) ctrl.attackTimer = Math.max(0, ctrl.attackTimer - dt);
     if (this.feedCooldownTimer > 0) this.feedCooldownTimer = Math.max(0, this.feedCooldownTimer - dt);
     if (this.rerouteCooldown > 0) this.rerouteCooldown = Math.max(0, this.rerouteCooldown - dt);
+    if (this.eatAudioCooldown > 0) this.eatAudioCooldown = Math.max(0, this.eatAudioCooldown - dt);
 
     if (this.isDead) {
       this.behaviorState = 'dead';
@@ -2931,6 +2940,11 @@ export abstract class Animal {
       ctrl.jumpPhase = 'none';
       ctrl.smoothedSpeed = 0;
       ctrl.animationState = 'DEATH';
+      this.lastObservedBehaviorState = 'dead';
+      this.prevJumpPhase = 'none';
+      this.prevRemoteAirborne = false;
+      this.lastVerticalGrounded = true;
+      this.rig?.consumePendingStepEvent();
       syncMotionTelemetry(ctrl, this.motion, def.sprintSpeed, profile.eatDuration);
       if (this.rig) {
         this.rig.root.position.copy(this.position);
@@ -3039,6 +3053,7 @@ export abstract class Animal {
           this.motion,
         );
       }
+      this.emitPresentationAudio(ctx, actualSpeed, false, true);
       return;
     }
 
@@ -3088,6 +3103,9 @@ export abstract class Animal {
           this.motion,
         );
       }
+      const isLocallyMounted =
+        this.behaviorState === 'mounted' || this.getOccupiedSeatCount() > 0;
+      this.emitPresentationAudio(ctx, Math.hypot(this.velocity.x, this.velocity.z), isLocallyMounted, false);
       return;
     }
 
@@ -3812,6 +3830,99 @@ export abstract class Animal {
         bb.inWater,
         this.turnRate,
         this.motion,
+      );
+    }
+    this.emitPresentationAudio(ctx, actualSpeed, false, false);
+  }
+
+  private emitPresentationAudio(
+    ctx: WildlifeTickContext,
+    speed: number,
+    isLocallyMounted: boolean,
+    isRemoteState: boolean,
+  ): void {
+    const ctrl = this.locomotionCtrl;
+    const bb = this.blackboard;
+    const canEmit = ctx.isNearPlayer && !this.isDead && this.distSqToPlayer <= 36 * 36;
+
+    // 1. Eating transition (wild, tamed, companion, caravan, or remote multiplayer client)
+    if (canEmit && this.behaviorState === 'eat' && this.lastObservedBehaviorState !== 'eat') {
+      if (this.eatAudioCooldown <= 0) {
+        this.eatAudioCooldown = 5.0;
+        ctx.onAnimalEat?.(
+          this.id,
+          this.species,
+          this.position.x,
+          this.position.y + this.altitude,
+          this.position.z,
+        );
+      }
+    }
+    this.lastObservedBehaviorState = this.behaviorState;
+
+    // Locally mounted animals keep their existing AnimalMountSystem step/jump/land audio
+    if (isLocallyMounted) {
+      this.rig?.consumePendingStepEvent();
+      this.prevJumpPhase = ctrl.jumpPhase;
+      this.prevRemoteAirborne = bb.airborne;
+      this.lastVerticalGrounded = this.verticalGrounded;
+      return;
+    }
+
+    // 2. Non-mounted jump & landing transitions (once per event)
+    if (canEmit && !this.traits.canFly && !this.traits.aquaticOnly) {
+      if (isRemoteState) {
+        if (!this.prevRemoteAirborne && bb.airborne) {
+          ctx.onAnimalJump?.(this.id, this.species, this.position.x, this.position.y, this.position.z);
+        } else if (this.prevRemoteAirborne && !bb.airborne) {
+          ctx.onAnimalLand?.(this.id, this.species, this.position.x, this.position.y, this.position.z, bb.inWater, 0.8);
+        }
+      } else {
+        const tookOff =
+          (this.prevJumpPhase === 'none' || this.prevJumpPhase === 'preparation') &&
+          (ctrl.jumpPhase === 'takeoff' || ctrl.jumpPhase === 'airborne');
+        const landedFromJump =
+          (this.prevJumpPhase === 'takeoff' ||
+            this.prevJumpPhase === 'airborne' ||
+            this.prevJumpPhase === 'descent') &&
+          ctrl.jumpPhase === 'landing';
+        const landedFromDrop =
+          !this.lastVerticalGrounded && this.verticalGrounded && ctrl.jumpPhase === 'none';
+
+        if (tookOff) {
+          ctx.onAnimalJump?.(this.id, this.species, this.position.x, this.position.y, this.position.z);
+        } else if (landedFromJump || landedFromDrop) {
+          const impact = landedFromJump
+            ? Math.max(0.45, Math.min(1.25, 0.55 + Math.min(0.65, ctrl.jumpPeakAltitude * 0.32)))
+            : 0.72;
+          ctx.onAnimalLand?.(
+            this.id,
+            this.species,
+            this.position.x,
+            this.position.y,
+            this.position.z,
+            bb.inWater,
+            impact,
+          );
+        }
+      }
+    }
+    this.prevJumpPhase = ctrl.jumpPhase;
+    this.prevRemoteAirborne = bb.airborne;
+    this.lastVerticalGrounded = this.verticalGrounded;
+
+    // 3. Stride-locked foot-contact step event produced by AnimalRig
+    if (!this.rig) return;
+    const stepGait = this.rig.consumePendingStepEvent();
+    if (canEmit && stepGait !== null && speed > 0.22 && !bb.airborne) {
+      ctx.onAnimalStep?.(
+        this.id,
+        this.species,
+        stepGait,
+        this.position.x,
+        this.position.y,
+        this.position.z,
+        bb.inWater,
       );
     }
   }

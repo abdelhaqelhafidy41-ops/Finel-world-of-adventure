@@ -166,13 +166,21 @@ export type AudioCueId =
   // 12. Animal Transportation & New Species Vocalizations
   | 'animal_hoof_step'
   | 'animal_jump'
+  | 'animal_land'
+  | 'animal_walk'
+  | 'animal_run'
+  | 'animal_eat'
+  | 'animal_horse_snort'
+  | 'animal_horse_gallop'
+  | 'animal_donkey_breath'
   | 'animal_leash_attach'
   | 'animal_hitch'
   | 'cart_roll'
   | 'wildlife_horse_neigh'
   | 'wildlife_donkey_bray'
   | 'wildlife_elephant_trumpet'
-  | 'wildlife_goose_honk';
+  | 'wildlife_goose_honk'
+  | 'wildlife_cat_meow';
 
 export interface AudioCueDefinition {
   id: AudioCueId;
@@ -350,6 +358,13 @@ export const AUDIO_CUE_REGISTRY: Record<AudioCueId, AudioCueDefinition> = {
   // 12. Animal Transportation & New Species Vocalizations
   animal_hoof_step: def('animal_hoof_step', 'footstep', 'LOW', { variantCount: 6, baseGain: 0.115, minIntervalMs: 95, maxDistance: 28 }),
   animal_jump: def('animal_jump', 'footstep', 'MEDIUM', { variantCount: 3, baseGain: 0.16, minIntervalMs: 140, maxDistance: 28 }),
+  animal_land: def('animal_land', 'footstep', 'MEDIUM', { variantCount: 2, baseGain: 0.16, minIntervalMs: 110, maxDistance: 28 }),
+  animal_walk: def('animal_walk', 'footstep', 'LOW', { variantCount: 4, baseGain: 0.11, minIntervalMs: 120, maxDistance: 26 }),
+  animal_run: def('animal_run', 'footstep', 'LOW', { variantCount: 4, baseGain: 0.13, minIntervalMs: 100, maxDistance: 30 }),
+  animal_eat: def('animal_eat', 'environment', 'LOW', { variantCount: 2, baseGain: 0.14, bus: 'effects', minIntervalMs: 400, refDistance: 3.0, maxDistance: 26, rolloff: 0.14 }),
+  animal_horse_snort: def('animal_horse_snort', 'environment', 'LOW', { variantCount: 2, baseGain: 0.14, bus: 'effects', minIntervalMs: 1800, refDistance: 3.5, maxDistance: 38, rolloff: 0.12 }),
+  animal_horse_gallop: def('animal_horse_gallop', 'footstep', 'LOW', { variantCount: 2, baseGain: 0.135, minIntervalMs: 260, maxDistance: 38 }),
+  animal_donkey_breath: def('animal_donkey_breath', 'environment', 'LOW', { variantCount: 2, baseGain: 0.12, bus: 'ambient', minIntervalMs: 2800, refDistance: 3.5, maxDistance: 34, rolloff: 0.12 }),
   animal_leash_attach: def('animal_leash_attach', 'building', 'MEDIUM', { variantCount: 3, baseGain: 0.18, minIntervalMs: 120, maxDistance: 24 }),
   animal_hitch: def('animal_hitch', 'building', 'MEDIUM', { variantCount: 3, baseGain: 0.21, minIntervalMs: 140, maxDistance: 30 }),
   cart_roll: def('cart_roll', 'footstep', 'LOW', { variantCount: 4, baseGain: 0.095, minIntervalMs: 260, maxDistance: 32 }),
@@ -357,7 +372,252 @@ export const AUDIO_CUE_REGISTRY: Record<AudioCueId, AudioCueDefinition> = {
   wildlife_donkey_bray: def('wildlife_donkey_bray', 'environment', 'LOW', { variantCount: 3, baseGain: 0.12, bus: 'ambient', minIntervalMs: 5200, refDistance: 4.5, maxDistance: 52, rolloff: 0.10 }),
   wildlife_elephant_trumpet: def('wildlife_elephant_trumpet', 'environment', 'MEDIUM', { variantCount: 3, baseGain: 0.15, bus: 'ambient', minIntervalMs: 5500, refDistance: 6.0, maxDistance: 72, rolloff: 0.08 }),
   wildlife_goose_honk: def('wildlife_goose_honk', 'environment', 'LOW', { variantCount: 4, baseGain: 0.10, bus: 'ambient', minIntervalMs: 3400, refDistance: 3.5, maxDistance: 44, rolloff: 0.12 }),
+  wildlife_cat_meow: def('wildlife_cat_meow', 'environment', 'LOW', { variantCount: 2, baseGain: 0.11, bus: 'ambient', minIntervalMs: 3600, refDistance: 3.0, maxDistance: 34, rolloff: 0.14 }),
 };
+
+export interface AudioSampleVariant {
+  /** Path relative to the public root (no leading slash), e.g. 'animals/dog.mp3'. */
+  readonly path: string;
+  /** Optional gain multiplier relative to the cue sample gain. */
+  readonly gainScale?: number;
+  /** Optional maximum playback duration in seconds for slicing long recordings. */
+  readonly maxDurationSec?: number;
+  /** Optional fade-out duration in seconds at the end of a slice to avoid clicks. */
+  readonly fadeOutSec?: number;
+  /** When true, picks a random safe start offset inside longer recordings. */
+  readonly randomSlice?: boolean;
+  /** Optional fixed start offset in seconds. */
+  readonly startOffsetSec?: number;
+}
+
+export interface AudioCueSampleConfig {
+  readonly variants: readonly AudioSampleVariant[];
+  /** Scale factor applied relative to cue.baseGain to balance normalized recordings. */
+  readonly sampleGain?: number;
+  /** True when the asset is intended for continuous looping playback. */
+  readonly loop?: boolean;
+}
+
+/**
+ * Declarative mapping from existing AudioCueIds to real audio files in /public/.
+ * Only files verified to exist on disk are listed here; unmapped cues continue
+ * using the procedural synthesizer seamlessly.
+ */
+export const AUDIO_SAMPLE_ASSETS: Partial<Record<AudioCueId, AudioCueSampleConfig>> = {
+  // Horse vocalizations & movement
+  wildlife_horse_neigh: {
+    sampleGain: 1.9,
+    variants: [
+      { path: 'animals/horse.wav' },
+      { path: 'animals/dragon-studio-horse-neigh-515279.mp3' },
+    ],
+  },
+  animal_horse_snort: {
+    sampleGain: 1.8,
+    variants: [
+      { path: 'animals/mixkit-hard-big-horse-snort-80.wav' },
+    ],
+  },
+  animal_horse_gallop: {
+    sampleGain: 1.6,
+    variants: [
+      { path: 'animals/Horse gallop.mp3', maxDurationSec: 1.6, fadeOutSec: 0.2, randomSlice: true },
+      { path: 'animals/horse-fast-gallop.wav', maxDurationSec: 1.6, fadeOutSec: 0.2, randomSlice: true },
+    ],
+  },
+
+  // Camel
+  wildlife_camel_grunt: {
+    sampleGain: 1.9,
+    variants: [
+      { path: 'animals/camel.mp3', maxDurationSec: 3.5, fadeOutSec: 0.3 },
+    ],
+  },
+
+  // Donkey vocalization & breathing
+  wildlife_donkey_bray: {
+    sampleGain: 1.8,
+    variants: [
+      { path: 'animals/donkey.mp3', maxDurationSec: 3.5, fadeOutSec: 0.3 },
+    ],
+  },
+  animal_donkey_breath: {
+    sampleGain: 1.6,
+    variants: [
+      { path: 'animals/freesound_community-ane-qui-respire-27899.mp3', maxDurationSec: 2.6, fadeOutSec: 0.35, randomSlice: true },
+    ],
+  },
+
+  // Dog
+  wildlife_dog_bark: {
+    sampleGain: 1.85,
+    variants: [
+      { path: 'animals/dog.mp3' },
+      { path: 'animals/dog.wav' },
+    ],
+  },
+
+  // Other animals
+  wildlife_cow_moo: {
+    sampleGain: 1.85,
+    variants: [{ path: 'animals/cow.mp3' }],
+  },
+  wildlife_sheep_baa: {
+    sampleGain: 1.85,
+    variants: [{ path: 'animals/sheep.mp3' }],
+  },
+  wildlife_goat_bleat: {
+    sampleGain: 1.85,
+    variants: [
+      { path: 'animals/goat.mp3' },
+      { path: 'animals/goat.wav' },
+    ],
+  },
+  wildlife_bear_growl: {
+    sampleGain: 1.95,
+    variants: [{ path: 'animals/bear.mp3' }],
+  },
+  wildlife_wolf_howl: {
+    sampleGain: 1.9,
+    variants: [{ path: 'animals/wolf.mp3', maxDurationSec: 4.5, fadeOutSec: 0.4 }],
+  },
+  wildlife_deer_call: {
+    sampleGain: 1.85,
+    variants: [{ path: 'animals/deer.mp3' }],
+  },
+  wildlife_chicken_cluck: {
+    sampleGain: 1.8,
+    variants: [{ path: 'animals/chicken.wav', maxDurationSec: 3.2, fadeOutSec: 0.25 }],
+  },
+  wildlife_cat_meow: {
+    sampleGain: 1.8,
+    variants: [{ path: 'animals/cat.wav' }],
+  },
+  wildlife_bird_chirp: {
+    sampleGain: 1.5,
+    variants: [
+      { path: 'animals/birds.mp3', maxDurationSec: 2.8, fadeOutSec: 0.35, randomSlice: true },
+    ],
+  },
+
+  // Environment birds
+  env_forest: {
+    sampleGain: 1.15,
+    loop: true,
+    variants: [{ path: 'environment/birds.mp3' }],
+  },
+
+  // Animal actions & movement
+  animal_eat: {
+    sampleGain: 1.8,
+    variants: [{ path: 'animals/Animal eating.mp3' }],
+  },
+  animal_walk: {
+    sampleGain: 1.5,
+    variants: [
+      { path: 'animals/Animal walking.mp3', maxDurationSec: 0.65, fadeOutSec: 0.12, randomSlice: true },
+    ],
+  },
+  animal_run: {
+    sampleGain: 1.55,
+    variants: [
+      { path: 'animals/Animal running.mp3', maxDurationSec: 0.55, fadeOutSec: 0.1, randomSlice: true },
+    ],
+  },
+  animal_jump: {
+    sampleGain: 1.65,
+    variants: [
+      { path: 'animals/Animal jumping.mp3', maxDurationSec: 1.1, fadeOutSec: 0.18 },
+    ],
+  },
+  animal_land: {
+    sampleGain: 1.65,
+    variants: [{ path: 'animals/Animal landing.mp3' }],
+  },
+
+  // Footsteps (note: footstep_snow has no file yet and stays procedural)
+  footstep_grass: {
+    sampleGain: 1.65,
+    variants: [
+      { path: 'footsteps/grass footsteps.mp3', maxDurationSec: 0.36, fadeOutSec: 0.08, randomSlice: true },
+      { path: 'footsteps/footsteps grass.wav', maxDurationSec: 0.36, fadeOutSec: 0.08, randomSlice: true },
+    ],
+  },
+  footstep_dirt: {
+    sampleGain: 1.65,
+    variants: [
+      { path: 'footsteps/Dirt footsteps.mp3', maxDurationSec: 0.34, fadeOutSec: 0.08, randomSlice: true },
+    ],
+  },
+  footstep_sand: {
+    sampleGain: 1.6,
+    variants: [
+      { path: 'footsteps/Sand footsteps.mp3', maxDurationSec: 0.38, fadeOutSec: 0.08, randomSlice: true },
+    ],
+  },
+  footstep_stone: {
+    sampleGain: 1.6,
+    variants: [
+      { path: 'footsteps/Stone footsteps.mp3', maxDurationSec: 0.32, fadeOutSec: 0.08, randomSlice: true },
+    ],
+  },
+  footstep_water: {
+    sampleGain: 1.5,
+    variants: [
+      { path: 'footsteps/Water footsteps.mp3', maxDurationSec: 0.42, fadeOutSec: 0.1, randomSlice: true },
+    ],
+  },
+  footstep_wood: {
+    sampleGain: 1.65,
+    variants: [
+      { path: 'footsteps/Wood footsteps.mp3', maxDurationSec: 0.34, fadeOutSec: 0.08, randomSlice: true },
+    ],
+  },
+};
+
+/**
+ * Safely encodes a relative public audio asset path (handling spaces and special
+ * characters) and respects Vite's configured base URL (default './' for Web & Android).
+ */
+export function buildAudioAssetUrl(relativePath: string, baseUrl?: string): string {
+  const cleaned = relativePath.replace(/^\/+/, '');
+  const encoded = cleaned
+    .split('/')
+    .filter((segment) => segment.length > 0)
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+
+  let rawBase = baseUrl;
+  if (rawBase === undefined) {
+    try {
+      const meta = import.meta as unknown as { env?: { BASE_URL?: string } };
+      rawBase = meta?.env?.BASE_URL ?? './';
+    } catch {
+      rawBase = './';
+    }
+  }
+  const normalizedBase = !rawBase
+    ? './'
+    : rawBase.endsWith('/')
+      ? rawBase
+      : `${rawBase}/`;
+  return `${normalizedBase}${encoded}`;
+}
+
+export function getCueSampleConfig(cueId: AudioCueId): AudioCueSampleConfig | null {
+  return AUDIO_SAMPLE_ASSETS[cueId] ?? null;
+}
+
+export function getAllReferencedAudioPaths(): string[] {
+  const seen = new Set<string>();
+  for (const cfg of Object.values(AUDIO_SAMPLE_ASSETS)) {
+    if (!cfg) continue;
+    for (const v of cfg.variants) {
+      seen.add(v.path);
+    }
+  }
+  return Array.from(seen);
+}
 
 const missingCueWarnings = new Set<string>();
 

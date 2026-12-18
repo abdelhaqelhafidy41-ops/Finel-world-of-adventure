@@ -165,6 +165,11 @@ const MID_LOD_DIST_SQ = MID_LOD_DIST * MID_LOD_DIST;
 const MAX_ACTIVE_RIGS = 44;
 const CORPSE_DESPAWN_SECONDS = 12;
 const VOCALIZE_GLOBAL_COOLDOWN_SEC = 1.65;
+const ANIMAL_STEP_GLOBAL_COOLDOWN_SEC = 0.08;
+const ANIMAL_EAT_GLOBAL_COOLDOWN_SEC = 0.55;
+const ANIMAL_STEP_AUDIO_DIST_SQ = 32 * 32;
+const ANIMAL_JUMP_LAND_AUDIO_DIST_SQ = 30 * 30;
+const ANIMAL_EAT_AUDIO_DIST_SQ = 26 * 26;
 
 const SPECIES_LIST: AnimalSpecies[] = [
   'deer',
@@ -541,6 +546,38 @@ export interface WildlifeCallbacks {
     y: number,
     z: number,
   ) => void;
+  onAnimalStep?: (
+    animalId: string,
+    species: AnimalSpecies,
+    gait: 'walk' | 'run' | 'gallop',
+    x: number,
+    y: number,
+    z: number,
+    inWater: boolean,
+  ) => void;
+  onAnimalJump?: (
+    animalId: string,
+    species: AnimalSpecies,
+    x: number,
+    y: number,
+    z: number,
+  ) => void;
+  onAnimalLand?: (
+    animalId: string,
+    species: AnimalSpecies,
+    x: number,
+    y: number,
+    z: number,
+    inWater: boolean,
+    impactStrength: number,
+  ) => void;
+  onAnimalEat?: (
+    animalId: string,
+    species: AnimalSpecies,
+    x: number,
+    y: number,
+    z: number,
+  ) => void;
   onCompanionDamaged?: (
     animalId: string,
     species: AnimalSpecies,
@@ -595,6 +632,8 @@ export class WildlifeManager {
   private callbacks: WildlifeCallbacks = {};
   private frameCounter = 0;
   private lastVocalizeElapsed = -99;
+  private lastAnimalStepElapsed = -99;
+  private lastAnimalEatElapsed = -99;
 
   private nearRigDistSq = NEAR_RIG_DIST_SQ;
   private shadowDistSq = RIG_SHADOW_DIST_SQ;
@@ -673,6 +712,46 @@ export class WildlifeManager {
         }
         this.lastVocalizeElapsed = this.tickCtx.elapsed;
         this.callbacks.onAnimalVocalize(animalId, species, behaviorState, x, y, z);
+      },
+      onAnimalStep: (animalId, species, gait, x, y, z, inWater) => {
+        if (!this.callbacks.onAnimalStep) return;
+        const p = this.tickCtx.playerPos;
+        const dx = x - p.x;
+        const dz = z - p.z;
+        if (dx * dx + dz * dz > ANIMAL_STEP_AUDIO_DIST_SQ) return;
+        const now = this.tickCtx.elapsed;
+        if (now < this.lastAnimalStepElapsed) this.lastAnimalStepElapsed = -99;
+        if (now - this.lastAnimalStepElapsed < ANIMAL_STEP_GLOBAL_COOLDOWN_SEC) return;
+        this.lastAnimalStepElapsed = now;
+        this.callbacks.onAnimalStep(animalId, species, gait, x, y, z, inWater);
+      },
+      onAnimalJump: (animalId, species, x, y, z) => {
+        if (!this.callbacks.onAnimalJump) return;
+        const p = this.tickCtx.playerPos;
+        const dx = x - p.x;
+        const dz = z - p.z;
+        if (dx * dx + dz * dz > ANIMAL_JUMP_LAND_AUDIO_DIST_SQ) return;
+        this.callbacks.onAnimalJump(animalId, species, x, y, z);
+      },
+      onAnimalLand: (animalId, species, x, y, z, inWater, impactStrength) => {
+        if (!this.callbacks.onAnimalLand) return;
+        const p = this.tickCtx.playerPos;
+        const dx = x - p.x;
+        const dz = z - p.z;
+        if (dx * dx + dz * dz > ANIMAL_JUMP_LAND_AUDIO_DIST_SQ) return;
+        this.callbacks.onAnimalLand(animalId, species, x, y, z, inWater, impactStrength);
+      },
+      onAnimalEat: (animalId, species, x, y, z) => {
+        if (!this.callbacks.onAnimalEat) return;
+        const p = this.tickCtx.playerPos;
+        const dx = x - p.x;
+        const dz = z - p.z;
+        if (dx * dx + dz * dz > ANIMAL_EAT_AUDIO_DIST_SQ) return;
+        const now = this.tickCtx.elapsed;
+        if (now < this.lastAnimalEatElapsed) this.lastAnimalEatElapsed = -99;
+        if (now - this.lastAnimalEatElapsed < ANIMAL_EAT_GLOBAL_COOLDOWN_SEC) return;
+        this.lastAnimalEatElapsed = now;
+        this.callbacks.onAnimalEat(animalId, species, x, y, z);
       },
       getOwnedFollowSlot: (animalId, ownerPlayerId) =>
         this.getOwnedFollowSlot(animalId, ownerPlayerId),

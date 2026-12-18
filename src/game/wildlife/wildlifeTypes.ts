@@ -721,6 +721,38 @@ export interface WildlifeTickContext {
     y: number,
     z: number,
   ) => void;
+  onAnimalStep?: (
+    animalId: string,
+    species: AnimalSpecies,
+    gait: 'walk' | 'run' | 'gallop',
+    x: number,
+    y: number,
+    z: number,
+    inWater: boolean,
+  ) => void;
+  onAnimalJump?: (
+    animalId: string,
+    species: AnimalSpecies,
+    x: number,
+    y: number,
+    z: number,
+  ) => void;
+  onAnimalLand?: (
+    animalId: string,
+    species: AnimalSpecies,
+    x: number,
+    y: number,
+    z: number,
+    inWater: boolean,
+    impactStrength: number,
+  ) => void;
+  onAnimalEat?: (
+    animalId: string,
+    species: AnimalSpecies,
+    x: number,
+    y: number,
+    z: number,
+  ) => void;
   resolveCompanionOwnerPos?: (ownerPlayerId: string) => CompanionOwnerPosInfo | null;
   getOwnedFollowSlot?: (animalId: string, ownerPlayerId: string) => { index: number; total: number };
   queryHostileEnemies?: (x: number, z: number, radius: number) => CompanionEnemyTargetInfo[];
