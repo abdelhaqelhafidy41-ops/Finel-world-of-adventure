@@ -1148,6 +1148,34 @@ export function moveBodySubstepped(
 
   const playableLimit = options.playableLimit ?? PLAYABLE_RADIUS - 2;
   const maxWaterDepth = options.maxWaterDepth ?? 0.95;
+  const fx = Math.sin(yaw);
+  const fz = Math.cos(yaw);
+  const noseDist = Math.max(0.2, profile.frontOffset * 0.7);
+
+  const isTerrainCandidateAllowed = (
+    tx: number,
+    tz: number,
+    colliders: readonly WorldCollider[],
+  ): { allowed: boolean; waterBlocked: boolean } => {
+    const cg = groundHeightAt(tx, tz);
+    const cb = sampleWalkableBridgeHeight(tx, tz, pos.y, colliders as WorldCollider[], 1.25);
+    const cSurf = cb !== null ? Math.max(cg, cb) : cg;
+    const cSlope = cb !== null ? 0 : groundSlopeAt(tx, tz, cg);
+    const cDepth = Math.max(0, WATER_LEVEL - cSurf);
+
+    const noseX = tx + fx * noseDist;
+    const noseZ = tz + fz * noseDist;
+    const ng = groundHeightAt(noseX, noseZ);
+    const nb = sampleWalkableBridgeHeight(noseX, noseZ, pos.y, colliders as WorldCollider[], 1.25);
+    const nSurf = nb !== null ? Math.max(ng, nb) : ng;
+    const nSlope = nb !== null ? 0 : groundSlopeAt(noseX, noseZ, ng);
+
+    const slopeBlocked =
+      (cSlope > options.maxSlope && cSurf > pos.y + 0.36) ||
+      (nSlope > options.maxSlope * 1.15 && nSurf > pos.y + 0.5);
+    const waterBlocked = !options.swimmable && cDepth > maxWaterDepth;
+    return { allowed: !slopeBlocked && !waterBlocked, waterBlocked };
+  };
 
   let hitCount = 0;
   let hitTerrainLimit = false;
@@ -1159,33 +1187,58 @@ export function moveBodySubstepped(
     const candZ = pos.z + subDz;
 
     const colliders = options.queryCollidersNear(candX, candZ);
-    const cg = groundHeightAt(candX, candZ);
-    const cb = sampleWalkableBridgeHeight(candX, candZ, pos.y, colliders as WorldCollider[]);
-    const cSurf = cb !== null ? Math.max(cg, cb) : cg;
-    const cSlope = cb !== null ? 0 : groundSlopeAt(candX, candZ, cg);
-    const cDepth = Math.max(0, WATER_LEVEL - cSurf);
+    const primary = isTerrainCandidateAllowed(candX, candZ, colliders);
 
-    // Check front nose point for sudden cliff walls at gallop speed
-    const fx = Math.sin(yaw);
-    const fz = Math.cos(yaw);
-    const noseX = candX + fx * Math.max(0.2, profile.frontOffset * 0.7);
-    const noseZ = candZ + fz * Math.max(0.2, profile.frontOffset * 0.7);
-    const ng = groundHeightAt(noseX, noseZ);
-    const nb = sampleWalkableBridgeHeight(noseX, noseZ, pos.y, colliders as WorldCollider[]);
-    const nSurf = nb !== null ? Math.max(ng, nb) : ng;
-    const nSlope = nb !== null ? 0 : groundSlopeAt(noseX, noseZ, ng);
-
-    const slopeBlocked =
-      (cSlope > options.maxSlope && cSurf > pos.y + 0.3) ||
-      (nSlope > options.maxSlope * 1.15 && nSurf > pos.y + 0.48);
-    const waterBlocked = !options.swimmable && cDepth > maxWaterDepth;
-
-    if (!slopeBlocked && !waterBlocked) {
+    if (primary.allowed) {
       pos.x = candX;
       pos.z = candZ;
     } else {
       hitTerrainLimit = true;
-      if (velocity) {
+      let slid = false;
+
+      // Project movement onto terrain contour tangent (downhill normal for cliffs, uphill normal for water)
+      const eps = 0.5;
+      const gx = groundHeightAt(candX + eps, candZ) - groundHeightAt(candX - eps, candZ);
+      const gz = groundHeightAt(candX, candZ + eps) - groundHeightAt(candX, candZ - eps);
+      const gMag = Math.hypot(gx, gz);
+      if (gMag > 0.002) {
+        const sign = primary.waterBlocked ? 1 : -1;
+        const nx = (gx / gMag) * sign;
+        const nz = (gz / gMag) * sign;
+        if (velocity) {
+          stripInwardVelocity(velocity, nx, nz);
+        }
+        const inward = subDx * (-nx) + subDz * (-nz);
+        const slideDx = inward > 0 ? subDx + nx * inward : subDx;
+        const slideDz = inward > 0 ? subDz + nz * inward : subDz;
+        if (Math.hypot(slideDx, slideDz) > 1e-4) {
+          const slideX = pos.x + slideDx;
+          const slideZ = pos.z + slideDz;
+          if (isTerrainCandidateAllowed(slideX, slideZ, colliders).allowed) {
+            pos.x = slideX;
+            pos.z = slideZ;
+            slid = true;
+          }
+        }
+      }
+
+      // Axis-separated fallback slide along diagonal ridges or shorelines
+      if (!slid && Math.abs(subDx) > 1e-4) {
+        if (isTerrainCandidateAllowed(candX, pos.z, colliders).allowed) {
+          pos.x = candX;
+          if (velocity) velocity.z *= 0.35;
+          slid = true;
+        }
+      }
+      if (!slid && Math.abs(subDz) > 1e-4) {
+        if (isTerrainCandidateAllowed(pos.x, candZ, colliders).allowed) {
+          pos.z = candZ;
+          if (velocity) velocity.x *= 0.35;
+          slid = true;
+        }
+      }
+
+      if (!slid && velocity) {
         velocity.x *= 0.3;
         velocity.z *= 0.3;
       }

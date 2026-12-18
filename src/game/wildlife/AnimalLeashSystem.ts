@@ -15,8 +15,18 @@ import {
   getAnimalDefinition,
   getAnimalLocomotionProfile,
 } from './AnimalDefinitions';
-import { computeSteeredDirection } from './AnimalLocomotion';
-import { CollisionLayer, moveBodySubstepped } from '../physics/CollisionWorld';
+import {
+  BreadcrumbTrail,
+  type SteeredDirectionResult,
+  computeSteeredDirection,
+  hasClearPathForAnimal,
+} from './AnimalLocomotion';
+import {
+  CollisionLayer,
+  isCapsuleBlocked,
+  moveBodySubstepped,
+  resolveOrientedBodyColliders,
+} from '../physics/CollisionWorld';
 import { stepAnimalStamina } from './AnimalStaminaSystem';
 import type { WildlifeManager } from './WildlifeManager';
 import type {
@@ -50,8 +60,15 @@ const _tangent = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 const _side = new THREE.Vector3();
 const _binorm = new THREE.Vector3();
-const _steerOut = { dirX: 0, dirZ: 1, blocked: false };
+const _steerOut: SteeredDirectionResult = {
+  dirX: 0,
+  dirZ: 1,
+  blocked: false,
+  chosenOffset: 0,
+};
 const _trailSampleOut = { x: 0, z: 0 };
+const _playerWpOut = { x: 0, z: 0 };
+const _safeFollowOut = { x: 0, y: 0, z: 0 };
 const _frontColProfile: AnimalCollisionProfile = {
   bodyRadius: 0.4,
   halfLength: 0.8,
@@ -182,6 +199,18 @@ export class AnimalLeashSystem {
   private readonly activelyFollowingAnimals = new Set<string>();
   private readonly posts = new Map<string, TetherPostRecord>();
   private readonly trailBuffers = new Map<string, CaravanTrailBuffer>();
+  private readonly playerTrails = new Map<string, BreadcrumbTrail>();
+  private readonly followSteerStates = new Map<
+    string,
+    {
+      sidePref: number;
+      sideTimer: number;
+      stuckTimer: number;
+      anchorX: number;
+      anchorZ: number;
+      initialized: boolean;
+    }
+  >();
 
   private readonly ropePool: RopeVisualSlot[] = [];
   private readonly ropeMat: THREE.MeshStandardMaterial;
@@ -658,6 +687,7 @@ export class AnimalLeashSystem {
       this.animalToLeashId.delete(conn.animalId);
     }
     this.activelyFollowingAnimals.delete(conn.animalId);
+    this.followSteerStates.delete(conn.animalId);
 
     const a = this.wildlife.getAnimalById(conn.animalId) ?? null;
     if (resetAnimalState && a) {
@@ -1253,6 +1283,8 @@ export class AnimalLeashSystem {
       this.removeTetherPost(postId);
     }
     this.trailBuffers.clear();
+    this.playerTrails.clear();
+    this.followSteerStates.clear();
     for (const slot of this.ropePool) {
       slot.assignedLeashId = null;
       slot.mesh.visible = false;
@@ -1586,9 +1618,19 @@ export class AnimalLeashSystem {
       }
     }
 
-    // 2. Step physics for locally held player leashes (distributed fan formation)
+    // 2. Step physics for locally held player leashes (distributed fan formation + breadcrumb trail)
     const localHeld = this.getPlayerHeldLeashes(localPlayerId);
     const totalLocalHeld = localHeld.length;
+    if (totalLocalHeld > 0) {
+      let pTrail = this.playerTrails.get(localPlayerId);
+      if (!pTrail) {
+        pTrail = new BreadcrumbTrail(48, 0.85);
+        this.playerTrails.set(localPlayerId, pTrail);
+      }
+      pTrail.record(localPlayerGroundPos.x, localPlayerGroundPos.z);
+    } else {
+      this.playerTrails.get(localPlayerId)?.clear();
+    }
     for (let idx = 0; idx < totalLocalHeld; idx++) {
       const conn = localHeld[idx];
       const animal = this.wildlife.getAnimalById(conn.animalId);
@@ -1673,10 +1715,23 @@ export class AnimalLeashSystem {
           const push = Math.min(0.28, (minTouchSep - d) * 0.65);
           follower.position.x += nx * push;
           follower.position.z += nz * push;
+          const postSepCols = this.queryCollidersNear(follower.position.x, follower.position.z);
+          resolveOrientedBodyColliders(
+            follower.position,
+            follower.yaw,
+            null,
+            bProf,
+            postSepCols,
+            {
+              layer: CollisionLayer.ANIMAL,
+              selfId: follower.id,
+              iterations: 1,
+            },
+          );
           follower.syncTransportVisuals(
             0.001,
             this.elapsedAccum,
-            this.queryCollidersNear(follower.position.x, follower.position.z),
+            postSepCols,
             0,
             'near',
           );
@@ -1801,21 +1856,95 @@ export class AnimalLeashSystem {
       a.position.z -= nz * push;
       b.position.x += nx * push;
       b.position.z += nz * push;
-      a.syncTransportVisuals(
-        0.001,
-        this.elapsedAccum,
-        this.queryCollidersNear(a.position.x, a.position.z),
-        0,
-        'near',
-      );
-      b.syncTransportVisuals(
-        0.001,
-        this.elapsedAccum,
-        this.queryCollidersNear(b.position.x, b.position.z),
-        0,
-        'near',
-      );
+      const aProf = getAnimalCollisionProfile(a.species, a.scale, _frontColProfile);
+      const aCols = this.queryCollidersNear(a.position.x, a.position.z);
+      resolveOrientedBodyColliders(a.position, a.yaw, null, aProf, aCols, {
+        layer: CollisionLayer.ANIMAL,
+        selfId: a.id,
+        iterations: 1,
+      });
+      a.syncTransportVisuals(0.001, this.elapsedAccum, aCols, 0, 'near');
+
+      const bProf = getAnimalCollisionProfile(b.species, b.scale, _followerColProfile);
+      const bCols = this.queryCollidersNear(b.position.x, b.position.z);
+      resolveOrientedBodyColliders(b.position, b.yaw, null, bProf, bCols, {
+        layer: CollisionLayer.ANIMAL,
+        selfId: b.id,
+        iterations: 1,
+      });
+      b.syncTransportVisuals(0.001, this.elapsedAccum, bCols, 0, 'near');
     }
+  }
+
+  private getOrCreateFollowSteerState(animal: Animal) {
+    let st = this.followSteerStates.get(animal.id);
+    if (!st) {
+      st = {
+        sidePref: 0,
+        sideTimer: 0,
+        stuckTimer: 0,
+        anchorX: animal.position.x,
+        anchorZ: animal.position.z,
+        initialized: true,
+      };
+      this.followSteerStates.set(animal.id, st);
+    }
+    return st;
+  }
+
+  private findSafeFollowPosition(
+    prefX: number,
+    prefZ: number,
+    refY: number,
+    prof: AnimalCollisionProfile,
+    swimmable: boolean,
+    out: { x: number; y: number; z: number },
+  ): boolean {
+    const check = (tx: number, tz: number): number | null => {
+      if (tx * tx + tz * tz > (PLAYABLE_RADIUS - 14) * (PLAYABLE_RADIUS - 14)) return null;
+      const cols = this.queryCollidersNear(tx, tz);
+      const gh = groundHeightAt(tx, tz);
+      const bh = sampleWalkableBridgeHeight(tx, tz, refY, cols, 1.4);
+      const sy = bh !== null ? Math.max(gh, bh) : gh;
+      if (!swimmable && sy < WATER_LEVEL - 0.35) return null;
+      if (
+        isCapsuleBlocked(
+          tx,
+          sy,
+          tz,
+          prof.bodyRadius + 0.08,
+          prof.bodyHeight,
+          cols,
+        )
+      ) {
+        return null;
+      }
+      return sy;
+    };
+
+    const directY = check(prefX, prefZ);
+    if (directY !== null) {
+      out.x = prefX;
+      out.y = directY;
+      out.z = prefZ;
+      return true;
+    }
+
+    for (let rad = 1.0; rad <= 6.5; rad += 1.1) {
+      for (let a = 0; a < 10; a++) {
+        const ang = (a / 10) * Math.PI * 2;
+        const tx = prefX + Math.sin(ang) * rad;
+        const tz = prefZ + Math.cos(ang) * rad;
+        const y = check(tx, tz);
+        if (y !== null) {
+          out.x = tx;
+          out.y = y;
+          out.z = tz;
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private computeCaravanGap(
@@ -1926,6 +2055,13 @@ export class AnimalLeashSystem {
     const followerProf = getAnimalCollisionProfile(follower.species, follower.scale, _followerColProfile);
     const desiredGap = this.computeCaravanGap(frontProf, followerProf, front.scale, follower.scale);
     const maxLen = Math.max(conn.maximumLength, desiredGap * 2.25);
+    const swimmable = follower.hasCapability('swimmable');
+    const effectiveMaxSlope = Math.max(def.maxSlope + 0.16, 0.54);
+    const steerState = this.getOrCreateFollowSteerState(follower);
+    if (steerState.sideTimer > 0) {
+      steerState.sideTimer = Math.max(0, steerState.sideTimer - clampedDt);
+      if (steerState.sideTimer <= 0) steerState.sidePref = 0;
+    }
 
     const directDx = front.position.x - follower.position.x;
     const directDz = front.position.z - follower.position.z;
@@ -1936,25 +2072,47 @@ export class AnimalLeashSystem {
     if (directDist > Math.max(maxLen * 3.8, 20.0)) {
       const backX = front.position.x - Math.sin(front.yaw) * (desiredGap + 0.35);
       const backZ = front.position.z - Math.cos(front.yaw) * (desiredGap + 0.35);
-      const rgY = groundHeightAt(backX, backZ);
-      const rbY = sampleWalkableBridgeHeight(
-        backX,
-        backZ,
-        front.position.y,
-        this.queryCollidersNear(backX, backZ),
-      );
-      const safeY = rbY !== null ? Math.max(rgY, rbY) : rgY;
-      if (follower.hasCapability('swimmable') || safeY >= WATER_LEVEL + 0.25) {
-        follower.position.set(backX, safeY, backZ);
+      if (
+        this.findSafeFollowPosition(
+          backX,
+          backZ,
+          front.position.y,
+          followerProf,
+          swimmable,
+          _safeFollowOut,
+        )
+      ) {
+        follower.position.set(_safeFollowOut.x, _safeFollowOut.y, _safeFollowOut.z);
         follower.velocity.set(0, 0, 0);
         follower.yaw = front.yaw;
+        steerState.stuckTimer = 0;
+        steerState.anchorX = _safeFollowOut.x;
+        steerState.anchorZ = _safeFollowOut.z;
         this.seedTrailBehindFront(front);
       }
     }
 
     this.sampleTrailPointBehind(front, desiredGap * 0.9, _trailSampleOut);
-    // Blend slightly toward front animal directly if falling far behind so curved shortcuts stay tight
-    const directBlend = THREE.MathUtils.clamp((directDist - desiredGap * 1.45) / 4.5, 0, 0.55);
+    // Only shortcut off the front animal's safe breadcrumb trail when direct line of travel is unobstructed
+    const directClear =
+      directDist <= 22 &&
+      hasClearPathForAnimal(
+        follower.position.x,
+        follower.position.z,
+        follower.position.y,
+        front.position.x,
+        front.position.z,
+        followerProf.bodyRadius,
+        followerProf.bodyHeight,
+        swimmable,
+        effectiveMaxSlope,
+        this.queryCollidersNear,
+        undefined,
+        follower.traits.habitat === 'amphibious',
+      );
+    const directBlend = directClear
+      ? THREE.MathUtils.clamp((directDist - desiredGap * 1.45) / 4.5, 0, 0.55)
+      : 0;
     const idealX = THREE.MathUtils.lerp(
       _trailSampleOut.x,
       front.position.x - Math.sin(front.yaw) * (desiredGap * 0.7),
@@ -1995,10 +2153,11 @@ export class AnimalLeashSystem {
       follower.position.z,
       follower.position.y,
       nearColliders,
+      1.25,
     );
     const surfY = bY !== null ? Math.max(gY, bY) : gY;
     const waterDepth = Math.max(0, WATER_LEVEL - surfY);
-    const inWater = follower.hasCapability('swimmable') && waterDepth > 0.45;
+    const inWater = swimmable && waterDepth > 0.45;
     const slope = bY !== null ? 0 : groundSlopeAt(follower.position.x, follower.position.z);
 
     const mod = stepAnimalStamina({
@@ -2037,21 +2196,37 @@ export class AnimalLeashSystem {
         dx / distToTrailSlot,
         dz / distToTrailSlot,
         speedTarget,
-        Math.max(0.45, followerProf.bodyRadius),
-        follower.hasCapability('swimmable'),
+        Math.max(0.42, followerProf.bodyRadius),
+        swimmable,
         false,
         false,
         true,
-        def.maxSlope + 0.12,
+        effectiveMaxSlope,
         NO_VILLAGE_CLEARANCE,
         nearColliders,
         _steerOut,
         undefined,
         followerProf.bodyHeight,
+        {
+          amphibious: follower.traits.habitat === 'amphibious',
+          isFollowing: true,
+          targetDist: distToTrailSlot,
+          sidePreference: steerState.sidePref,
+        },
       );
 
-      const dirX = _steerOut.blocked ? dx / distToTrailSlot : _steerOut.dirX;
-      const dirZ = _steerOut.blocked ? dz / distToTrailSlot : _steerOut.dirZ;
+      let dirX = _steerOut.dirX;
+      let dirZ = _steerOut.dirZ;
+      if (!_steerOut.blocked && Math.abs(_steerOut.chosenOffset ?? 0) > 0.22) {
+        steerState.sidePref = Math.sign(_steerOut.chosenOffset!);
+        steerState.sideTimer = 1.4;
+      } else if (_steerOut.blocked) {
+        const sideSign = steerState.sidePref !== 0 ? steerState.sidePref : 1;
+        const tangentYaw = Math.atan2(dx, dz) + sideSign * (Math.PI * 0.48);
+        dirX = Math.sin(tangentYaw);
+        dirZ = Math.cos(tangentYaw);
+      }
+
       const targetYaw = Math.atan2(dirX, dirZ);
       const diff = normalizeAngle(targetYaw - follower.yaw);
       const maxTurn = mod.effectiveTurnSpeed * clampedDt;
@@ -2071,15 +2246,51 @@ export class AnimalLeashSystem {
         followerProf,
         {
           queryCollidersNear: this.queryCollidersNear,
-          maxSlope: def.maxSlope + 0.14,
-          swimmable: follower.hasCapability('swimmable'),
+          maxSlope: effectiveMaxSlope,
+          swimmable,
           maxWaterDepth: 0.95,
           layer: CollisionLayer.ANIMAL,
           selfId: follower.id,
           lod: 'high',
         },
       );
+
+      // Net-displacement stuck watchdog for caravan followers
+      const prevStuck = steerState.stuckTimer;
+      steerState.stuckTimer += clampedDt;
+      const movedSinceAnchor = Math.hypot(
+        follower.position.x - steerState.anchorX,
+        follower.position.z - steerState.anchorZ,
+      );
+      if (movedSinceAnchor >= 1.45) {
+        steerState.stuckTimer = 0;
+        steerState.anchorX = follower.position.x;
+        steerState.anchorZ = follower.position.z;
+      } else if (steerState.stuckTimer > 3.6 && directDist > maxLen * 1.15) {
+        if (
+          this.findSafeFollowPosition(
+            _trailSampleOut.x,
+            _trailSampleOut.z,
+            front.position.y,
+            followerProf,
+            swimmable,
+            _safeFollowOut,
+          )
+        ) {
+          follower.position.set(_safeFollowOut.x, _safeFollowOut.y, _safeFollowOut.z);
+          follower.velocity.set(0, 0, 0);
+          steerState.stuckTimer = 0;
+          steerState.anchorX = _safeFollowOut.x;
+          steerState.anchorZ = _safeFollowOut.z;
+        }
+      } else if (Math.floor(steerState.stuckTimer / 1.35) > Math.floor(prevStuck / 1.35)) {
+        steerState.sidePref = steerState.sidePref === 0 ? 1 : -steerState.sidePref;
+        steerState.sideTimer = 1.6;
+      }
     } else {
+      steerState.stuckTimer = 0;
+      steerState.anchorX = follower.position.x;
+      steerState.anchorZ = follower.position.z;
       const decel = 1 - Math.exp(-profile.deceleration * 1.25 * clampedDt);
       follower.velocity.x += (0 - follower.velocity.x) * decel;
       follower.velocity.z += (0 - follower.velocity.z) * decel;
@@ -2116,10 +2327,11 @@ export class AnimalLeashSystem {
       follower.position.z,
       follower.position.y,
       postColliders,
+      1.25,
     );
     const postSurf = postB !== null ? Math.max(postG, postB) : postG;
     const postDepth = Math.max(0, WATER_LEVEL - postSurf);
-    if (follower.hasCapability('swimmable') && postDepth > 0.55) {
+    if (swimmable && postDepth > 0.55) {
       follower.blackboard.inWater = true;
       follower.position.y = THREE.MathUtils.damp(
         follower.position.y,
@@ -2148,7 +2360,15 @@ export class AnimalLeashSystem {
   ): void {
     const def = getAnimalDefinition(animal.species);
     const profile = getAnimalLocomotionProfile(animal.species);
+    const animalProf = getAnimalCollisionProfile(animal.species, animal.scale, _followerColProfile);
     const maxLen = conn.maximumLength;
+    const swimmable = animal.hasCapability('swimmable');
+    const effectiveMaxSlope = Math.max(def.maxSlope + 0.16, 0.54);
+    const steerState = this.getOrCreateFollowSteerState(animal);
+    if (steerState.sideTimer > 0) {
+      steerState.sideTimer = Math.max(0, steerState.sideTimer - clampedDt);
+      if (steerState.sideTimer <= 0) steerState.sidePref = 0;
+    }
 
     // Fan multiple animals left/right and slightly staggered behind player so ropes don't tangle
     const handSign = conn.handSide === 'left' ? -1 : 1;
@@ -2169,9 +2389,9 @@ export class AnimalLeashSystem {
       targetAnchorZ += rightZ * lateralSpread + fwdZ * backOffset;
     }
 
-    const dx = targetAnchorX - animal.position.x;
-    const dz = targetAnchorZ - animal.position.z;
-    const distToSlot = Math.hypot(dx, dz);
+    const slotDx = targetAnchorX - animal.position.x;
+    const slotDz = targetAnchorZ - animal.position.z;
+    const distToSlot = Math.hypot(slotDx, slotDz);
     const distToPlayer = Math.hypot(
       leaderGroundPos.x - animal.position.x,
       leaderGroundPos.z - animal.position.z,
@@ -2183,15 +2403,22 @@ export class AnimalLeashSystem {
       const inv = 1 / Math.max(0.01, distToPlayer);
       const rx = targetAnchorX - pDx * inv * preferredGap * 0.55;
       const rz = targetAnchorZ - pDz * inv * preferredGap * 0.55;
-      const rgY = groundHeightAt(rx, rz);
-      const rbY = sampleWalkableBridgeHeight(
-        rx,
-        rz,
-        animal.position.y,
-        this.queryCollidersNear(rx, rz),
-      );
-      animal.position.set(rx, rbY !== null ? Math.max(rgY, rbY) : rgY, rz);
-      animal.velocity.set(0, 0, 0);
+      if (
+        this.findSafeFollowPosition(
+          rx,
+          rz,
+          leaderGroundPos.y,
+          animalProf,
+          swimmable,
+          _safeFollowOut,
+        )
+      ) {
+        animal.position.set(_safeFollowOut.x, _safeFollowOut.y, _safeFollowOut.z);
+        animal.velocity.set(0, 0, 0);
+        steerState.stuckTimer = 0;
+        steerState.anchorX = _safeFollowOut.x;
+        steerState.anchorZ = _safeFollowOut.z;
+      }
     }
 
     const activeGap = totalHeld > 1 ? Math.max(0.8, preferredGap * 0.55) : preferredGap;
@@ -2202,9 +2429,12 @@ export class AnimalLeashSystem {
       this.activelyFollowingAnimals.delete(animal.id);
     }
 
+    const playerTooClose =
+      totalHeld === 1 && distToPlayer < Math.max(0.88, animalProf.bodyRadius + 0.42);
     const wantsMove =
-      (currentlyFollowing || this.activelyFollowingAnimals.has(animal.id)) &&
-      distToSlot > 0.25;
+      playerTooClose ||
+      ((currentlyFollowing || this.activelyFollowingAnimals.has(animal.id)) &&
+        distToSlot > 0.25);
     const needsSprint =
       distToPlayer > maxLen * 0.92 ||
       (leaderSpeed > def.runSpeed * 0.95 && distToSlot > activeGap + 1.0);
@@ -2216,10 +2446,11 @@ export class AnimalLeashSystem {
       animal.position.z,
       animal.position.y,
       nearColliders,
+      1.25,
     );
     const surfY = bY !== null ? Math.max(gY, bY) : gY;
     const waterDepth = Math.max(0, WATER_LEVEL - surfY);
-    const inWater = animal.hasCapability('swimmable') && waterDepth > 0.45;
+    const inWater = swimmable && waterDepth > 0.45;
     const slope = bY !== null ? 0 : groundSlopeAt(animal.position.x, animal.position.z);
 
     const mod = stepAnimalStamina({
@@ -2238,10 +2469,76 @@ export class AnimalLeashSystem {
       infiniteStamina: this.infiniteStamina,
     });
 
+    // Follow player's breadcrumb trail when an obstacle blocks the direct path
+    let goalX = targetAnchorX;
+    let goalZ = targetAnchorZ;
+    let usingPlayerTrail = false;
+    const pTrail = this.playerTrails.get(conn.sourceEntityId);
+    if (wantsMove && !playerTooClose && pTrail && pTrail.length > 0 && distToSlot > 1.4) {
+      const directClear =
+        distToSlot <= 22 &&
+        hasClearPathForAnimal(
+          animal.position.x,
+          animal.position.z,
+          animal.position.y,
+          targetAnchorX,
+          targetAnchorZ,
+          animalProf.bodyRadius,
+          animalProf.bodyHeight,
+          swimmable,
+          effectiveMaxSlope,
+          this.queryCollidersNear,
+          undefined,
+          animal.traits.habitat === 'amphibious',
+        );
+      if (!directClear) {
+        if (
+          pTrail.selectWaypoint(
+            animal.position.x,
+            animal.position.z,
+            animal.position.y,
+            animalProf.bodyRadius,
+            animalProf.bodyHeight,
+            swimmable,
+            effectiveMaxSlope,
+            this.queryCollidersNear,
+            _playerWpOut,
+            undefined,
+            animal.traits.habitat === 'amphibious',
+          )
+        ) {
+          goalX = _playerWpOut.x;
+          goalZ = _playerWpOut.z;
+          usingPlayerTrail = true;
+        }
+      }
+    }
+
+    const dx = goalX - animal.position.x;
+    const dz = goalZ - animal.position.z;
+    const distToGoal = Math.hypot(dx, dz);
+
     const prevYaw = animal.yaw;
-    if (wantsMove && distToSlot > 0.05) {
-      const tensionScale =
-        distToPlayer > maxLen
+    if (wantsMove && (distToGoal > 0.05 || playerTooClose)) {
+      let desiredDirX = distToGoal > 0.05 ? dx / distToGoal : Math.sin(animal.yaw);
+      let desiredDirZ = distToGoal > 0.05 ? dz / distToGoal : Math.cos(animal.yaw);
+      if (playerTooClose) {
+        // Yield politely to the side when the player turns and walks right into the leashed animal
+        const awayX = animal.position.x - leaderGroundPos.x;
+        const awayZ = animal.position.z - leaderGroundPos.z;
+        const sideSign = handSign;
+        const perpX = Math.cos(leaderYaw) * sideSign;
+        const perpZ = -Math.sin(leaderYaw) * sideSign;
+        const vx = awayX * 0.7 + perpX * 0.85;
+        const vz = awayZ * 0.7 + perpZ * 0.85;
+        const vLen = Math.hypot(vx, vz) || 1;
+        desiredDirX = vx / vLen;
+        desiredDirZ = vz / vLen;
+      }
+
+      const tensionScale = playerTooClose
+        ? 0.65
+        : distToPlayer > maxLen
           ? 1.15
           : THREE.MathUtils.clamp((distToSlot - activeGap) / 2.2, 0.42, 1.0);
       const goalSpeed = Math.min(
@@ -2254,22 +2551,40 @@ export class AnimalLeashSystem {
         animal.position.z,
         animal.position.y,
         animal.yaw,
-        dx / distToSlot,
-        dz / distToSlot,
+        desiredDirX,
+        desiredDirZ,
         goalSpeed,
-        Math.max(0.45, animal.traits.bodyRadius * animal.scale),
-        animal.hasCapability('swimmable'),
+        Math.max(0.42, animalProf.bodyRadius),
+        swimmable,
         false,
         false,
         true,
-        def.maxSlope + 0.1,
+        effectiveMaxSlope,
         NO_VILLAGE_CLEARANCE,
         nearColliders,
         _steerOut,
+        undefined,
+        animalProf.bodyHeight,
+        {
+          amphibious: animal.traits.habitat === 'amphibious',
+          isFollowing: true,
+          targetDist: playerTooClose ? 1.5 : distToGoal,
+          sidePreference: steerState.sidePref,
+        },
       );
 
-      const dirX = _steerOut.blocked ? dx / distToSlot : _steerOut.dirX;
-      const dirZ = _steerOut.blocked ? dz / distToSlot : _steerOut.dirZ;
+      let dirX = _steerOut.dirX;
+      let dirZ = _steerOut.dirZ;
+      if (!_steerOut.blocked && Math.abs(_steerOut.chosenOffset ?? 0) > 0.22) {
+        steerState.sidePref = Math.sign(_steerOut.chosenOffset!);
+        steerState.sideTimer = 1.4;
+      } else if (_steerOut.blocked) {
+        const sideSign = steerState.sidePref !== 0 ? steerState.sidePref : handSign;
+        const tangentYaw = Math.atan2(desiredDirX, desiredDirZ) + sideSign * (Math.PI * 0.48);
+        dirX = Math.sin(tangentYaw);
+        dirZ = Math.cos(tangentYaw);
+      }
+
       const targetYaw = Math.atan2(dirX, dirZ);
       const diff = normalizeAngle(targetYaw - animal.yaw);
       const maxTurn = mod.effectiveTurnSpeed * clampedDt;
@@ -2280,27 +2595,63 @@ export class AnimalLeashSystem {
       animal.velocity.x += (dirX * goalSpeed - animal.velocity.x) * blend;
       animal.velocity.z += (dirZ * goalSpeed - animal.velocity.z) * blend;
 
-      const candX = animal.position.x + animal.velocity.x * clampedDt;
-      const candZ = animal.position.z + animal.velocity.z * clampedDt;
-      const cgY = groundHeightAt(candX, candZ);
-      const cbY = sampleWalkableBridgeHeight(
-        candX,
-        candZ,
-        animal.position.y,
-        this.queryCollidersNear(candX, candZ),
+      moveBodySubstepped(
+        animal.position,
+        animal.velocity.x * clampedDt,
+        animal.velocity.z * clampedDt,
+        animal.yaw,
+        animal.velocity,
+        animalProf,
+        {
+          queryCollidersNear: this.queryCollidersNear,
+          maxSlope: effectiveMaxSlope,
+          swimmable,
+          maxWaterDepth: 0.75,
+          layer: CollisionLayer.ANIMAL,
+          selfId: animal.id,
+          lod: 'high',
+        },
       );
-      const cSurf = cbY !== null ? Math.max(cgY, cbY) : cgY;
-      const cSlope = cbY !== null ? 0 : groundSlopeAt(candX, candZ);
-      const cDepth = Math.max(0, WATER_LEVEL - cSurf);
-      const waterOk = animal.hasCapability('swimmable') || cDepth < 0.72;
 
-      if (waterOk && (cSlope <= def.maxSlope + 0.14 || cSurf <= animal.position.y + 0.35)) {
-        animal.position.x = candX;
-        animal.position.z = candZ;
-      } else {
-        animal.velocity.multiplyScalar(0.35);
+      // Net-displacement stuck watchdog for player-leashed animals
+      if (!playerTooClose) {
+        const prevStuck = steerState.stuckTimer;
+        steerState.stuckTimer += clampedDt;
+        const movedSinceAnchor = Math.hypot(
+          animal.position.x - steerState.anchorX,
+          animal.position.z - steerState.anchorZ,
+        );
+        if (movedSinceAnchor >= 1.45) {
+          steerState.stuckTimer = 0;
+          steerState.anchorX = animal.position.x;
+          steerState.anchorZ = animal.position.z;
+        } else if (steerState.stuckTimer > 3.6 && distToPlayer > maxLen * 1.08) {
+          if (
+            this.findSafeFollowPosition(
+              goalX,
+              goalZ,
+              leaderGroundPos.y,
+              animalProf,
+              swimmable,
+              _safeFollowOut,
+            )
+          ) {
+            animal.position.set(_safeFollowOut.x, _safeFollowOut.y, _safeFollowOut.z);
+            animal.velocity.set(0, 0, 0);
+            steerState.stuckTimer = 0;
+            steerState.anchorX = _safeFollowOut.x;
+            steerState.anchorZ = _safeFollowOut.z;
+          }
+        } else if (Math.floor(steerState.stuckTimer / 1.3) > Math.floor(prevStuck / 1.3)) {
+          steerState.sidePref = steerState.sidePref === 0 ? 1 : -steerState.sidePref;
+          steerState.sideTimer = 1.6;
+          if (usingPlayerTrail) pTrail?.advanceOldest();
+        }
       }
     } else {
+      steerState.stuckTimer = 0;
+      steerState.anchorX = animal.position.x;
+      steerState.anchorZ = animal.position.z;
       const decel = 1 - Math.exp(-profile.deceleration * clampedDt);
       animal.velocity.x += (0 - animal.velocity.x) * decel;
       animal.velocity.z += (0 - animal.velocity.z) * decel;
@@ -2325,49 +2676,6 @@ export class AnimalLeashSystem {
       clampedDt,
     );
 
-    // Cylinder + box obstacle pushout
-    const colliders = this.queryCollidersNear(animal.position.x, animal.position.z);
-    const rad = Math.max(0.45, animal.traits.bodyRadius * animal.scale * 0.8);
-    for (let i = 0; i < colliders.length; i++) {
-      const c = colliders[i];
-      if (c.kind === 'cylinder') {
-        if (animal.position.y >= c.maxY - 0.1) continue;
-        const cdx = animal.position.x - c.x;
-        const cdz = animal.position.z - c.z;
-        const minSep = c.radius + rad;
-        const dSq = cdx * cdx + cdz * cdz;
-        if (dSq < minSep * minSep && dSq > 0.0001) {
-          const d = Math.sqrt(dSq);
-          const push = minSep - d + 0.01;
-          animal.position.x += (cdx / d) * push;
-          animal.position.z += (cdz / d) * push;
-        }
-      } else if (c.kind === 'box') {
-        if (c.walkableTop || c.tag === 'floor' || c.tag === 'roof') continue;
-        if (animal.position.y >= c.maxY - 0.1 || animal.position.y + 1.6 <= c.minY) continue;
-        const cdx = animal.position.x - c.x;
-        const cdz = animal.position.z - c.z;
-        const cos = Math.cos(c.yaw);
-        const sin = Math.sin(c.yaw);
-        const lx = cdx * cos - cdz * sin;
-        const lz = cdx * sin + cdz * cos;
-        if (Math.abs(lx) >= c.halfW + rad || Math.abs(lz) >= c.halfD + rad) continue;
-        const cx = Math.max(-c.halfW, Math.min(c.halfW, lx));
-        const cz = Math.max(-c.halfD, Math.min(c.halfD, lz));
-        const ox = lx - cx;
-        const oz = lz - cz;
-        const dSq = ox * ox + oz * oz;
-        if (dSq < rad * rad && dSq > 1e-6) {
-          const d = Math.sqrt(dSq);
-          const push = rad - d + 0.01;
-          const plx = (ox / d) * push;
-          const plz = (oz / d) * push;
-          animal.position.x += plx * cos + plz * sin;
-          animal.position.z += -plx * sin + plz * cos;
-        }
-      }
-    }
-
     const distOrigin = Math.hypot(animal.position.x, animal.position.z);
     if (distOrigin > PLAYABLE_RADIUS - 2) {
       const r = (PLAYABLE_RADIUS - 2) / distOrigin;
@@ -2382,10 +2690,11 @@ export class AnimalLeashSystem {
       animal.position.z,
       animal.position.y,
       postColliders,
+      1.25,
     );
     const postSurf = postB !== null ? Math.max(postG, postB) : postG;
     const postDepth = Math.max(0, WATER_LEVEL - postSurf);
-    if (animal.hasCapability('swimmable') && postDepth > 0.55) {
+    if (swimmable && postDepth > 0.55) {
       animal.blackboard.inWater = true;
       animal.position.y = THREE.MathUtils.damp(
         animal.position.y,

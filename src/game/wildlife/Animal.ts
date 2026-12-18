@@ -25,6 +25,7 @@ import {
   CollisionLayer,
   computePhysicsLodTier,
   depenetrateBodyFromWorld,
+  isCapsuleBlocked,
   moveBodySubstepped,
   resolveOrientedBodyColliders,
   resolveYawStepWithColliders,
@@ -32,6 +33,7 @@ import {
 } from '../physics/CollisionWorld';
 import {
   type AnimalLocomotionController,
+  BreadcrumbTrail,
   type GroundSurfaceSample,
   type ShorelineDrinkSpotResult,
   type SteeredDirectionResult,
@@ -39,6 +41,7 @@ import {
   computeSteeredDirection,
   createAnimalLocomotionController,
   findShorelineDrinkSpot,
+  hasClearPathForAnimal,
   isAnimalDiagnosticsEnabled,
   recordAnimalDiagnosticEvent,
   resolveAnimalAnimationState,
@@ -227,6 +230,15 @@ export abstract class Animal {
   private vocalCooldown = 4;
   private steerBiasX = 0;
   private steerBiasZ = 0;
+  private steerSidePref = 0;
+  private steerSideTimer = 0;
+  private ownerTrail: BreadcrumbTrail | null = null;
+  private companionFollowingFinalSlot = true;
+  private companionGoalX = 0;
+  private companionGoalZ = 0;
+  private companionStuckTimer = 0;
+  private companionStuckAnchorX = 0;
+  private companionStuckAnchorZ = 0;
   private remoteTargetX = 0;
   private remoteTargetY = 0;
   private remoteTargetZ = 0;
@@ -2599,8 +2611,14 @@ export abstract class Animal {
       bb.hasTarget = false;
       this.velocity.set(0, 0, 0);
       this.behaviorState = 'idle';
+      this.ownerTrail?.clear();
       return;
     }
+
+    if (!this.ownerTrail) {
+      this.ownerTrail = new BreadcrumbTrail(48, 0.85);
+    }
+    this.ownerTrail.record(ownerInfo.x, ownerInfo.z);
 
     const ownerDistSq =
       (ownerInfo.x - this.position.x) ** 2 + (ownerInfo.z - this.position.z) ** 2;
@@ -2629,34 +2647,152 @@ export abstract class Animal {
         : (posInRing / Math.max(1, countInRing - 1) - 0.5) * fanSpread + ringIndex * 0.25;
     const behindAngle = ownerInfo.yaw + Math.PI + slotAngleOffset;
     const slotDist = 2.35 + ringIndex * 1.55;
-    const targetX = ownerInfo.x + Math.sin(behindAngle) * slotDist;
-    const targetZ = ownerInfo.z + Math.cos(behindAngle) * slotDist;
+    let targetX = ownerInfo.x + Math.sin(behindAngle) * slotDist;
+    let targetZ = ownerInfo.z + Math.cos(behindAngle) * slotDist;
+
+    // Ensure the formation slot itself isn't buried inside a wall/rock beside the owner
+    const slotCols = ctx.queryCollidersNear(targetX, targetZ);
+    const colProf = this.getCollisionProfile(_animalProfileScratch);
+    const slotG = groundHeightAt(targetX, targetZ);
+    const slotB = sampleWalkableBridgeHeight(targetX, targetZ, ownerInfo.y, slotCols, 1.25);
+    const slotY = slotB !== null ? Math.max(slotG, slotB) : slotG;
+    if (
+      isCapsuleBlocked(
+        targetX,
+        slotY,
+        targetZ,
+        colProf.bodyRadius + 0.08,
+        colProf.bodyHeight,
+        slotCols,
+        ctx.getDynamicCartObstacles?.(),
+      )
+    ) {
+      targetX = ownerInfo.x;
+      targetZ = ownerInfo.z;
+    }
+
+    this.companionGoalX = targetX;
+    this.companionGoalZ = targetZ;
 
     const dx = targetX - this.position.x;
     const dz = targetZ - this.position.z;
     const distToSlot = Math.hypot(dx, dz);
 
     if (distToSlot > 58) {
-      const safe = findNearestValidLand(targetX, targetZ, 2.2, 0.52, 16);
+      const safe = this.findSafeCompanionSpot(targetX, targetZ, ownerInfo.y, ctx);
       this.position.set(safe.x, safe.y, safe.z);
       this.velocity.set(0, 0, 0);
+      this.ownerTrail.clear();
+      this.ownerTrail.record(ownerInfo.x, ownerInfo.z);
+      this.companionStuckTimer = 0;
       bb.hasTarget = false;
       this.behaviorState = 'idle';
       return;
     }
 
     if (distToSlot > 1.35) {
-      bb.targetX = targetX;
-      bb.targetZ = targetZ;
+      const maxFollowSlope = Math.max(this.traits.maxSlope ?? 0.46, 0.54);
+      const dynBoxes = ctx.getDynamicCartObstacles?.();
+      const directClear = hasClearPathForAnimal(
+        this.position.x,
+        this.position.z,
+        this.position.y,
+        targetX,
+        targetZ,
+        colProf.bodyRadius,
+        colProf.bodyHeight,
+        Boolean(this.traits.canSwim),
+        maxFollowSlope,
+        ctx.queryCollidersNear,
+        dynBoxes,
+        this.traits.habitat === 'amphibious',
+      );
+      if (directClear) {
+        this.companionFollowingFinalSlot = true;
+        bb.targetX = targetX;
+        bb.targetZ = targetZ;
+      } else {
+        const wp = { x: targetX, z: targetZ };
+        const hasWp = this.ownerTrail.selectWaypoint(
+          this.position.x,
+          this.position.z,
+          this.position.y,
+          colProf.bodyRadius,
+          colProf.bodyHeight,
+          Boolean(this.traits.canSwim),
+          maxFollowSlope,
+          ctx.queryCollidersNear,
+          wp,
+          dynBoxes,
+          this.traits.habitat === 'amphibious',
+        );
+        this.companionFollowingFinalSlot = !hasWp;
+        bb.targetX = wp.x;
+        bb.targetZ = wp.z;
+      }
       bb.hasTarget = true;
       this.behaviorState = distToSlot > 6.5 ? 'chase' : 'wander';
       bb.stateTimer = 1.6;
     } else {
+      this.companionFollowingFinalSlot = true;
+      this.companionStuckTimer = 0;
       bb.hasTarget = false;
       this.velocity.set(0, 0, 0);
       this.behaviorState = 'idle';
       bb.stateTimer = 2.2;
     }
+  }
+
+  private findSafeCompanionSpot(
+    prefX: number,
+    prefZ: number,
+    refY: number,
+    ctx: WildlifeTickContext,
+  ): { x: number; y: number; z: number } {
+    const colProf = this.getCollisionProfile(_animalProfileScratch);
+    const dynCarts = ctx.getDynamicCartObstacles?.();
+    const isSpotValid = (tx: number, tz: number): { ok: boolean; y: number } => {
+      if (tx * tx + tz * tz > (PLAYABLE_RADIUS - 14) * (PLAYABLE_RADIUS - 14)) {
+        return { ok: false, y: refY };
+      }
+      const cols = ctx.queryCollidersNear(tx, tz);
+      const gh = groundHeightAt(tx, tz);
+      const bh = sampleWalkableBridgeHeight(tx, tz, refY, cols, 1.4);
+      const sy = bh !== null ? Math.max(gh, bh) : gh;
+      if (!this.traits.canSwim && sy < WATER_LEVEL - 0.35) {
+        return { ok: false, y: sy };
+      }
+      if (
+        isCapsuleBlocked(
+          tx,
+          sy,
+          tz,
+          colProf.bodyRadius + 0.1,
+          colProf.bodyHeight,
+          cols,
+          dynCarts,
+        )
+      ) {
+        return { ok: false, y: sy };
+      }
+      return { ok: true, y: sy };
+    };
+
+    const direct = isSpotValid(prefX, prefZ);
+    if (direct.ok) return { x: prefX, y: direct.y, z: prefZ };
+
+    for (let rad = 1.2; rad <= 7.2; rad += 1.2) {
+      for (let a = 0; a < 10; a++) {
+        const ang = (a / 10) * Math.PI * 2;
+        const tx = prefX + Math.sin(ang) * rad;
+        const tz = prefZ + Math.cos(ang) * rad;
+        const check = isSpotValid(tx, tz);
+        if (check.ok) return { x: tx, y: check.y, z: tz };
+      }
+    }
+
+    const land = findNearestValidLand(prefX, prefZ, 2.2, 0.52, 16);
+    return { x: land.x, y: land.y, z: land.z };
   }
 
   private enterDrinkState(duration: number): void {
@@ -3022,6 +3158,14 @@ export abstract class Animal {
 
     let desiredSpeed = 0;
     const isCompanionDog = this.species === 'dog' && this.isTamedOrOwned();
+    const isCompanionFollowing =
+      isCompanionDog && this.companionCommand !== 'sit' && this.companionCommand !== 'stay';
+    if (this.steerSideTimer > 0) {
+      this.steerSideTimer = Math.max(0, this.steerSideTimer - dt);
+      if (this.steerSideTimer <= 0) {
+        this.steerSidePref = 0;
+      }
+    }
     if (this.behaviorState === 'sit') {
       desiredSpeed = 0;
     } else if (this.behaviorState === 'wander' || this.behaviorState === 'swim' || (this.behaviorState === 'drink' && bb.hasTarget)) {
@@ -3071,6 +3215,54 @@ export abstract class Animal {
     const prevYawForTurn = this.yaw;
 
     if (speed > 0.04 && bb.hasTarget) {
+      // Advance intermediate breadcrumb waypoints immediately on approach so companion dogs never pause mid-path
+      if (isCompanionFollowing && !this.companionFollowingFinalSlot && this.ownerTrail) {
+        const wpDx = bb.targetX - this.position.x;
+        const wpDz = bb.targetZ - this.position.z;
+        if (wpDx * wpDx + wpDz * wpDz < 1.35 * 1.35) {
+          this.ownerTrail.advanceOldest();
+          const maxFollowSlope = Math.max(this.traits.maxSlope ?? 0.46, 0.54);
+          if (
+            hasClearPathForAnimal(
+              this.position.x,
+              this.position.z,
+              this.position.y,
+              this.companionGoalX,
+              this.companionGoalZ,
+              colProfile.bodyRadius,
+              colProfile.bodyHeight,
+              Boolean(this.traits.canSwim),
+              maxFollowSlope,
+              ctx.queryCollidersNear,
+              dynCarts,
+              this.traits.habitat === 'amphibious',
+            )
+          ) {
+            this.companionFollowingFinalSlot = true;
+            bb.targetX = this.companionGoalX;
+            bb.targetZ = this.companionGoalZ;
+          } else {
+            const nextWp = { x: this.companionGoalX, z: this.companionGoalZ };
+            const hasWp = this.ownerTrail.selectWaypoint(
+              this.position.x,
+              this.position.z,
+              this.position.y,
+              colProfile.bodyRadius,
+              colProfile.bodyHeight,
+              Boolean(this.traits.canSwim),
+              maxFollowSlope,
+              ctx.queryCollidersNear,
+              nextWp,
+              dynCarts,
+              this.traits.habitat === 'amphibious',
+            );
+            this.companionFollowingFinalSlot = !hasWp;
+            bb.targetX = nextWp.x;
+            bb.targetZ = nextWp.z;
+          }
+        }
+      }
+
       const dx = bb.targetX - this.position.x;
       const dz = bb.targetZ - this.position.z;
       const dist = Math.hypot(dx, dz);
@@ -3091,6 +3283,7 @@ export abstract class Animal {
 
       if (dist < stopRadius) {
         bb.hasTarget = false;
+        this.companionStuckTimer = 0;
         if (!chasingPlayer) {
           if (this.traits.aquaticOnly) {
             this.pickWanderTarget(ctx.isVillageClearance);
@@ -3103,6 +3296,9 @@ export abstract class Animal {
         const rawDirX = dx / dist + this.steerBiasX * 0.35;
         const rawDirZ = dz / dist + this.steerBiasZ * 0.35;
         const rawLen = Math.hypot(rawDirX, rawDirZ) || 1;
+        const effectiveSlopeLimit = isCompanionFollowing
+          ? Math.max(this.traits.maxSlope ?? 0.46, 0.56)
+          : (this.traits.maxSlope ?? 0.46);
         computeSteeredDirection(
           this.position.x,
           this.position.z,
@@ -3116,21 +3312,32 @@ export abstract class Animal {
           this.traits.canFly,
           Boolean(this.traits.aquaticOnly),
           Boolean(this.traits.domestic || this.isTamedOrOwned()),
-          this.traits.maxSlope ?? 0.46,
+          effectiveSlopeLimit,
           ctx.isVillageClearance,
           colliders,
           _steerScratch,
           dynCarts,
           colProfile.bodyHeight,
+          {
+            amphibious: this.traits.habitat === 'amphibious',
+            isFollowing: isCompanionFollowing,
+            targetDist: dist,
+            sidePreference: this.steerSidePref,
+          },
         );
 
-        const nx = _steerScratch.dirX;
-        const nz = _steerScratch.dirZ;
-        const stepDist = Math.min(speed * dt, Math.max(0, dist - stopRadius * 0.25));
-        const stepDx = nx * stepDist;
-        const stepDz = nz * stepDist;
-        const nextX = this.position.x + stepDx;
-        const nextZ = this.position.z + stepDz;
+        let nx = _steerScratch.dirX;
+        let nz = _steerScratch.dirZ;
+        if (!_steerScratch.blocked && Math.abs(_steerScratch.chosenOffset ?? 0) > 0.22) {
+          this.steerSidePref = Math.sign(_steerScratch.chosenOffset!);
+          this.steerSideTimer = 1.4;
+        }
+
+        let stepDist = Math.min(speed * dt, Math.max(0, dist - stopRadius * 0.25));
+        let stepDx = nx * stepDist;
+        let stepDz = nz * stepDist;
+        let nextX = this.position.x + stepDx;
+        let nextZ = this.position.z + stepDz;
 
         let blocked = _steerScratch.blocked;
         if (!blocked) {
@@ -3145,8 +3352,8 @@ export abstract class Animal {
             }
           } else if (!this.traits.canFly || (this.traits.canSwim && !bb.airborne)) {
             const bridgeY =
-              ctx.isNearPlayer && colliders
-                ? sampleWalkableBridgeHeight(nextX, nextZ, this.position.y, colliders)
+              (ctx.isNearPlayer || isCompanionFollowing) && colliders
+                ? sampleWalkableBridgeHeight(nextX, nextZ, this.position.y, colliders, 1.25)
                 : null;
             if (bridgeY !== null) {
               knownNextH = bridgeY;
@@ -3155,13 +3362,21 @@ export abstract class Animal {
               knownNextH = nextH;
               const nextSlope = groundSlopeAt(nextX, nextZ, nextH);
               const rSq = nextX * nextX + nextZ * nextZ;
+              const isAmphibiousWild =
+                this.traits.habitat === 'amphibious' &&
+                !this.traits.domestic &&
+                !this.isTamedOrOwned();
               const invalidWater = this.traits.canSwim
-                ? nextH < WATER_LEVEL - 1.65 || nextH > WATER_LEVEL + 3.4
-                : nextH < WATER_LEVEL + 0.32 || isWater(nextX, nextZ, nextH);
-              const maxClimbSlope = this.traits.maxSlope ?? 0.46;
+                ? isAmphibiousWild
+                  ? nextH < WATER_LEVEL - 1.65 || nextH > WATER_LEVEL + 3.4
+                  : isCompanionFollowing
+                    ? false
+                    : nextH < WATER_LEVEL - 2.4
+                : nextH < WATER_LEVEL - (isCompanionFollowing ? 0.45 : 0.05);
+              const stepClearance = isCompanionFollowing ? 0.42 : 0.16;
               if (
                 invalidWater ||
-                (nextSlope > maxClimbSlope && nextH > this.position.y + 0.1) ||
+                (nextSlope > effectiveSlopeLimit && nextH > this.position.y + stepClearance) ||
                 rSq > (PLAYABLE_RADIUS - 14) * (PLAYABLE_RADIUS - 14) ||
                 (!this.traits.domestic && !this.isTamedOrOwned() && ctx.isVillageClearance(nextX, nextZ))
               ) {
@@ -3171,14 +3386,30 @@ export abstract class Animal {
           }
         }
 
+        // For following companions, never freeze dead on a raycast miss: slide along tangent under solid collider protection
+        if (blocked && isCompanionFollowing) {
+          const sideSign = this.steerSidePref !== 0 ? this.steerSidePref : 1;
+          const tangentYaw = Math.atan2(dx, dz) + sideSign * (Math.PI * 0.48);
+          nx = Math.sin(tangentYaw);
+          nz = Math.cos(tangentYaw);
+          stepDist = Math.min(speed * dt * 0.85, Math.max(0, dist - stopRadius * 0.25));
+          stepDx = nx * stepDist;
+          stepDz = nz * stepDist;
+          nextX = this.position.x + stepDx;
+          nextZ = this.position.z + stepDz;
+          blocked = false;
+        }
+
         if (blocked) {
           this.velocity.set(0, 0, 0);
           bb.stuckTimer += dt;
           if (this.behaviorState === 'drink') {
             bb.hasTarget = false;
           } else if (isCompanionDog) {
-            if (bb.stuckTimer > 1.6) {
+            if (bb.stuckTimer > 1.2) {
               bb.stuckTimer = 0;
+              this.steerSidePref = this.steerSidePref === 0 ? 1 : -this.steerSidePref;
+              this.steerSideTimer = 1.6;
               this.steerBiasX = (this.nextRand() - 0.5) * 1.4;
               this.steerBiasZ = (this.nextRand() - 0.5) * 1.4;
             }
@@ -3229,9 +3460,9 @@ export abstract class Animal {
               colProfile,
               {
                 queryCollidersNear: ctx.queryCollidersNear,
-                maxSlope: this.traits.maxSlope ?? 0.46,
+                maxSlope: effectiveSlopeLimit,
                 swimmable: Boolean(this.traits.canSwim),
-                maxWaterDepth: this.traits.canSwim ? 1.65 : 0.32,
+                maxWaterDepth: this.traits.canSwim ? 1.65 : isCompanionFollowing ? 0.55 : 0.32,
                 layer: colLayer,
                 selfId: this.id,
                 lod: physLod,
@@ -3245,7 +3476,7 @@ export abstract class Animal {
               0,
               (this.position.z - prevPosZ) * invDt,
             );
-            if (moveRes.blockedRatio > 0.72 && !chasingPlayer) {
+            if (moveRes.blockedRatio > 0.72 && !chasingPlayer && !isCompanionFollowing) {
               bb.stuckTimer += dt;
             }
           } else {
@@ -3272,42 +3503,84 @@ export abstract class Animal {
             triggerAnimalJump(ctrl, profile, Math.max(4.0, def.jumpStrength * 0.72), true);
           }
 
-          if (Math.abs(dist - bb.lastDistToTarget) < 0.04 * dt) {
-            bb.stuckTimer += dt;
-            if (bb.stuckTimer > 2.2) {
-              this.pickWanderTarget(ctx.isVillageClearance);
-              bb.stuckTimer = 0;
+          if (isCompanionFollowing) {
+            // Companion dog net-displacement stuck watchdog & staged recovery
+            const prevStuckTimer = this.companionStuckTimer;
+            this.companionStuckTimer += dt;
+            const dispSinceAnchor = Math.hypot(
+              this.position.x - this.companionStuckAnchorX,
+              this.position.z - this.companionStuckAnchorZ,
+            );
+            const goalDist = Math.hypot(
+              this.companionGoalX - this.position.x,
+              this.companionGoalZ - this.position.z,
+            );
+            if (dispSinceAnchor >= 1.65) {
+              this.companionStuckTimer = 0;
+              this.companionStuckAnchorX = this.position.x;
+              this.companionStuckAnchorZ = this.position.z;
+              this.steerBiasX *= 0.5;
+              this.steerBiasZ *= 0.5;
+            } else if (this.companionStuckTimer > 4.0 && goalDist > 4.5) {
+              const safe = this.findSafeCompanionSpot(
+                this.companionGoalX,
+                this.companionGoalZ,
+                this.position.y,
+                ctx,
+              );
+              this.position.set(safe.x, safe.y, safe.z);
+              this.velocity.set(0, 0, 0);
+              this.companionStuckTimer = 0;
+              this.companionStuckAnchorX = safe.x;
+              this.companionStuckAnchorZ = safe.z;
+              this.steerSidePref = 0;
+              this.steerBiasX = 0;
+              this.steerBiasZ = 0;
+            } else if (Math.floor(this.companionStuckTimer / 1.35) > Math.floor(prevStuckTimer / 1.35)) {
+              this.steerSidePref = this.steerSidePref === 0 ? 1 : -this.steerSidePref;
+              this.steerSideTimer = 1.6;
+              this.steerBiasX = (this.nextRand() - 0.5) * 1.6;
+              this.steerBiasZ = (this.nextRand() - 0.5) * 1.6;
+              this.ownerTrail?.advanceOldest();
             }
           } else {
-            bb.stuckTimer = 0;
-          }
-          bb.lastDistToTarget = dist;
-
-          // Windowed 2.0s net-displacement watchdog prevents pacing back-and-forth traps
-          if (!chasingPlayer) {
-            this.stuckWindowTimer += dt;
-            if (this.stuckWindowTimer >= 2.0) {
-              const netDisp = Math.hypot(
-                this.position.x - this.stuckAnchorX,
-                this.position.z - this.stuckAnchorZ,
-              );
-              if (netDisp < 0.45) {
-                recordAnimalDiagnosticEvent(
-                  'STUCK_RECOVERY',
-                  this.id,
-                  this.species,
-                  `Low net displacement (${netDisp.toFixed(2)}m in 2s), rotating away`,
-                  elapsed,
-                );
-                this.yaw = normalizeAngle(this.yaw + (this.nextRand() < 0.5 ? 1.85 : -1.85));
-                if (this.rerouteCooldown <= 0) {
-                  this.rerouteCooldown = 0.5;
-                  this.pickWanderTarget(ctx.isVillageClearance);
-                }
+            if (Math.abs(dist - bb.lastDistToTarget) < 0.04 * dt) {
+              bb.stuckTimer += dt;
+              if (bb.stuckTimer > 2.2) {
+                this.pickWanderTarget(ctx.isVillageClearance);
+                bb.stuckTimer = 0;
               }
-              this.stuckWindowTimer = 0;
-              this.stuckAnchorX = this.position.x;
-              this.stuckAnchorZ = this.position.z;
+            } else {
+              bb.stuckTimer = 0;
+            }
+            bb.lastDistToTarget = dist;
+
+            // Windowed 2.0s net-displacement watchdog prevents pacing back-and-forth traps
+            if (!chasingPlayer) {
+              this.stuckWindowTimer += dt;
+              if (this.stuckWindowTimer >= 2.0) {
+                const netDisp = Math.hypot(
+                  this.position.x - this.stuckAnchorX,
+                  this.position.z - this.stuckAnchorZ,
+                );
+                if (netDisp < 0.45) {
+                  recordAnimalDiagnosticEvent(
+                    'STUCK_RECOVERY',
+                    this.id,
+                    this.species,
+                    `Low net displacement (${netDisp.toFixed(2)}m in 2s), rotating away`,
+                    elapsed,
+                  );
+                  this.yaw = normalizeAngle(this.yaw + (this.nextRand() < 0.5 ? 1.85 : -1.85));
+                  if (this.rerouteCooldown <= 0) {
+                    this.rerouteCooldown = 0.5;
+                    this.pickWanderTarget(ctx.isVillageClearance);
+                  }
+                }
+                this.stuckWindowTimer = 0;
+                this.stuckAnchorX = this.position.x;
+                this.stuckAnchorZ = this.position.z;
+              }
             }
           }
         }
@@ -3320,6 +3593,9 @@ export abstract class Animal {
       this.stuckWindowTimer = 0;
       this.stuckAnchorX = this.position.x;
       this.stuckAnchorZ = this.position.z;
+      this.companionStuckTimer = 0;
+      this.companionStuckAnchorX = this.position.x;
+      this.companionStuckAnchorZ = this.position.z;
 
       // Ensure stationary animals still cleanly depenetrate from carts/rocks/walls/other herds
       if (!this.traits.canFly && !this.traits.aquaticOnly && colliders && physLod === 'high') {

@@ -10,6 +10,7 @@ import { isWater } from '../world/WorldPlacementValidator';
 import {
   type ColliderContact,
   type DynamicBoxObstacle,
+  isCapsuleBlocked,
   resolveCircleVsDynamicBox,
   resolveCircleVsWorldCollider,
 } from '../physics/CollisionWorld';
@@ -478,7 +479,9 @@ export function stepJumpStateMachine(
   return { newAltitude: 0, groundedNow: true };
 }
 
-const RAY_ANGLES = [0, 0.48, -0.48, 0.96, -0.96, 1.5, -1.5, 2.25, -2.25];
+const RAY_ANGLES = [
+  0, 0.32, -0.32, 0.68, -0.68, 1.12, -1.12, 1.58, -1.58, 2.15, -2.15, 2.7, -2.7,
+];
 const _locoContactScratch: ColliderContact = {
   hit: false,
   pushX: 0,
@@ -491,7 +494,14 @@ const _locoContactScratch: ColliderContact = {
   contactZ: 0,
 };
 
-function isPointBlockedForAnimal(
+export interface SteerOptions {
+  amphibious?: boolean;
+  isFollowing?: boolean;
+  targetDist?: number;
+  sidePreference?: number;
+}
+
+export function isPointBlockedForAnimal(
   px: number,
   pz: number,
   currentY: number,
@@ -505,17 +515,19 @@ function isPointBlockedForAnimal(
   colliders?: readonly WorldCollider[],
   dynamicBoxes?: readonly DynamicBoxObstacle[],
   bodyHeight = 1.4,
+  amphibious = false,
+  isFollowing = false,
 ): boolean {
   if (px * px + pz * pz > (PLAYABLE_RADIUS - 14) * (PLAYABLE_RADIUS - 14)) {
     return true;
   }
-  if (!domestic && isVillageClearance(px, pz)) {
+  if (!domestic && !isFollowing && isVillageClearance(px, pz)) {
     return true;
   }
 
   const bridgeY =
     !aquaticOnly && !canFly && colliders && colliders.length > 0
-      ? sampleWalkableBridgeHeight(px, pz, currentY, colliders)
+      ? sampleWalkableBridgeHeight(px, pz, currentY, colliders, 1.25)
       : null;
 
   if (bridgeY === null) {
@@ -524,12 +536,18 @@ function isPointBlockedForAnimal(
       if (h > WATER_LEVEL - 0.55) return true;
     } else if (!canFly) {
       if (canSwim) {
-        if (h < WATER_LEVEL - 1.75 || h > WATER_LEVEL + 4.2) return true;
+        if (amphibious && !domestic && !isFollowing) {
+          if (h < WATER_LEVEL - 1.75 || h > WATER_LEVEL + 4.2) return true;
+        } else if (!isFollowing) {
+          if (h < WATER_LEVEL - 2.4) return true;
+        }
       } else {
-        if (h < WATER_LEVEL + 0.35 || isWater(px, pz, h)) return true;
+        if (h < WATER_LEVEL - (isFollowing ? 0.45 : 0.05)) return true;
       }
       const slope = groundSlopeAt(px, pz, h);
-      if (slope > maxSlope && h > currentY + 0.12) {
+      const slopeLimit = isFollowing ? Math.max(maxSlope, 0.54) : maxSlope;
+      const stepClear = isFollowing ? 0.42 : 0.16;
+      if (slope > slopeLimit && h > currentY + stepClear) {
         return true;
       }
     }
@@ -581,6 +599,7 @@ export interface SteeredDirectionResult {
   dirX: number;
   dirZ: number;
   blocked: boolean;
+  chosenOffset?: number;
 }
 
 export function computeSteeredDirection(
@@ -602,14 +621,25 @@ export function computeSteeredDirection(
   out: SteeredDirectionResult,
   dynamicBoxes?: readonly DynamicBoxObstacle[],
   bodyHeight = 1.4,
+  options?: SteerOptions,
 ): void {
   const desiredYaw = Math.atan2(desiredDirX, desiredDirZ);
-  const lookAhead = Math.max(1.4, bodyRadius * 2.4 + speed * 0.45);
+  const rawLookAhead = Math.max(1.35, bodyRadius * 2.3 + speed * 0.42);
+  const lookAhead =
+    options?.targetDist !== undefined
+      ? Math.max(0.85, Math.min(rawLookAhead, options.targetDist + 0.15))
+      : rawLookAhead;
   const midProbe = lookAhead * 0.55;
+  const nearProbe = Math.min(midProbe * 0.52, bodyRadius + 0.34);
+  const checkNear = nearProbe > 0.25 && nearProbe < midProbe - 0.12;
+  const amphibious = options?.amphibious ?? false;
+  const isFollowing = options?.isFollowing ?? false;
+  const sidePref = options?.sidePreference ?? 0;
 
   let bestScore = -1e9;
   let bestDirX = desiredDirX;
   let bestDirZ = desiredDirZ;
+  let bestOffset = 0;
   let foundClear = false;
 
   for (let i = 0; i < RAY_ANGLES.length; i++) {
@@ -617,6 +647,29 @@ export function computeSteeredDirection(
     const testYaw = desiredYaw + offset;
     const dx = Math.sin(testYaw);
     const dz = Math.cos(testYaw);
+
+    if (
+      checkNear &&
+      isPointBlockedForAnimal(
+        x + dx * nearProbe,
+        z + dz * nearProbe,
+        currentY,
+        bodyRadius,
+        canSwim,
+        canFly,
+        aquaticOnly,
+        domestic,
+        maxSlope,
+        isVillageClearance,
+        colliders,
+        dynamicBoxes,
+        bodyHeight,
+        amphibious,
+        isFollowing,
+      )
+    ) {
+      continue;
+    }
 
     const midBlocked = isPointBlockedForAnimal(
       x + dx * midProbe,
@@ -632,6 +685,8 @@ export function computeSteeredDirection(
       colliders,
       dynamicBoxes,
       bodyHeight,
+      amphibious,
+      isFollowing,
     );
     if (midBlocked) continue;
 
@@ -649,18 +704,22 @@ export function computeSteeredDirection(
       colliders,
       dynamicBoxes,
       bodyHeight,
+      amphibious,
+      isFollowing,
     );
     if (farBlocked) continue;
 
-    // Score prefers small angle deviation from desiredYaw and continuity with currentYaw
+    // Score prefers small angle deviation from desiredYaw, side-lock continuity, and smooth yaw
     let yawDiff = testYaw - currentYaw;
     while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
     while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-    const score = 10 - Math.abs(offset) * 2.8 - Math.abs(yawDiff) * 0.55;
+    const sideBonus = sidePref !== 0 && offset !== 0 && Math.sign(offset) === Math.sign(sidePref) ? 1.4 : 0;
+    const score = 10 - Math.abs(offset) * 2.6 - Math.abs(yawDiff) * 0.45 + sideBonus;
     if (score > bestScore) {
       bestScore = score;
       bestDirX = dx;
       bestDirZ = dz;
+      bestOffset = offset;
       foundClear = true;
     }
     if (i === 0) break; // Clear straight ahead
@@ -669,6 +728,250 @@ export function computeSteeredDirection(
   out.dirX = bestDirX;
   out.dirZ = bestDirZ;
   out.blocked = !foundClear;
+  out.chosenOffset = bestOffset;
+}
+
+const NO_CLEARANCE_FN = (): boolean => false;
+
+/**
+ * Checks whether a straight travel line between `(x0, z0)` and `(x1, z1)` is clear
+ * of solid colliders, cliffs, and impassable water, updating sample height along walkable terrain/bridges.
+ */
+export function hasClearPathForAnimal(
+  x0: number,
+  z0: number,
+  y0: number,
+  x1: number,
+  z1: number,
+  bodyRadius: number,
+  bodyHeight: number,
+  canSwim: boolean,
+  maxSlope: number,
+  queryCollidersNear: (x: number, z: number) => readonly WorldCollider[],
+  dynamicBoxes?: readonly DynamicBoxObstacle[],
+  amphibious = false,
+): boolean {
+  const dx = x1 - x0;
+  const dz = z1 - z0;
+  const totalDist = Math.hypot(dx, dz);
+  if (totalDist < 0.75) return true;
+  if (totalDist > 26) return false;
+
+  const stepSize = Math.max(0.6, bodyRadius * 1.15);
+  const steps = Math.min(26, Math.max(2, Math.ceil(totalDist / stepSize)));
+  let traceY = y0;
+
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const sx = x0 + dx * t;
+    const sz = z0 + dz * t;
+    const cols = queryCollidersNear(sx, sz);
+    // Do not reject the very endpoint solely due to dynamic leader space
+    const checkBoxes = i < steps ? dynamicBoxes : undefined;
+    if (
+      isPointBlockedForAnimal(
+        sx,
+        sz,
+        traceY,
+        Math.max(0.32, bodyRadius * 0.92),
+        canSwim,
+        false,
+        false,
+        true,
+        maxSlope,
+        NO_CLEARANCE_FN,
+        cols,
+        checkBoxes,
+        bodyHeight,
+        amphibious,
+        true,
+      )
+    ) {
+      return false;
+    }
+    const gh = groundHeightAt(sx, sz);
+    const bh = cols.length > 0 ? sampleWalkableBridgeHeight(sx, sz, traceY, cols, 1.25) : null;
+    traceY = bh !== null ? Math.max(gh, bh) : gh;
+  }
+  return true;
+}
+
+/**
+ * Lightweight zero-GC ring buffer storing recent walkable breadcrumbs behind an owner/leader.
+ */
+export class BreadcrumbTrail {
+  private readonly capacity: number;
+  private readonly sampleDistSq: number;
+  private readonly xs: Float32Array;
+  private readonly zs: Float32Array;
+  private head = 0;
+  private count = 0;
+  private lastX = 0;
+  private lastZ = 0;
+  private initialized = false;
+
+  constructor(capacity = 48, sampleDist = 0.85) {
+    this.capacity = capacity;
+    this.sampleDistSq = sampleDist * sampleDist;
+    this.xs = new Float32Array(capacity);
+    this.zs = new Float32Array(capacity);
+  }
+
+  public clear(): void {
+    this.head = 0;
+    this.count = 0;
+    this.initialized = false;
+  }
+
+  public get length(): number {
+    return this.count;
+  }
+
+  public record(x: number, z: number): void {
+    if (!this.initialized) {
+      this.pushPoint(x, z);
+      this.initialized = true;
+      return;
+    }
+    const dx = x - this.lastX;
+    const dz = z - this.lastZ;
+    const dSq = dx * dx + dz * dz;
+    // Reset trail if leader teleported a huge distance
+    if (dSq > 16 * 16) {
+      this.head = 0;
+      this.count = 0;
+      this.pushPoint(x, z);
+      return;
+    }
+    if (dSq >= this.sampleDistSq) {
+      this.pushPoint(x, z);
+    }
+  }
+
+  private pushPoint(x: number, z: number): void {
+    this.xs[this.head] = x;
+    this.zs[this.head] = z;
+    this.head = (this.head + 1) % this.capacity;
+    if (this.count < this.capacity) {
+      this.count++;
+    }
+    this.lastX = x;
+    this.lastZ = z;
+  }
+
+  /**
+   * Prunes older breadcrumbs up through any breadcrumb already reached within `reachRadius`.
+   */
+  public pruneReached(fx: number, fz: number, reachRadius = 1.45): void {
+    if (this.count <= 1) return;
+    const rSq = reachRadius * reachRadius;
+    let reachedOrder = -1;
+    // Oldest is order 0; newest is order count - 1
+    for (let order = this.count - 2; order >= 0; order--) {
+      const idx = this.orderToIndex(order);
+      const dx = this.xs[idx] - fx;
+      const dz = this.zs[idx] - fz;
+      if (dx * dx + dz * dz <= rSq) {
+        reachedOrder = order;
+        break;
+      }
+    }
+    if (reachedOrder >= 0) {
+      this.count = Math.max(1, this.count - (reachedOrder + 1));
+    }
+  }
+
+  /**
+   * Selects the furthest-forward clear breadcrumb from `(fx, fz)`. If none has unobstructed LOS,
+   * returns the oldest unreached breadcrumb so steering guides the follower around the corner.
+   */
+  public selectWaypoint(
+    fx: number,
+    fz: number,
+    fy: number,
+    bodyRadius: number,
+    bodyHeight: number,
+    canSwim: boolean,
+    maxSlope: number,
+    queryCollidersNear: (x: number, z: number) => readonly WorldCollider[],
+    out: { x: number; z: number },
+    dynamicBoxes?: readonly DynamicBoxObstacle[],
+    amphibious = false,
+  ): boolean {
+    if (this.count === 0) return false;
+    this.pruneReached(fx, fz, Math.max(1.35, bodyRadius * 2.1));
+
+    for (let order = this.count - 1; order >= 0; order--) {
+      const idx = this.orderToIndex(order);
+      const px = this.xs[idx];
+      const pz = this.zs[idx];
+      if (
+        hasClearPathForAnimal(
+          fx,
+          fz,
+          fy,
+          px,
+          pz,
+          bodyRadius,
+          bodyHeight,
+          canSwim,
+          maxSlope,
+          queryCollidersNear,
+          dynamicBoxes,
+          amphibious,
+        )
+      ) {
+        out.x = px;
+        out.z = pz;
+        return true;
+      }
+    }
+
+    // No direct LOS to any breadcrumb yet: steer toward oldest non-blocked breadcrumb
+    for (let order = 0; order < this.count; order++) {
+      const idx = this.orderToIndex(order);
+      const px = this.xs[idx];
+      const pz = this.zs[idx];
+      const cols = queryCollidersNear(px, pz);
+      const gh = groundHeightAt(px, pz);
+      const bh = cols.length > 0 ? sampleWalkableBridgeHeight(px, pz, fy, cols, 1.25) : null;
+      const py = bh !== null ? Math.max(gh, bh) : gh;
+      if (
+        !isCapsuleBlocked(
+          px,
+          py,
+          pz,
+          Math.max(0.25, bodyRadius * 0.78),
+          bodyHeight,
+          cols,
+          dynamicBoxes,
+        )
+      ) {
+        if (order > 0) {
+          this.count = Math.max(1, this.count - order);
+        }
+        out.x = px;
+        out.z = pz;
+        return true;
+      }
+    }
+
+    const newestIdx = this.orderToIndex(this.count - 1);
+    out.x = this.xs[newestIdx];
+    out.z = this.zs[newestIdx];
+    return true;
+  }
+
+  public advanceOldest(): void {
+    if (this.count > 1) {
+      this.count--;
+    }
+  }
+
+  private orderToIndex(order: number): number {
+    const start = (this.head - this.count + this.capacity * 2) % this.capacity;
+    return (start + order) % this.capacity;
+  }
 }
 
 export interface ShorelineDrinkSpotResult {

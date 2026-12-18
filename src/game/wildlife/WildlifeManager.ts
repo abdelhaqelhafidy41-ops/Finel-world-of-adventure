@@ -2482,13 +2482,19 @@ export class WildlifeManager {
       const dx = a.position.x - playerPos.x;
       const dz = a.position.z - playerPos.z;
       a.distSqToPlayer = dx * dx + dz * dz;
+      const isActiveCompanion =
+        a.species === 'dog' &&
+        a.isTamedOrOwned() &&
+        a.companionCommand !== 'sit' &&
+        a.companionCommand !== 'stay';
       const isActiveTransport =
         a.riderPlayerId !== null ||
         a.leaderPlayerId !== null ||
         a.caravanLeaderAnimalId !== null ||
         a.hasCaravanFollowers ||
         a.tetherAnchorId !== null ||
-        a.cartId !== null;
+        a.cartId !== null ||
+        isActiveCompanion;
       if (isActiveTransport || a.distSqToPlayer <= this.nearRigDistSq) {
         this.nearCandidates.push(a);
       } else if (a.rig) {
