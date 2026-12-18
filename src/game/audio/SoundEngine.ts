@@ -1558,6 +1558,13 @@ export class SoundEngine {
       case 'wolf':
         this.playCue('wildlife_wolf_howl', { position: pos, intensity });
         break;
+      case 'dog':
+        this.playCue('wildlife_dog_bark', {
+          position: pos,
+          intensity: aggressive ? 1.2 : 0.9,
+          pitchScale: aggressive ? 0.94 : behaviorState === 'eat' ? 1.14 : 1.02,
+        });
+        break;
       case 'fox':
       case 'jackal':
       case 'hyena':
@@ -2191,6 +2198,16 @@ export class SoundEngine {
       const base = (310 + variant * 28) * pitch;
       this.synthTone(out, 'triangle', base, base * 1.48, gScale * 0.78, 0.28, now);
       this.synthTone(out, 'sine', base * 1.48, base * 1.12, gScale * 0.68, 0.36, now + 0.22);
+      return;
+    }
+    if (id === 'wildlife_dog_bark') {
+      const now = this.ctx.currentTime;
+      const base = (240 + variant * 24) * pitch;
+      this.synthTone(out, 'sawtooth', base * 1.25, base * 0.68, gScale * 0.62, 0.095, now);
+      this.synthNoiseSweep(out, 620 * pitch, 240 * pitch, 1.4, gScale * 0.34, 0.085, 'bandpass', false);
+      if (variant % 2 === 0) {
+        this.synthTone(out, 'sawtooth', base * 1.32, base * 0.72, gScale * 0.56, 0.09, now + 0.14);
+      }
       return;
     }
     if (id === 'wildlife_bear_growl') {

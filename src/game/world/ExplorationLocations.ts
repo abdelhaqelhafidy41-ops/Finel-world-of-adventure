@@ -1348,6 +1348,14 @@ export class ExplorationLocationManager {
       y: groundHeightAt(wx - 4.6, wz + 4.6),
       z: wz + 4.6,
     });
+    onRegisterResource({
+      id: `${bp.id}-crystal-1`,
+      kind: 'rare-mineral',
+      label: 'Sunstone Crystal Vein',
+      x: wx - 2.3,
+      y: groundHeightAt(wx - 2.3, wz + 6.4),
+      z: wz + 6.4,
+    });
   }
 
   private buildCaveLocation(

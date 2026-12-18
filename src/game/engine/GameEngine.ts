@@ -96,6 +96,10 @@ import {
   type AnimalOwnershipState,
   type AnimalSpecies,
   type CartSizeClass,
+  type CompanionCommandMode,
+  type CompanionGuardAnchor,
+  type CompanionPriorCommand,
+  type CompanionTargetKind,
   type LeashSourceType,
   type TetherAnchorDescriptor,
 } from '../wildlife/wildlifeTypes';
@@ -566,6 +570,7 @@ export class GameEngine {
   private readonly processedDeathEntityKeys = new Set<string>();
   private readonly activeBossEncounters = new Map<string, BossEncounterState>();
   private activeDialogueNpcId: string | null = null;
+  private selectedCompanionDogId: string | null = null;
   private reducedMotionEnabled = false;
   private vsyncEnabled = true;
   private frameId = 0;
@@ -1578,7 +1583,12 @@ export class GameEngine {
       );
 
       if (def.kind === 'pickup' && def.itemId) {
-        this.world.clearPersistedCollectedId(def.id);
+        if (def.persistCollected && this.world.isPickupCollected(def.id)) {
+          continue;
+        }
+        if (!def.persistCollected) {
+          this.world.clearPersistedCollectedId(def.id);
+        }
         const label = this.language === 'ar' ? def.labelAr : def.labelEn;
         const spawned = this.world.spawnWorldPickup(
           safe.x,
@@ -3578,6 +3588,7 @@ export class GameEngine {
     this.buildModeActive = false;
     this.animalNamingModeActive = false;
     this.animalNamingModalTarget = null;
+    this.selectedCompanionDogId = null;
     this.pendingAnimalRenamePreviousName.clear();
     this.callbacks.onAnimalNamingModalChange?.(null);
     this.lastBuildValidation = null;
@@ -6507,6 +6518,147 @@ export class GameEngine {
       onAnimalVocalize: (_animalId, species, behaviorState, x, y, z) => {
         this.sound.playAnimalVocalize(species, behaviorState, { x, y, z });
       },
+      onCompanionDamaged: (animalId, _species, damage, hp, maxHp, killed, x, y, z) => {
+        if (this.multiplayerSessionActive && this.isLocalMultiplayerHost()) {
+          this.multiplayerService?.sendGameEvent('COMPANION_DAMAGED', {
+            dogId: animalId,
+            hitDelta: Math.max(1, Math.round(damage)),
+            hp: Math.max(0, Math.round(hp)),
+            maxHp: Math.max(1, Math.round(maxHp)),
+            killed,
+            x: Math.round(x * 100) / 100,
+            y: Math.round(y * 100) / 100,
+            z: Math.round(z * 100) / 100,
+          });
+        }
+        this.emitHud();
+      },
+    });
+    this.world.wildlife.setCompanionContextProviders({
+      resolveCompanionOwnerPos: (ownerPlayerId) => {
+        const localPid = this.getTransportPlayerId();
+        if (ownerPlayerId === localPid && this.controller) {
+          return {
+            x: this.controller.position.x,
+            y: this.controller.position.y,
+            z: this.controller.position.z,
+            yaw: this.controller.getYaw(),
+            isAlive: this.controller.getHealth() > 0,
+          };
+        }
+        if (this.remotePlayersManager) {
+          const remoteTargets = this.remotePlayersManager.getRemoteCombatTargets();
+          const target = remoteTargets.find((p) => p.playerId === ownerPlayerId);
+          if (target) {
+            const roomPlayer = this.multiplayerService
+              ?.getRoomState()
+              ?.players.find((p) => p.id === ownerPlayerId);
+            return {
+              x: target.position.x,
+              y: target.position.y,
+              z: target.position.z,
+              yaw: roomPlayer?.state?.yaw ?? 0,
+              isAlive: target.isAlive,
+            };
+          }
+        }
+        const roomPlayer = this.multiplayerService
+          ?.getRoomState()
+          ?.players.find((p) => p.id === ownerPlayerId);
+        if (roomPlayer?.state) {
+          return {
+            x: roomPlayer.state.x,
+            y: roomPlayer.state.y,
+            z: roomPlayer.state.z,
+            yaw: roomPlayer.state.yaw ?? 0,
+            isAlive: !roomPlayer.isDead,
+          };
+        }
+        return null;
+      },
+      queryHostileEnemies: (x, z, radius) =>
+        this.combat?.queryHostileEnemiesInRadius(x, z, radius) ?? [],
+      getEnemyTargetById: (enemyId) =>
+        this.combat?.getCompanionEnemyTargetById(enemyId) ?? null,
+      onCompanionAttackEnemy: (animalId, _ownerPlayerId, enemyId, damage) => {
+        if (!this.world || !this.combat) return false;
+        const dog = this.world.wildlife.getAnimalById(animalId);
+        const enemyInfo = this.combat.getCompanionEnemyTargetById(enemyId);
+        if (!dog || dog.isDead || !enemyInfo || enemyInfo.isDead) return false;
+        if (this.multiplayerSessionActive) {
+          if (!this.isLocalMultiplayerHost()) return false;
+          this.sound.playAnimalVocalize('dog', 'chase', dog.position);
+          this.sound.playHitImpact(false, { position: { x: enemyInfo.x, y: enemyInfo.y + 0.9, z: enemyInfo.z } });
+          this.combat.spawnHitSparks(enemyInfo.x, enemyInfo.y + 0.9, enemyInfo.z, 4);
+          this.multiplayerService?.sendGameEvent('COMPANION_COMBAT_HIT', {
+            dogId: animalId,
+            targetKind: 'enemy',
+            targetId: enemyId,
+            archetype: enemyInfo.archetypeId || 'bandit_scout',
+            x: Math.round(enemyInfo.x * 100) / 100,
+            y: Math.round((enemyInfo.y + 0.85) * 100) / 100,
+            z: Math.round(enemyInfo.z * 100) / 100,
+          });
+          return true;
+        }
+        const res = this.combat.applyCompanionAttackToEnemy(
+          animalId,
+          enemyId,
+          damage,
+          dog.position,
+        );
+        if (res?.applied) {
+          this.sound.playAnimalVocalize('dog', 'chase', dog.position);
+          this.emitHud();
+          return true;
+        }
+        return false;
+      },
+      onCompanionAttackAnimal: (attackerAnimalId, _ownerPlayerId, targetAnimalId, damage) => {
+        if (!this.world) return false;
+        const attacker = this.world.wildlife.getAnimalById(attackerAnimalId);
+        const target = this.world.wildlife.getAnimalById(targetAnimalId);
+        if (
+          !attacker ||
+          attacker.isDead ||
+          !target ||
+          target.isDead ||
+          target.id === attacker.id ||
+          target.isTamedOrOwned()
+        ) {
+          return false;
+        }
+        if (this.multiplayerSessionActive) {
+          if (!this.isLocalMultiplayerHost()) return false;
+          this.sound.playAnimalVocalize('dog', 'chase', attacker.position);
+          this.sound.playHitImpact(false, { position: target.position });
+          this.combat?.spawnHitSparks(target.position.x, target.position.y + 0.65, target.position.z, 4);
+          this.multiplayerService?.sendGameEvent('COMPANION_COMBAT_HIT', {
+            dogId: attackerAnimalId,
+            targetKind: 'animal',
+            targetId: targetAnimalId,
+            archetype: target.species,
+            x: Math.round(target.position.x * 100) / 100,
+            y: Math.round((target.position.y + 0.65) * 100) / 100,
+            z: Math.round(target.position.z * 100) / 100,
+          });
+          return true;
+        }
+        const res = this.world.wildlife.damageAnimal(
+          targetAnimalId,
+          damage,
+          attacker.position.x,
+          attacker.position.z,
+          `animal:${attackerAnimalId}`,
+        );
+        if (res.hit) {
+          this.sound.playAnimalVocalize('dog', 'chase', attacker.position);
+          this.sound.playHitImpact(false, { position: target.position });
+          this.combat?.spawnHitSparks(target.position.x, target.position.y + 0.65, target.position.z, 4);
+          this.emitHud();
+        }
+        return res.hit;
+      },
     });
     this.initTransportSystems();
   }
@@ -9123,6 +9275,11 @@ export class GameEngine {
 
       case 'TRANSPORT_CARGO_TRANSFER': {
         this.applyRemoteTransportCargoTransfer(senderPlayerId, data);
+        break;
+      }
+
+      case 'DOG_COMMAND': {
+        this.applyRemoteDogCommand(senderPlayerId, data);
         break;
       }
     }
@@ -12492,6 +12649,9 @@ export class GameEngine {
         return;
       }
       target.collected = true;
+      if (!target.isPlayerDrop) {
+        this.world.markPickupCollected(target.id);
+      }
       if (target.meshGroup) {
         target.meshGroup.visible = false;
         this.scene.remove(target.meshGroup);
@@ -12509,10 +12669,12 @@ export class GameEngine {
       this.spawnDustBurst(target.x, target.y, target.z, 6);
       this.inventoryManager.addItem(target.itemId, qty);
       if (this.multiplayerSessionActive && this.multiplayerService) {
+        const isStoryPickup = this.storyLocalInteractables.has(target.id);
         this.multiplayerService.sendGameEvent('ITEM_PICKED_UP', {
           pickupId: target.id,
           itemId: target.itemId,
           count: qty,
+          ...(isStoryPickup ? { perPlayer: true } : {}),
           x: Math.round(target.x * 100) / 100,
           y: Math.round(target.y * 100) / 100,
           z: Math.round(target.z * 100) / 100,
@@ -14618,6 +14780,7 @@ export class GameEngine {
       return false;
     }
 
+    const prevHp = animal.hp;
     const res = animal.feedAndTame(pid, foodId);
     if (!res.accepted) {
       if (res.reason === 'cooldown') {
@@ -14678,10 +14841,17 @@ export class GameEngine {
     this.hasUnsavedProgress = true;
 
     if (res.tamedNow) {
+      if (animal.species === 'dog') {
+        this.selectedCompanionDogId = animal.id;
+      }
       this.callbacks.onWorldNotice(t.transportTamedNotice(name));
     } else if (animal.ownershipState === 'wild' && def.tameable) {
       this.callbacks.onWorldNotice(
         t.transportTameProgressNotice(name, animal.tameProgress, def.tameFeedsRequired),
+      );
+    } else if (animal.species === 'dog' && animal.hp > prevHp) {
+      this.callbacks.onWorldNotice(
+        t.dogHealedNotice(name, Math.round(animal.hp), Math.round(animal.maxHp)),
       );
     } else {
       this.callbacks.onWorldNotice(t.farmAnimalFedNotice(name, 0));
@@ -15803,8 +15973,374 @@ export class GameEngine {
         this.emitHud();
         return true;
       }
+      case 'dog_follow':
+      case 'dog_sit':
+      case 'dog_stay':
+      case 'dog_guard_area':
+      case 'dog_guard_animals':
+      case 'dog_attack_target':
+      case 'dog_stop_attack':
+      case 'dog_return':
+        return this.issueLocalDogAction(action, targetId);
+      case 'dog_cycle_next': {
+        const dogs = this.world.wildlife.getOwnedDogs(pid);
+        if (dogs.length === 0) return false;
+        const curIdx = this.selectedCompanionDogId
+          ? dogs.findIndex((d) => d.id === this.selectedCompanionDogId)
+          : 0;
+        const nextIdx = ((curIdx >= 0 ? curIdx : 0) + 1) % dogs.length;
+        this.selectedCompanionDogId = dogs[nextIdx].id;
+        this.sound.playUiClick();
+        this.emitHud();
+        return true;
+      }
+      case 'dogs_all_follow':
+        return this.issueBatchDogsAction('follow');
+      case 'dogs_all_sit':
+        return this.issueBatchDogsAction('sit');
+      case 'dogs_all_stay':
+        return this.issueBatchDogsAction('stay');
       default:
         return false;
+    }
+  }
+
+  private resolveActiveCompanionDog(targetId?: string): Animal | null {
+    if (!this.world) return null;
+    const pid = this.getTransportPlayerId();
+    const dogs = this.world.wildlife.getOwnedDogs(pid);
+    if (dogs.length === 0) return null;
+    if (targetId) {
+      const explicit = dogs.find((d) => d.id === targetId);
+      if (explicit) {
+        this.selectedCompanionDogId = explicit.id;
+        return explicit;
+      }
+    }
+    if (this.selectedCompanionDogId) {
+      const selected = dogs.find((d) => d.id === this.selectedCompanionDogId);
+      if (selected) return selected;
+    }
+    const near = this.resolveTargetAnimalForAction();
+    if (near && near.species === 'dog' && near.isTamedOrOwned() && (!near.ownerPlayerId || near.ownerPlayerId === pid)) {
+      this.selectedCompanionDogId = near.id;
+      return near;
+    }
+    this.selectedCompanionDogId = dogs[0].id;
+    return dogs[0];
+  }
+
+  private findAimedCompanionAttackTarget(maxRange = 28): {
+    kind: CompanionTargetKind;
+    id: string;
+    label: string;
+    labelAr: string;
+  } | null {
+    if (!this.controller || !this.world) return null;
+    const pos = this.controller.position;
+    let dirX = 0;
+    let dirZ = 1;
+    if (this.camera) {
+      this.camera.getWorldDirection(this._camRayDir);
+      const h = Math.hypot(this._camRayDir.x, this._camRayDir.z);
+      if (h > 0.01) {
+        dirX = this._camRayDir.x / h;
+        dirZ = this._camRayDir.z / h;
+      }
+    } else {
+      const yaw = this.controller.getYaw();
+      dirX = Math.sin(yaw);
+      dirZ = Math.cos(yaw);
+    }
+
+    let bestScore = Infinity;
+    let best: {
+      kind: CompanionTargetKind;
+      id: string;
+      label: string;
+      labelAr: string;
+    } | null = null;
+
+    if (this.combat) {
+      for (const enemy of this.combat.enemies) {
+        if (enemy.state === 'dead' || enemy.health.isDead()) continue;
+        const dx = enemy.position.x - pos.x;
+        const dz = enemy.position.z - pos.z;
+        const dy = Math.abs(enemy.position.y - pos.y);
+        if (dy > 8) continue;
+        const dist = Math.hypot(dx, dz);
+        if (dist > maxRange || dist < 0.2) continue;
+        const dot = (dx / dist) * dirX + (dz / dist) * dirZ;
+        if (dot < 0.62) continue;
+        const score = dist * (1.25 - dot);
+        if (score < bestScore) {
+          bestScore = score;
+          best = {
+            kind: 'enemy',
+            id: enemy.id,
+            label: enemy.archetype.name,
+            labelAr: enemy.archetype.nameAr,
+          };
+        }
+      }
+    }
+
+    for (const animal of this.world.wildlife.getAnimals()) {
+      if (animal.isDead) continue;
+      // Strict safety invariant: dogs NEVER target tamed/owned animals or tiny birds/fish
+      if (animal.ownershipState !== 'wild') continue;
+      if (animal.species === 'bird' || animal.species === 'fish') continue;
+      const dx = animal.position.x - pos.x;
+      const dz = animal.position.z - pos.z;
+      const dy = Math.abs(animal.position.y - pos.y);
+      if (dy > 8) continue;
+      const dist = Math.hypot(dx, dz);
+      if (dist > maxRange || dist < 0.2) continue;
+      const dot = (dx / dist) * dirX + (dz / dist) * dirZ;
+      if (dot < 0.72) continue;
+      const score = dist * (1.3 - dot) + 1.5;
+      if (score < bestScore) {
+        bestScore = score;
+        const spInfo = ANIMAL_SPECIES_INFO[animal.species];
+        best = {
+          kind: 'animal',
+          id: animal.id,
+          label: spInfo?.name ?? animal.species,
+          labelAr: spInfo?.nameAr ?? animal.species,
+        };
+      }
+    }
+
+    return best;
+  }
+
+  private issueLocalDogAction(
+    action:
+      | 'dog_follow'
+      | 'dog_sit'
+      | 'dog_stay'
+      | 'dog_guard_area'
+      | 'dog_guard_animals'
+      | 'dog_attack_target'
+      | 'dog_stop_attack'
+      | 'dog_return',
+    targetId?: string,
+  ): boolean {
+    if (!this.world || !this.controller) return false;
+    const t = UI_TEXT[this.language];
+    const pid = this.getTransportPlayerId();
+    const dog = this.resolveActiveCompanionDog(targetId);
+    if (!dog) return false;
+
+    let command: CompanionCommandMode | 'stop_attacking' | 'return_to_owner' = 'follow';
+    let stateLabel = t.dogModeFollowLabel;
+    let guardAnchor: CompanionGuardAnchor | null = null;
+    let guardTargetAnimalId: string | null = null;
+    let atkTargetKind: CompanionTargetKind | null = null;
+    let atkTargetId: string | null = null;
+
+    if (action === 'dog_sit') {
+      command = 'sit';
+      stateLabel = t.dogModeSitLabel;
+      guardAnchor = {
+        x: Math.round(dog.position.x * 100) / 100,
+        y: Math.round(dog.position.y * 100) / 100,
+        z: Math.round(dog.position.z * 100) / 100,
+        radius: 6,
+      };
+    } else if (action === 'dog_stay') {
+      command = 'stay';
+      stateLabel = t.dogModeStayLabel;
+      guardAnchor = {
+        x: Math.round(dog.position.x * 100) / 100,
+        y: Math.round(dog.position.y * 100) / 100,
+        z: Math.round(dog.position.z * 100) / 100,
+        radius: 6,
+      };
+    } else if (action === 'dog_guard_area') {
+      command = 'guard_location';
+      stateLabel = t.dogModeGuardAreaLabel;
+      guardAnchor = {
+        x: Math.round(this.controller.position.x * 100) / 100,
+        y: Math.round(this.controller.position.y * 100) / 100,
+        z: Math.round(this.controller.position.z * 100) / 100,
+        radius: 14,
+      };
+    } else if (action === 'dog_guard_animals') {
+      const herd = this.world.wildlife
+        .getAnimals()
+        .filter(
+          (a) =>
+            !a.isDead &&
+            a.species !== 'dog' &&
+            a.isTamedOrOwned() &&
+            (!a.ownerPlayerId || a.ownerPlayerId === pid),
+        );
+      if (herd.length === 0) {
+        this.sound.playBuildError();
+        this.callbacks.onWorldNotice(t.dogNoLivestockNotice);
+        return false;
+      }
+      herd.sort(
+        (a, b) =>
+          Math.hypot(a.position.x - this.controller.position.x, a.position.z - this.controller.position.z) -
+          Math.hypot(b.position.x - this.controller.position.x, b.position.z - this.controller.position.z),
+      );
+      command = 'guard_animals';
+      stateLabel = t.dogModeGuardAnimalsLabel;
+      guardTargetAnimalId = herd[0].id;
+      guardAnchor = {
+        x: Math.round(herd[0].position.x * 100) / 100,
+        y: Math.round(herd[0].position.y * 100) / 100,
+        z: Math.round(herd[0].position.z * 100) / 100,
+        radius: 16,
+      };
+    } else if (action === 'dog_attack_target') {
+      const aimed = this.findAimedCompanionAttackTarget(28);
+      if (!aimed) {
+        this.sound.playBuildError();
+        this.callbacks.onWorldNotice(t.dogNoTargetNotice);
+        return false;
+      }
+      command = 'attack_target';
+      stateLabel = `${t.dogModeAttackLabel}: ${this.language === 'ar' ? aimed.labelAr : aimed.label}`;
+      atkTargetKind = aimed.kind;
+      atkTargetId = aimed.id;
+    } else if (action === 'dog_stop_attack') {
+      command = 'stop_attacking';
+      stateLabel = t.dogStopAttackBtn;
+    } else if (action === 'dog_return') {
+      command = 'return_to_owner';
+      stateLabel = t.dogModeFollowLabel;
+    }
+
+    const applied = this.world.wildlife.issueDogCommand(dog.id, pid, command, {
+      guardAnchor,
+      guardTargetAnimalId,
+      targetKind: atkTargetKind,
+      targetId: atkTargetId,
+    });
+    if (!applied) {
+      this.sound.playBuildError();
+      return false;
+    }
+
+    if (this.multiplayerSessionActive && !this.isApplyingRemoteWorldEvent) {
+      this.multiplayerService?.sendGameEvent('DOG_COMMAND', {
+        dogId: dog.id,
+        command,
+        applyToAll: false,
+        ...(guardAnchor
+          ? {
+              guardX: guardAnchor.x,
+              guardY: guardAnchor.y,
+              guardZ: guardAnchor.z,
+              guardRadius: guardAnchor.radius,
+            }
+          : {}),
+        ...(guardTargetAnimalId ? { guardTargetAnimalId } : {}),
+        ...(atkTargetKind ? { targetKind: atkTargetKind } : {}),
+        ...(atkTargetId ? { targetId: atkTargetId } : {}),
+      });
+    }
+
+    this.sound.playAnimalVocalize('dog', command === 'attack_target' ? 'chase' : 'idle', dog.position);
+    this.hasUnsavedProgress = true;
+    this.callbacks.onWorldNotice(
+      t.dogCommandUpdatedNotice(this.getLocalizedAnimalName(dog), stateLabel),
+    );
+    this.emitHud();
+    return true;
+  }
+
+  private issueBatchDogsAction(mode: 'follow' | 'sit' | 'stay'): boolean {
+    if (!this.world) return false;
+    const t = UI_TEXT[this.language];
+    const pid = this.getTransportPlayerId();
+    const count = this.world.wildlife.issueAllDogsCommand(pid, mode);
+    if (count <= 0) return false;
+
+    if (this.multiplayerSessionActive && !this.isApplyingRemoteWorldEvent) {
+      this.multiplayerService?.sendGameEvent('DOG_COMMAND', {
+        dogId: '*',
+        command: mode,
+        applyToAll: true,
+      });
+    }
+
+    const stateLabel =
+      mode === 'sit'
+        ? t.dogModeSitLabel
+        : mode === 'stay'
+          ? t.dogModeStayLabel
+          : t.dogModeFollowLabel;
+    this.sound.playUiClick();
+    this.hasUnsavedProgress = true;
+    this.callbacks.onWorldNotice(t.dogBatchCommandNotice(count, stateLabel));
+    this.emitHud();
+    return true;
+  }
+
+  private applyRemoteDogCommand(
+    senderPlayerId: string,
+    data: Record<string, string | number | boolean | null>,
+  ): void {
+    if (!this.world) return;
+    const rawCmd = typeof data.command === 'string' ? data.command : '';
+    const applyToAll = Boolean(data.applyToAll);
+    const ownerId =
+      typeof data.ownerPlayerId === 'string' && data.ownerPlayerId.length > 0
+        ? data.ownerPlayerId
+        : senderPlayerId;
+    if (!ownerId) return;
+
+    this.isApplyingRemoteWorldEvent = true;
+    try {
+      if (applyToAll) {
+        if (rawCmd === 'follow' || rawCmd === 'sit' || rawCmd === 'stay') {
+          this.world.wildlife.issueAllDogsCommand(ownerId, rawCmd);
+        }
+        return;
+      }
+      const dogId = typeof data.dogId === 'string' ? data.dogId : '';
+      if (!dogId) return;
+      const validMode =
+        rawCmd === 'follow' ||
+        rawCmd === 'stay' ||
+        rawCmd === 'sit' ||
+        rawCmd === 'guard_location' ||
+        rawCmd === 'guard_animals' ||
+        rawCmd === 'attack_target' ||
+        rawCmd === 'stop_attacking' ||
+        rawCmd === 'return_to_owner'
+          ? rawCmd
+          : null;
+      if (!validMode) return;
+      const guardAnchor =
+        typeof data.guardX === 'number' && typeof data.guardZ === 'number'
+          ? {
+              x: data.guardX,
+              y: typeof data.guardY === 'number' ? data.guardY : groundHeightAt(data.guardX, data.guardZ),
+              z: data.guardZ,
+              radius: typeof data.guardRadius === 'number' ? data.guardRadius : 12,
+            }
+          : null;
+      const guardTargetAnimalId =
+        typeof data.guardTargetAnimalId === 'string' ? data.guardTargetAnimalId : null;
+      const targetKind =
+        data.targetKind === 'enemy' || data.targetKind === 'animal'
+          ? data.targetKind
+          : null;
+      const targetId = typeof data.targetId === 'string' ? data.targetId : null;
+      this.world.wildlife.issueDogCommand(dogId, ownerId, validMode, {
+        guardAnchor,
+        guardTargetAnimalId,
+        targetKind,
+        targetId,
+      });
+    } finally {
+      this.isApplyingRemoteWorldEvent = false;
+      this.emitHud();
     }
   }
 
@@ -16015,6 +16551,14 @@ export class GameEngine {
         exhausted: a.staminaState.exhausted,
         packInventory: a.packInventory.map((s) => (s ? { itemId: s.itemId, quantity: s.quantity } : null)),
         ...(a.customName ? { customName: a.customName } : {}),
+        ...(a.species === 'dog' && a.isTamedOrOwned()
+          ? {
+              companionCommand: a.companionCommand,
+              priorCompanionCommand: a.priorCompanionCommand,
+              guardAnchor: a.guardAnchor ? { ...a.guardAnchor } : null,
+              guardTargetAnimalId: a.guardTargetAnimalId ?? null,
+            }
+          : {}),
       });
     }
     return out;
@@ -16064,6 +16608,10 @@ export class GameEngine {
         exhausted: sa.exhausted,
         packInventory: sa.packInventory,
         customName: sa.customName,
+        companionCommand: sa.companionCommand as CompanionCommandMode | undefined,
+        priorCompanionCommand: sa.priorCompanionCommand as CompanionPriorCommand | undefined,
+        guardAnchor: sa.guardAnchor ?? undefined,
+        guardTargetAnimalId: sa.guardTargetAnimalId ?? undefined,
       });
       if (Array.isArray(sa.seatAssignments) && sa.seatAssignments.length > 0) {
         animal.applyAuthoritativeSeatList(sa.seatAssignments);
@@ -17546,6 +18094,13 @@ export class GameEngine {
       caravanSubject && this.animalLeashSystem
         ? this.animalLeashSystem.getCaravanMembers(caravanSubject.id)
         : [];
+    const ownedDogs = this.world?.wildlife.getOwnedDogs(pid) ?? [];
+    const activeDog =
+      ownedDogs.length > 0
+        ? (ownedDogs.find((dog) => dog.id === this.selectedCompanionDogId) ?? ownedDogs[0])
+        : null;
+    const aimedCompanionTarget =
+      activeDog && !m && !d ? this.findAimedCompanionAttackTarget(28) : null;
     return [
       m
         ? `${m.id}:${m.getPlayerSeatIndex(pid)}:${m.getOccupiedSeatCount()}:${Math.round(m.staminaState.stamina)}:${m.hasSaddle ? 1 : 0}:${m.hasSaddlebags ? 1 : 0}:${m.caravanLeaderAnimalId ?? ''}`
@@ -17565,6 +18120,9 @@ export class GameEngine {
       this.inventoryManager.getItemCount('wood') >= 3 && this.inventoryManager.getItemCount('stone') >= 1 ? 1 : 0,
       this.inventoryManager.getItemCount('saddle') > 0 ? 1 : 0,
       this.inventoryManager.getItemCount('saddlebags') > 0 ? 1 : 0,
+      ownedDogs.length > 0
+        ? `${ownedDogs.length}:${activeDog?.id ?? ''}:${Math.round(activeDog?.hp ?? 0)}:${activeDog?.companionCommand ?? ''}:${activeDog?.behaviorState ?? ''}:${aimedCompanionTarget?.id ?? ''}`
+        : '-',
     ].join('|');
   }
 
@@ -17641,6 +18199,7 @@ export class GameEngine {
         ? this.findNearbyCaravanAttachCandidate(caravanAnchor, 4.8)
         : null;
 
+    const ownedDogs = this.world.wildlife.getOwnedDogs(pid);
     if (
       !mounted &&
       heldLeashes.length === 0 &&
@@ -17648,6 +18207,7 @@ export class GameEngine {
       !nearAnimal &&
       !nearCart &&
       caravanMembers.length === 0 &&
+      ownedDogs.length === 0 &&
       !(nearAnchor && anchorAttachedLeashes.length > 0)
     ) {
       return null;
@@ -17975,6 +18535,37 @@ export class GameEngine {
 
     void t;
 
+    let companionDogSnap: TransportHudSnapshot['companionDog'] = null;
+    let ownedDogsActiveIndex = 0;
+    let companionAimedTarget: TransportHudSnapshot['companionAimedTarget'] = null;
+    if (ownedDogs.length > 0) {
+      let activeIdx = this.selectedCompanionDogId
+        ? ownedDogs.findIndex((dog) => dog.id === this.selectedCompanionDogId)
+        : -1;
+      if (activeIdx === -1 && nearAnimal && nearAnimal.species === 'dog') {
+        activeIdx = ownedDogs.findIndex((dog) => dog.id === nearAnimal.id);
+      }
+      if (activeIdx === -1) activeIdx = 0;
+      ownedDogsActiveIndex = activeIdx;
+      const activeDog = ownedDogs[activeIdx];
+      this.selectedCompanionDogId = activeDog.id;
+      const spInfo = ANIMAL_SPECIES_INFO.dog;
+      companionDogSnap = {
+        id: activeDog.id,
+        label: activeDog.customName || spInfo?.name || 'Dog',
+        labelAr: activeDog.customName || spInfo?.nameAr || 'كلب',
+        hp: Math.round(activeDog.hp),
+        maxHp: Math.round(activeDog.maxHp),
+        command: activeDog.companionCommand,
+        priorCommand: activeDog.priorCompanionCommand,
+        behaviorState: activeDog.behaviorState,
+        isInCombat: activeDog.behaviorState === 'chase',
+      };
+      if (!mounted && !driven) {
+        companionAimedTarget = this.findAimedCompanionAttackTarget(28);
+      }
+    }
+
     return {
       mountedAnimal: mountedSnap,
       leashedAnimal: leashedSnap,
@@ -18003,6 +18594,10 @@ export class GameEngine {
       caravanMembers,
       caravanCount: caravanMembers.length,
       maxCaravanLength: this.animalLeashSystem?.getMaxCaravanLength() ?? DEFAULT_MAX_CARAVAN_LENGTH,
+      companionDog: companionDogSnap,
+      ownedDogsCount: ownedDogs.length,
+      ownedDogsActiveIndex,
+      companionAimedTarget,
       actions,
     };
   }

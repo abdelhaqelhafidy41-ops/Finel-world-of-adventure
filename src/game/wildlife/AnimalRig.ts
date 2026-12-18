@@ -6,6 +6,7 @@ import {
   buildChickenGeometries,
   buildCowGeometries,
   buildDeerGeometries,
+  buildDogGeometries,
   buildGoatGeometries,
   buildRabbitGeometries,
   buildSheepGeometries,
@@ -17,6 +18,7 @@ import {
   type ChickenGeometries,
   type CowGeometries,
   type DeerGeometries,
+  type DogGeometries,
   type GoatGeometries,
   type RabbitGeometries,
   type SheepGeometries,
@@ -132,6 +134,11 @@ export interface WildlifeSharedAssets {
   wolfRuffMat: THREE.MeshStandardMaterial;
   wolfEyeMat: THREE.MeshStandardMaterial;
 
+  dogCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  dogChestMat: THREE.MeshStandardMaterial;
+  dogEyeMat: THREE.MeshStandardMaterial;
+  dogCollarMat: THREE.MeshStandardMaterial;
+
   bearCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
   bearSnoutMat: THREE.MeshStandardMaterial;
   polarBearMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
@@ -224,6 +231,7 @@ export interface WildlifeSharedAssets {
   reindeerGeos: ReindeerGeometries;
   rabbitGeos: RabbitGeometries;
   wolfGeos: WolfGeometries;
+  dogGeos: DogGeometries;
   bearGeos: BearGeometries;
   polarBearGeos: PolarBearGeometries;
   foxGeos: FoxGeometries;
@@ -280,6 +288,7 @@ const LEGACY_SPECIES = new Set<AnimalSpecies>([
   'deer',
   'rabbit',
   'wolf',
+  'dog',
   'bear',
   'bird',
   'cow',
@@ -311,6 +320,7 @@ const ALL_SPECIES: AnimalSpecies[] = [
   'reindeer',
   'rabbit',
   'wolf',
+  'dog',
   'bear',
   'polar_bear',
   'fox',
@@ -448,6 +458,23 @@ export function createWildlifeSharedAssets(
     emissiveIntensity: 0.35,
     roughness: 0.28,
     metalness: 0.1,
+  });
+
+  const dogCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    furMat(0x9e6b3b, 0.85), // Shepherd Tawny
+    furMat(0x454b54, 0.84), // Timber Hound Charcoal
+    furMat(0xd8a85c, 0.85), // Golden Hound
+  ];
+  const dogChestMat = furMat(0xebe1d0, 0.88);
+  const dogEyeMat = new THREE.MeshStandardMaterial({
+    color: 0x3b2618,
+    roughness: 0.22,
+    metalness: 0.08,
+  });
+  const dogCollarMat = new THREE.MeshStandardMaterial({
+    color: 0x9b2c2c,
+    roughness: 0.56,
+    metalness: 0.06,
   });
 
   const bearCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
@@ -772,6 +799,7 @@ export function createWildlifeSharedAssets(
   const reindeerGeos = buildReindeerGeometries();
   const rabbitGeos = buildRabbitGeometries();
   const wolfGeos = buildWolfGeometries();
+  const dogGeos = buildDogGeometries();
   const bearGeos = buildBearGeometries();
   const polarBearGeos = buildPolarBearGeometries();
   const foxGeos = buildFoxGeometries();
@@ -860,6 +888,10 @@ export function createWildlifeSharedAssets(
     wolfCoatMats,
     wolfRuffMat,
     wolfEyeMat,
+    dogCoatMats,
+    dogChestMat,
+    dogEyeMat,
+    dogCollarMat,
     bearCoatMats,
     bearSnoutMat,
     polarBearMats,
@@ -930,6 +962,7 @@ export function createWildlifeSharedAssets(
     reindeerGeos,
     rabbitGeos,
     wolfGeos,
+    dogGeos,
     bearGeos,
     polarBearGeos,
     foxGeos,
@@ -998,6 +1031,7 @@ export function createWildlifeSharedAssets(
         rabbitCoatMats,
         rabbitEarMats,
         wolfCoatMats,
+        dogCoatMats,
         bearCoatMats,
         polarBearMats,
         foxCoatMats,
@@ -1062,6 +1096,9 @@ export function createWildlifeSharedAssets(
         rabbitTailMat,
         wolfRuffMat,
         wolfEyeMat,
+        dogChestMat,
+        dogEyeMat,
+        dogCollarMat,
         bearSnoutMat,
         boarSnoutMat,
         goatHornMat,
@@ -1082,6 +1119,7 @@ export function createWildlifeSharedAssets(
         reindeerGeos,
         rabbitGeos,
         wolfGeos,
+        dogGeos,
         bearGeos,
         polarBearGeos,
         foxGeos,
@@ -1171,6 +1209,7 @@ export class AnimalRig {
   private readonly saddlebagsGroup = new THREE.Group();
   private readonly halterGroup = new THREE.Group();
   private readonly harnessGroup = new THREE.Group();
+  private readonly collarGroup = new THREE.Group();
   private debugGizmoGroup: THREE.Group | null = null;
 
   private readonly primaryCoatMeshes: THREE.Mesh[] = [];
@@ -1186,9 +1225,11 @@ export class AnimalRig {
   private saddlebagsVisible = false;
   private leashedVisible = false;
   private hitchedVisible = false;
+  private collarVisible = false;
 
   // Persistent pose blend & smoothing state (reset in resetPose when pooled)
   private wSleep = 0;
+  private wSit = 0;
   private wEat = 0;
   private wExhausted = 0;
   private wCart = 0;
@@ -1221,6 +1262,7 @@ export class AnimalRig {
       case 'reindeer': this.buildReindeer(assets, cast); break;
       case 'rabbit': this.buildRabbit(assets, cast); break;
       case 'wolf': this.buildWolf(assets, cast); break;
+      case 'dog': this.buildDog(assets, cast); break;
       case 'bear': this.buildBear(assets, cast); break;
       case 'polar_bear': this.buildPolarBear(assets, cast); break;
       case 'fox': this.buildFox(assets, cast); break;
@@ -1444,11 +1486,13 @@ export class AnimalRig {
     hasSaddlebags?: boolean;
     leashed?: boolean;
     hitched?: boolean;
+    tamed?: boolean;
   }): void {
     const saddled = Boolean(state.saddled);
     const bags = Boolean(state.hasSaddlebags);
     const leashed = Boolean(state.leashed);
     const hitched = Boolean(state.hitched);
+    const tamed = Boolean(state.tamed) && this.species === 'dog';
     if (this.saddledVisible !== saddled) {
       this.saddledVisible = saddled;
       this.saddleGroup.visible = saddled;
@@ -1464,6 +1508,10 @@ export class AnimalRig {
     if (this.hitchedVisible !== hitched) {
       this.hitchedVisible = hitched;
       this.harnessGroup.visible = hitched;
+    }
+    if (this.collarVisible !== tamed) {
+      this.collarVisible = tamed;
+      this.collarGroup.visible = tamed;
     }
   }
 
@@ -1548,6 +1596,7 @@ export class AnimalRig {
   public resetPose(): void {
     this.phase = 0;
     this.wSleep = 0;
+    this.wSit = 0;
     this.wEat = 0;
     this.wExhausted = 0;
     this.wCart = 0;
@@ -1572,7 +1621,13 @@ export class AnimalRig {
     for (let i = 0; i < this.extraGroups.length; i++) {
       this.extraGroups[i].rotation.set(0, 0, 0);
     }
-    this.setEquipmentState({ saddled: false, hasSaddlebags: false, leashed: false, hitched: false });
+    this.setEquipmentState({
+      saddled: false,
+      hasSaddlebags: false,
+      leashed: false,
+      hitched: false,
+      tamed: false,
+    });
     this.shadowMesh.visible = this.species !== 'fish';
   }
 
@@ -1601,6 +1656,9 @@ export class AnimalRig {
         return;
       case 'wolf':
         this.applyMat(this.primaryCoatMeshes, this.assets.wolfCoatMats[v]);
+        return;
+      case 'dog':
+        this.applyMat(this.primaryCoatMeshes, this.assets.dogCoatMats[v]);
         return;
       case 'bear':
         this.applyMat(this.primaryCoatMeshes, this.assets.bearCoatMats[v]);
@@ -1966,6 +2024,58 @@ export class AnimalRig {
       0.48,
     );
     this.bodyPivot.add(torso, ruff, this.tailPivot, this.headPivot);
+  }
+
+  private buildDog(assets: WildlifeSharedAssets, cast: boolean): void {
+    this.shadowMesh.scale.setScalar(0.92);
+    const coat = assets.dogCoatMats[0];
+    const torso = new THREE.Mesh(assets.dogGeos.torso, coat);
+    torso.castShadow = cast;
+    torso.receiveShadow = true;
+    this.primaryCoatMeshes.push(torso);
+
+    const chestMark = new THREE.Mesh(assets.dogGeos.chestMark, assets.dogChestMat);
+    chestMark.castShadow = cast;
+
+    this.tailPivot.position.set(0, 0.54, -0.36);
+    const tail = new THREE.Mesh(assets.dogGeos.tail, coat);
+    tail.castShadow = cast;
+    this.primaryCoatMeshes.push(tail);
+    this.tailPivot.add(tail);
+
+    this.headPivot.position.set(0, 0.58, 0.31);
+    const head = new THREE.Mesh(assets.dogGeos.head, coat);
+    head.castShadow = cast;
+    const ears = new THREE.Mesh(assets.dogGeos.ears, coat);
+    ears.castShadow = cast;
+    this.primaryCoatMeshes.push(head, ears);
+    this.headPivot.add(
+      head,
+      ears,
+      new THREE.Mesh(assets.dogGeos.snout, assets.dogChestMat),
+      new THREE.Mesh(assets.dogGeos.nose, assets.hoofDarkMat),
+      new THREE.Mesh(assets.dogGeos.eyes, assets.dogEyeMat),
+    );
+
+    const collarBand = new THREE.Mesh(assets.dogGeos.collarBand, assets.dogCollarMat);
+    const collarTag = new THREE.Mesh(assets.dogGeos.collarTag, assets.saddleMetalMat);
+    this.collarGroup.add(collarBand, collarTag);
+    this.collarGroup.visible = false;
+
+    this.buildQuadrupedLegs(
+      assets.dogGeos.frontLeg,
+      assets.dogGeos.hindLeg,
+      assets.dogGeos.paw,
+      coat,
+      assets.dogChestMat,
+      cast,
+      0.105,
+      0.23,
+      0.11,
+      -0.25,
+      0.42,
+    );
+    this.bodyPivot.add(torso, chestMark, this.collarGroup, this.tailPivot, this.headPivot);
   }
 
   private buildBear(assets: WildlifeSharedAssets, cast: boolean): void {
@@ -3381,6 +3491,7 @@ export class AnimalRig {
               this.species === 'hippopotamus'
             ? 0.36
             : this.species === 'wolf' ||
+                this.species === 'dog' ||
                 this.species === 'sheep' ||
                 this.species === 'goat' ||
                 this.species === 'boar' ||
@@ -3391,7 +3502,7 @@ export class AnimalRig {
                 this.species === 'gazelle' ||
                 this.species === 'kangaroo' ||
                 this.species === 'pig'
-              ? 0.24
+              ? 0.22
               : 0.08;
       this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, Math.PI * 0.48, 10, blendDt);
       this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, 0.08, 10, blendDt);
@@ -3437,6 +3548,12 @@ export class AnimalRig {
 
     // Update continuous pose blend weights
     this.wSleep = THREE.MathUtils.damp(this.wSleep, behaviorState === 'sleep' ? 1 : 0, 5.5, blendDt);
+    this.wSit = THREE.MathUtils.damp(
+      this.wSit,
+      (behaviorState === 'sit' || animState === 'SIT') && !isMoving && !inWater ? 1 : 0,
+      7.5,
+      blendDt,
+    );
     this.wExhausted = THREE.MathUtils.damp(this.wExhausted, behaviorState === 'exhausted' ? 1 : 0, 7.0, blendDt);
     this.wEat = THREE.MathUtils.damp(
       this.wEat,
@@ -3836,8 +3953,10 @@ export class AnimalRig {
           ? -0.34
           : this.species === 'deer' || this.species === 'reindeer' || this.species === 'elk' || this.species === 'moose' || this.species === 'zebra' || this.species === 'mule' || this.species === 'antelope'
             ? -0.45
-            : this.species === 'wolf' || this.species === 'sheep' || this.species === 'goat' || this.species === 'boar' || this.species === 'pony' || this.species === 'donkey' || this.species === 'ibex' || this.species === 'gazelle' || this.species === 'pig' || this.species === 'musk_ox'
-              ? -0.21
+            : this.species === 'wolf' || this.species === 'dog' || this.species === 'sheep' || this.species === 'goat' || this.species === 'boar' || this.species === 'pony' || this.species === 'donkey' || this.species === 'ibex' || this.species === 'gazelle' || this.species === 'pig' || this.species === 'musk_ox'
+              ? this.species === 'dog'
+                ? -0.19
+                : -0.21
               : -0.08;
 
     const eatDip =
@@ -3851,8 +3970,10 @@ export class AnimalRig {
               ? 0.88
               : this.species === 'bear' || this.species === 'polar_bear' || this.species === 'elephant' || this.species === 'rhinoceros' || this.species === 'hippopotamus'
                 ? 0.65
-                : this.species === 'wolf' || this.species === 'boar' || this.species === 'fox' || this.species === 'pig'
-                  ? 0.68
+                : this.species === 'wolf' || this.species === 'dog' || this.species === 'boar' || this.species === 'fox' || this.species === 'pig'
+                  ? this.species === 'dog'
+                    ? 0.62
+                    : 0.68
                   : 0.35;
 
     // Swimmable quadruped paddle pose when in deep water
@@ -4031,14 +4152,16 @@ export class AnimalRig {
       behaviorState !== 'mounted' && airborne && altitude > 0
         ? Math.min(2.2, altitude)
         : 0;
-    const targetBodyY =
-      this.baseBodyY +
-      unmountedJumpLift +
+    const baseBodyHeight =
       THREE.MathUtils.lerp(locoY + breathY + jumpY, sleepDropY + breathY * 0.8, this.wSleep) -
       this.wExhausted * 0.05 -
       landComp * 0.08;
+    const targetBodyY =
+      this.baseBodyY +
+      unmountedJumpLift +
+      THREE.MathUtils.lerp(baseBodyHeight, -0.08 + breathY * 0.85, this.wSit);
 
-    const targetBodyPitch =
+    const standingBodyPitch =
       terrainPitch * (1 - this.wSleep * 0.85) * (1 - jumpWeight * 0.8) +
       locoPitch * (1 - this.wSleep) +
       jumpPitch * jumpWeight +
@@ -4048,46 +4171,36 @@ export class AnimalRig {
       this.wCart * 0.09 +
       this.wAttack * -0.16 +
       this.wHurt * 0.12;
+    const targetBodyPitch = THREE.MathUtils.lerp(
+      standingBodyPitch,
+      terrainPitch * 0.65 - 0.50,
+      this.wSit,
+    );
 
     const targetBodyRoll =
-      (terrainRoll + locoRoll + shiftRoll) * (1 - this.wSleep * 0.9);
+      (terrainRoll + locoRoll + shiftRoll) * (1 - Math.max(this.wSleep, this.wSit) * 0.9);
 
     this.bodyPivot.position.y = THREE.MathUtils.damp(this.bodyPivot.position.y, targetBodyY, 12, blendDt);
     this.bodyPivot.rotation.x = THREE.MathUtils.damp(this.bodyPivot.rotation.x, targetBodyPitch, 11, blendDt);
     this.bodyPivot.rotation.z = THREE.MathUtils.damp(this.bodyPivot.rotation.z, targetBodyRoll, 11, blendDt);
 
-    // Combine legs across walk/run, jump, eat stance, sleep fold
+    // Combine legs across walk/run, jump, eat stance, sleep fold, and sit pose
     const standOrLocoFL = THREE.MathUtils.lerp(locoFL, jumpFL, jumpWeight) + this.wEat * -0.12 * (1 - moveBlend);
     const standOrLocoFR = THREE.MathUtils.lerp(locoFR, jumpFR, jumpWeight) + this.wEat * 0.12 * (1 - moveBlend);
     const standOrLocoBL = THREE.MathUtils.lerp(locoBL, jumpBL, jumpWeight);
     const standOrLocoBR = THREE.MathUtils.lerp(locoBR, jumpBR, jumpWeight);
 
-    this.legFL.rotation.x = THREE.MathUtils.damp(
-      this.legFL.rotation.x,
-      THREE.MathUtils.lerp(standOrLocoFL, -1.05, this.wSleep),
-      12,
-      blendDt,
-    );
-    this.legFR.rotation.x = THREE.MathUtils.damp(
-      this.legFR.rotation.x,
-      THREE.MathUtils.lerp(standOrLocoFR, -1.05, this.wSleep),
-      12,
-      blendDt,
-    );
-    this.legBL.rotation.x = THREE.MathUtils.damp(
-      this.legBL.rotation.x,
-      THREE.MathUtils.lerp(standOrLocoBL, 1.0, this.wSleep),
-      12,
-      blendDt,
-    );
-    this.legBR.rotation.x = THREE.MathUtils.damp(
-      this.legBR.rotation.x,
-      THREE.MathUtils.lerp(standOrLocoBR, 1.0, this.wSleep),
-      12,
-      blendDt,
-    );
+    const flTarget = THREE.MathUtils.lerp(THREE.MathUtils.lerp(standOrLocoFL, -1.05, this.wSleep), 0.58, this.wSit);
+    const frTarget = THREE.MathUtils.lerp(THREE.MathUtils.lerp(standOrLocoFR, -1.05, this.wSleep), 0.58, this.wSit);
+    const blTarget = THREE.MathUtils.lerp(THREE.MathUtils.lerp(standOrLocoBL, 1.0, this.wSleep), -0.78, this.wSit);
+    const brTarget = THREE.MathUtils.lerp(THREE.MathUtils.lerp(standOrLocoBR, 1.0, this.wSleep), -0.78, this.wSit);
 
-    // Procedural head & neck: gait counter-nod, turn lead, eat/drink dip, sleep tuck, alert scan, hurt/attack
+    this.legFL.rotation.x = THREE.MathUtils.damp(this.legFL.rotation.x, flTarget, 12, blendDt);
+    this.legFR.rotation.x = THREE.MathUtils.damp(this.legFR.rotation.x, frTarget, 12, blendDt);
+    this.legBL.rotation.x = THREE.MathUtils.damp(this.legBL.rotation.x, blTarget, 12, blendDt);
+    this.legBR.rotation.x = THREE.MathUtils.damp(this.legBR.rotation.x, brTarget, 12, blendDt);
+
+    // Procedural head & neck: gait counter-nod, turn lead, eat/drink dip, sleep tuck, sit poise, alert scan
     const nibble = this.wEat > 0.15 ? Math.sin(t * 5.8) * 0.14 * this.wEat : 0;
     const gaitCounterNod = moveBlend * Math.sin(this.phase) * gait.headCounterNod;
     const basePostureHeadX =
@@ -4099,6 +4212,7 @@ export class AnimalRig {
       gaitCounterNod +
       this.wEat * (eatDip + nibble) +
       this.wSleep * 0.48 +
+      this.wSit * 0.42 +
       this.wExhausted * (0.52 + Math.sin(t * 4.5) * 0.05) +
       this.wCart * 0.15 +
       (behaviorState === 'chase' ? 0.2 : 0) +
@@ -4126,8 +4240,9 @@ export class AnimalRig {
     }
 
     const headTiltZ =
-      (subIdle === 'head_tilt' && idleWeight > 0.2 ? Math.sin(t * 1.4) * 0.14 * idleWeight : 0) +
-      this.wHurt * 0.18;
+      ((subIdle === 'head_tilt' || this.wSit > 0.35) && idleWeight > 0.2
+        ? Math.sin(t * 1.4) * 0.12 * idleWeight
+        : 0) + this.wHurt * 0.18;
 
     this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, targetHeadX, 11, blendDt);
     this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, scanYaw, 8, blendDt);
@@ -4137,9 +4252,20 @@ export class AnimalRig {
     if (this.species === 'elephant' && this.extraGroups[0]) {
       this.extraGroups[0].rotation.x = Math.sin(t * (isMoving ? 2.2 : 1.4)) * (isMoving ? 0.14 : 0.08);
     }
+    this.tailPivot.rotation.x = THREE.MathUtils.damp(this.tailPivot.rotation.x, 0.35 * this.wSit, 10, blendDt);
     if (isNearLod) {
-      const tailAmp = this.wSleep > 0.5 ? 0.02 : isMoving ? 0.22 : subIdle === 'tail_swish' ? 0.28 : 0.1;
-      const tailFreq = isMoving ? 6.8 : subIdle === 'tail_swish' ? 4.4 : 2.1;
+      const dogHappyWag = this.species === 'dog' && (this.wSit > 0.25 || this.wAlert > 0.25 || !isMoving);
+      const tailAmp =
+        this.wSleep > 0.5
+          ? 0.02
+          : isMoving
+            ? 0.24
+            : dogHappyWag
+              ? 0.34
+              : subIdle === 'tail_swish'
+                ? 0.28
+                : 0.1;
+      const tailFreq = isMoving ? 6.8 : dogHappyWag ? 5.2 : subIdle === 'tail_swish' ? 4.4 : 2.1;
       this.tailPivot.rotation.y = THREE.MathUtils.damp(
         this.tailPivot.rotation.y,
         Math.sin(t * tailFreq) * tailAmp,

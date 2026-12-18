@@ -345,6 +345,124 @@ export class CombatManager {
 
   public setWildlifeManager(wildlife: WildlifeManager | null): void {
     this.weaponAttackCtx.wildlife = wildlife;
+    this.enemyUpdateCtx.queryCompanionTargets = wildlife
+      ? (x, z, radius) => wildlife.getCompanionTargetsForEnemies(x, z, radius)
+      : undefined;
+    this.enemyUpdateCtx.onEnemyAttackCompanion = wildlife
+      ? (enemy, animalId, damage) => {
+          if (this.networkRemoteControlled) return;
+          const res = wildlife.damageAnimal(
+            animalId,
+            damage,
+            enemy.position.x,
+            enemy.position.z,
+            `enemy:${enemy.id}`,
+          );
+          if (res.hit) {
+            const dog = wildlife.getAnimalById(animalId);
+            if (dog) {
+              this.spawnHitSparks(dog.position.x, dog.position.y + 0.45, dog.position.z, 4);
+            }
+          }
+        }
+      : undefined;
+  }
+
+  public queryHostileEnemiesInRadius(
+    x: number,
+    z: number,
+    radius: number,
+  ): Array<{
+    id: string;
+    x: number;
+    y: number;
+    z: number;
+    hitRadius: number;
+    isDead: boolean;
+    archetypeId: string;
+  }> {
+    const out: Array<{
+      id: string;
+      x: number;
+      y: number;
+      z: number;
+      hitRadius: number;
+      isDead: boolean;
+      archetypeId: string;
+    }> = [];
+    const rSq = radius * radius;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.state === 'dead' || e.health.isDead()) continue;
+      const dx = e.position.x - x;
+      const dz = e.position.z - z;
+      if (dx * dx + dz * dz <= rSq) {
+        out.push({
+          id: e.id,
+          x: e.position.x,
+          y: e.position.y,
+          z: e.position.z,
+          hitRadius: e.hitRadius,
+          isDead: false,
+          archetypeId: e.archetype.id,
+        });
+      }
+    }
+    return out;
+  }
+
+  public getCompanionEnemyTargetById(enemyId: string): {
+    id: string;
+    x: number;
+    y: number;
+    z: number;
+    hitRadius: number;
+    isDead: boolean;
+    archetypeId: string;
+  } | null {
+    const e = this.enemies.find((item) => item.id === enemyId);
+    if (!e) return null;
+    const isDead = e.state === 'dead' || e.health.isDead();
+    return {
+      id: e.id,
+      x: e.position.x,
+      y: e.position.y,
+      z: e.position.z,
+      hitRadius: e.hitRadius,
+      isDead,
+      archetypeId: e.archetype.id,
+    };
+  }
+
+  public applyCompanionAttackToEnemy(
+    animalId: string,
+    enemyId: string,
+    damage: number,
+    sourcePosition: THREE.Vector3,
+  ): DamageResult | null {
+    const enemy = this.enemies.find((e) => e.id === enemyId);
+    if (!enemy || enemy.state === 'dead' || enemy.health.isDead()) return null;
+    const packet = this.damageSystem.createPacket({
+      amount: damage,
+      damageType: 'pierce',
+      sourceId: `companion:${animalId}`,
+      sourcePosition,
+      knockback: 2.2,
+      isCrit: false,
+    });
+    const res = this.damageSystem.applyDamage(enemy, packet);
+    if (res.applied) {
+      this.spawnHitSparks(
+        enemy.position.x,
+        enemy.position.y + enemy.hitHeight * 0.52,
+        enemy.position.z,
+        4,
+      );
+      this.recentTarget = enemy;
+      this.recentTargetTimer = 5.5;
+      this.options.onEnemyHit?.(enemy, res);
+    }
+    return res;
   }
 
   public setOnPlayerWeaponHit(cb: ((hitCount: number) => void) | undefined): void {

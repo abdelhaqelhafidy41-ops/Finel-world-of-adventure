@@ -191,6 +191,10 @@ export function resolveHabitatVariant(
       if (biome === 'Forest') return roll < 0.5 ? 1 : 0; // Black / Dark Forest vs Gray Timber
       return roll < 0.7 ? 0 : 1;
 
+    case 'dog':
+      if (biome === 'Forest') return roll < 0.5 ? 1 : 0; // Timber Hound or Shepherd Tawny
+      return roll < 0.45 ? 0 : roll < 0.75 ? 2 : 1; // Shepherd Tawny, Golden Hound, or Timber Hound
+
     case 'bird':
       if (biome === 'Beach' || isNearShorelineAt(x, z, h)) return 2; // Coastal / Lake Gull
       if (biome === 'Forest') return roll < 0.55 ? 1 : 0; // Woodland Robin / Bluebird
@@ -253,6 +257,7 @@ export const ECOLOGICAL_SPAWN_TABLES: Record<EcologicalZone, SpeciesSpawnRule[]>
     { species: 'pig', weight: 6, minGroup: 1, maxGroup: 2, minPlayerClearance: 18, scaleMin: 0.92, scaleMax: 1.1 },
     { species: 'squirrel', weight: 12, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, scaleMin: 0.9, scaleMax: 1.12 },
     { species: 'wolf', weight: 9, minGroup: 1, maxGroup: 2, minPlayerClearance: 34, scaleMin: 0.95, scaleMax: 1.12 },
+    { species: 'dog', weight: 7, minGroup: 1, maxGroup: 2, minPlayerClearance: 16, scaleMin: 0.92, scaleMax: 1.08 },
     { species: 'bear', weight: 5, minGroup: 1, maxGroup: 1, minPlayerClearance: 38, scaleMin: 0.95, scaleMax: 1.14 },
     { species: 'bird', weight: 12, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, preferWater: 'air', scaleMin: 0.9, scaleMax: 1.15 },
   ],
@@ -271,6 +276,7 @@ export const ECOLOGICAL_SPAWN_TABLES: Record<EcologicalZone, SpeciesSpawnRule[]>
     { species: 'sheep', weight: 9, minGroup: 2, maxGroup: 3, minPlayerClearance: 18, scaleMin: 0.94, scaleMax: 1.08 },
     { species: 'pig', weight: 6, minGroup: 1, maxGroup: 2, minPlayerClearance: 16, scaleMin: 0.92, scaleMax: 1.08 },
     { species: 'chicken', weight: 7, minGroup: 2, maxGroup: 3, minPlayerClearance: 16, scaleMin: 0.92, scaleMax: 1.08 },
+    { species: 'dog', weight: 9, minGroup: 1, maxGroup: 2, minPlayerClearance: 16, scaleMin: 0.92, scaleMax: 1.08 },
     { species: 'bird', weight: 11, minGroup: 1, maxGroup: 2, minPlayerClearance: 12, preferWater: 'air', scaleMin: 0.9, scaleMax: 1.15 },
   ],
   Savanna: [

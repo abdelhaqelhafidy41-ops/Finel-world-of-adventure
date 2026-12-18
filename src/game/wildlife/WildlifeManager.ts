@@ -34,6 +34,7 @@ import {
   CowAnimal,
   CrocodileAnimal,
   DeerAnimal,
+  DogAnimal,
   DonkeyAnimal,
   DromedaryAnimal,
   DuckAnimal,
@@ -114,6 +115,12 @@ import {
   type AnimalLootDrop,
   type AnimalOwnershipState,
   type AnimalSpecies,
+  type CompanionCommandMode,
+  type CompanionEnemyTargetInfo,
+  type CompanionGuardAnchor,
+  type CompanionOwnerPosInfo,
+  type CompanionPriorCommand,
+  type CompanionTargetKind,
   type NearbyAnimalEntry,
   type RemoteWildlifePlayerTarget,
   type WildlifeTickContext,
@@ -143,6 +150,10 @@ export interface RestorableTamedAnimalSnapshot {
   exhausted?: boolean;
   packInventory?: Array<AnimalPackSlot | null>;
   customName?: string;
+  companionCommand?: CompanionCommandMode;
+  priorCompanionCommand?: CompanionPriorCommand;
+  guardAnchor?: CompanionGuardAnchor | null;
+  guardTargetAnimalId?: string | null;
 }
 
 const CELL_SIZE = 32;
@@ -160,6 +171,7 @@ const SPECIES_LIST: AnimalSpecies[] = [
   'reindeer',
   'rabbit',
   'wolf',
+  'dog',
   'bear',
   'polar_bear',
   'fox',
@@ -238,6 +250,7 @@ const SPECIES_LOD_CAPACITY: Record<AnimalSpecies, number> = {
   reindeer: 60,
   rabbit: 110,
   wolf: 55,
+  dog: 56,
   bear: 36,
   polar_bear: 32,
   fox: 56,
@@ -289,6 +302,7 @@ const SPECIES_COLOR_PALETTES: Record<AnimalSpecies, number[]> = {
   reindeer: [0x927c68, 0xdbd3c7, 0x715f50],
   rabbit: [0xc8bca8, 0x9e7d62, 0xe8e5df],
   wolf: [0x6f757a, 0x3b4046, 0xd8dde2],
+  dog: [0x9e6b3b, 0x454b54, 0xd8a85c],
   bear: [0x4f3624, 0x32251d, 0x73492c],
   polar_bear: [0xf3f5f8, 0xe4e8ec, 0xf8f9fb],
   fox: [0xc95f28, 0xf1f3f6, 0xd8bc8e],
@@ -341,6 +355,7 @@ function createEmptyLodCounts(): Record<AnimalSpecies, number> {
     reindeer: 0,
     rabbit: 0,
     wolf: 0,
+    dog: 0,
     bear: 0,
     polar_bear: 0,
     fox: 0,
@@ -401,6 +416,8 @@ export function createAnimalBySpecies(
       return new RabbitAnimal(config);
     case 'wolf':
       return new WolfAnimal(config);
+    case 'dog':
+      return new DogAnimal(config);
     case 'bear':
       return new BearAnimal(config);
     case 'polar_bear':
@@ -524,6 +541,18 @@ export interface WildlifeCallbacks {
     y: number,
     z: number,
   ) => void;
+  onCompanionDamaged?: (
+    animalId: string,
+    species: AnimalSpecies,
+    damage: number,
+    hp: number,
+    maxHp: number,
+    killed: boolean,
+    x: number,
+    y: number,
+    z: number,
+    attackerId?: string,
+  ) => void;
 }
 
 export interface AnimalStrikeMatch {
@@ -593,8 +622,11 @@ export class WildlifeManager {
       animState: string;
       customName: string | null;
       ownershipState: string;
+      companionCommand?: string;
+      guardTargetAnimalId?: string | null;
     }
   >();
+  private externalAttackAnimalHandler?: WildlifeTickContext['onCompanionAttackAnimal'];
 
   constructor(
     scene: THREE.Scene,
@@ -642,9 +674,211 @@ export class WildlifeManager {
         this.lastVocalizeElapsed = this.tickCtx.elapsed;
         this.callbacks.onAnimalVocalize(animalId, species, behaviorState, x, y, z);
       },
+      getOwnedFollowSlot: (animalId, ownerPlayerId) =>
+        this.getOwnedFollowSlot(animalId, ownerPlayerId),
+      getCompanionAnimalInfoById: (animalId) => {
+        const a = this.getAnimalById(animalId);
+        if (!a) return null;
+        return {
+          id: a.id,
+          species: a.species,
+          x: a.position.x,
+          y: a.position.y,
+          z: a.position.z,
+          bodyRadius: a.traits.bodyRadius,
+          isDead: a.isDead,
+          airborne: a.blackboard.airborne,
+          ownershipState: a.ownershipState,
+          temperament: a.traits.temperament,
+        };
+      },
+      getGuardedLivestockAnchor: (ownerPlayerId, preferredAnimalId) =>
+        this.computeGuardedLivestockAnchor(ownerPlayerId, preferredAnimalId),
+      onCompanionAttackAnimal: (attackerAnimalId, ownerPlayerId, targetAnimalId, damage) => {
+        const attacker = this.getAnimalById(attackerAnimalId);
+        const target = this.getAnimalById(targetAnimalId);
+        if (!attacker || attacker.isDead || !target || target.isDead) return false;
+        // Safety invariant: companion dogs NEVER damage owned/tamed animals
+        if (attacker.species === 'dog' && target.isTamedOrOwned()) {
+          return false;
+        }
+        if (this.externalAttackAnimalHandler) {
+          return this.externalAttackAnimalHandler(
+            attackerAnimalId,
+            ownerPlayerId,
+            targetAnimalId,
+            damage,
+          );
+        }
+        const res = this.damageAnimal(
+          targetAnimalId,
+          damage,
+          attacker.position.x,
+          attacker.position.z,
+          `animal:${attackerAnimalId}`,
+        );
+        return res.hit;
+      },
     };
 
     scene.add(this.rootGroup);
+  }
+
+  public setCompanionContextProviders(providers: {
+    resolveCompanionOwnerPos?: (ownerPlayerId: string) => CompanionOwnerPosInfo | null;
+    queryHostileEnemies?: (x: number, z: number, radius: number) => CompanionEnemyTargetInfo[];
+    getEnemyTargetById?: (enemyId: string) => CompanionEnemyTargetInfo | null;
+    onCompanionAttackEnemy?: WildlifeTickContext['onCompanionAttackEnemy'];
+    onCompanionAttackAnimal?: WildlifeTickContext['onCompanionAttackAnimal'];
+  }): void {
+    this.tickCtx.resolveCompanionOwnerPos = providers.resolveCompanionOwnerPos;
+    this.tickCtx.queryHostileEnemies = providers.queryHostileEnemies;
+    this.tickCtx.getEnemyTargetById = providers.getEnemyTargetById;
+    this.tickCtx.onCompanionAttackEnemy = providers.onCompanionAttackEnemy;
+    this.externalAttackAnimalHandler = providers.onCompanionAttackAnimal;
+  }
+
+  public getOwnedDogs(ownerPlayerId?: string | null): Animal[] {
+    const out: Animal[] = [];
+    for (let i = 0; i < this.animals.length; i++) {
+      const a = this.animals[i];
+      if (a.isDead || a.species !== 'dog' || !a.isTamedOrOwned()) continue;
+      if (ownerPlayerId && a.ownerPlayerId !== ownerPlayerId) continue;
+      out.push(a);
+    }
+    out.sort((a, b) => a.id.localeCompare(b.id));
+    return out;
+  }
+
+  public getOwnedFollowSlot(
+    animalId: string,
+    ownerPlayerId: string,
+  ): { index: number; total: number } {
+    const dogs = this.getOwnedDogs(ownerPlayerId);
+    const followers: Animal[] = [];
+    for (let i = 0; i < dogs.length; i++) {
+      const d = dogs[i];
+      if (d.companionCommand === 'follow' || d.companionCommand === 'none') {
+        followers.push(d);
+      }
+    }
+    const idx = followers.findIndex((d) => d.id === animalId);
+    if (idx === -1) {
+      return { index: 0, total: Math.max(1, followers.length) };
+    }
+    return { index: idx, total: followers.length };
+  }
+
+  private computeGuardedLivestockAnchor(
+    ownerPlayerId: string | null,
+    preferredAnimalId: string | null,
+  ): CompanionGuardAnchor | null {
+    if (preferredAnimalId) {
+      const pref = this.getAnimalById(preferredAnimalId);
+      if (pref && !pref.isDead && pref.species !== 'dog' && pref.isTamedOrOwned()) {
+        return { x: pref.position.x, y: pref.position.y, z: pref.position.z, radius: 16 };
+      }
+    }
+    let sumX = 0;
+    let sumY = 0;
+    let sumZ = 0;
+    let count = 0;
+    let maxDist = 8;
+    for (let i = 0; i < this.animals.length; i++) {
+      const a = this.animals[i];
+      if (a.isDead || a.species === 'dog' || !a.isTamedOrOwned()) continue;
+      if (ownerPlayerId && a.ownerPlayerId && a.ownerPlayerId !== ownerPlayerId) continue;
+      sumX += a.position.x;
+      sumY += a.position.y;
+      sumZ += a.position.z;
+      count++;
+    }
+    if (count === 0) return null;
+    const cx = sumX / count;
+    const cy = sumY / count;
+    const cz = sumZ / count;
+    for (let i = 0; i < this.animals.length; i++) {
+      const a = this.animals[i];
+      if (a.isDead || a.species === 'dog' || !a.isTamedOrOwned()) continue;
+      if (ownerPlayerId && a.ownerPlayerId && a.ownerPlayerId !== ownerPlayerId) continue;
+      const d = Math.hypot(a.position.x - cx, a.position.z - cz);
+      if (d + 8 > maxDist) maxDist = Math.min(28, d + 8);
+    }
+    return { x: cx, y: cy, z: cz, radius: maxDist };
+  }
+
+  public issueDogCommand(
+    dogId: string,
+    ownerPlayerId: string,
+    mode: CompanionCommandMode | 'stop_attacking' | 'return_to_owner',
+    opts?: {
+      guardAnchor?: CompanionGuardAnchor | null;
+      guardTargetAnimalId?: string | null;
+      targetKind?: CompanionTargetKind | null;
+      targetId?: string | null;
+    },
+  ): boolean {
+    const dog = this.getAnimalById(dogId);
+    if (!dog || dog.isDead || dog.species !== 'dog' || !dog.isTamedOrOwned()) return false;
+    if (dog.ownerPlayerId && dog.ownerPlayerId !== ownerPlayerId) return false;
+
+    if (mode === 'stop_attacking') {
+      dog.stopCompanionAttack();
+      return true;
+    }
+    if (mode === 'return_to_owner') {
+      dog.returnCompanionToOwner();
+      return true;
+    }
+    if (mode === 'attack_target') {
+      if (!opts?.targetKind || !opts?.targetId) return false;
+      if (opts.targetKind === 'animal') {
+        const target = this.getAnimalById(opts.targetId);
+        if (!target || target.isDead || target.id === dog.id || target.isTamedOrOwned()) {
+          return false;
+        }
+      }
+    }
+    dog.setCompanionCommand(mode, opts);
+    return true;
+  }
+
+  public issueAllDogsCommand(
+    ownerPlayerId: string,
+    mode: 'follow' | 'sit' | 'stay',
+  ): number {
+    const dogs = this.getOwnedDogs(ownerPlayerId);
+    let updated = 0;
+    for (let i = 0; i < dogs.length; i++) {
+      dogs[i].setCompanionCommand(mode);
+      updated++;
+    }
+    return updated;
+  }
+
+  public getCompanionTargetsForEnemies(
+    x: number,
+    z: number,
+    radius: number,
+  ): Array<{ id: string; x: number; y: number; z: number; hitRadius: number }> {
+    const out: Array<{ id: string; x: number; y: number; z: number; hitRadius: number }> = [];
+    const rSq = radius * radius;
+    for (let i = 0; i < this.animals.length; i++) {
+      const a = this.animals[i];
+      if (a.isDead || a.species !== 'dog' || !a.isTamedOrOwned()) continue;
+      const dx = a.position.x - x;
+      const dz = a.position.z - z;
+      if (dx * dx + dz * dz <= rSq) {
+        out.push({
+          id: a.id,
+          x: a.position.x,
+          y: a.position.y,
+          z: a.position.z,
+          hitRadius: a.traits.bodyRadius,
+        });
+      }
+    }
+    return out;
   }
 
   public setColliderQuery(fn: (x: number, z: number) => WorldCollider[]): void {
@@ -993,6 +1227,19 @@ export class WildlifeManager {
             home: { x: pigSpot.x, z: pigSpot.z },
             scale: 0.94 + nextR() * 0.12,
             seed: chunkSeed + idNum * 89 + 899,
+            variant: i % 3,
+          }),
+        );
+      }
+      for (let i = 0; i < 2; i++) {
+        const idNum = seq++;
+        const dogSpot = findNearestValidLand(24 + i * 11, -18 + i * 9, 3.0, 0.34, 24);
+        addAnimal(
+          createAnimalBySpecies('dog', {
+            id: `chunk-${chunkKey}-dog-${idNum}`,
+            home: { x: dogSpot.x, z: dogSpot.z },
+            scale: 0.95 + nextR() * 0.1,
+            seed: chunkSeed + idNum * 97 + 919,
             variant: i % 3,
           }),
         );
@@ -1567,6 +1814,21 @@ export class WildlifeManager {
       const res = a.takeDamage(amount, attackerX, attackerZ, attackerId);
       if (!res.damaged) return { hit: false, killed: false };
 
+      if (a.species === 'dog' && a.isTamedOrOwned()) {
+        this.callbacks.onCompanionDamaged?.(
+          a.id,
+          a.species,
+          amount,
+          a.hp,
+          a.maxHp,
+          res.killed,
+          a.position.x,
+          a.position.y,
+          a.position.z,
+          attackerId,
+        );
+      }
+
       if (res.killed) {
         this.killedAnimalIds.add(a.id);
         this.nameplateRenderer.releaseForAnimal(a.id);
@@ -1684,6 +1946,7 @@ export class WildlifeManager {
       }
 
       const normalizedName = a.customName?.trim() || null;
+      const isCompanionDog = a.species === 'dog' && a.isTamedOrOwned();
       const moved =
         !prev ||
         Math.abs(a.position.x - prev.x) > 0.1 ||
@@ -1696,7 +1959,10 @@ export class WildlifeManager {
         prev.grounded !== grounded ||
         prev.animState !== animState ||
         prev.customName !== normalizedName ||
-        prev.ownershipState !== a.ownershipState;
+        prev.ownershipState !== a.ownershipState ||
+        (isCompanionDog &&
+          (prev.companionCommand !== a.companionCommand ||
+            prev.guardTargetAnimalId !== a.guardTargetAnimalId));
 
       if (!moved) continue;
 
@@ -1719,6 +1985,8 @@ export class WildlifeManager {
         animState,
         customName: normalizedName,
         ownershipState: a.ownershipState,
+        companionCommand: isCompanionDog ? a.companionCommand : undefined,
+        guardTargetAnimalId: isCompanionDog ? a.guardTargetAnimalId : undefined,
       });
 
       deltas.push({
@@ -1745,6 +2013,14 @@ export class WildlifeManager {
         ownershipState: a.ownershipState,
         ownerPlayerId: a.ownerPlayerId,
         targetPlayerId: a.getChasingPlayerId(),
+        ...(isCompanionDog
+          ? {
+              companionCommand: a.companionCommand,
+              priorCompanionCommand: a.priorCompanionCommand,
+              guardAnchor: a.guardAnchor,
+              guardTargetAnimalId: a.guardTargetAnimalId,
+            }
+          : {}),
       });
     }
 
@@ -1849,6 +2125,8 @@ export class WildlifeManager {
                 airborne: a.blackboard.airborne,
                 inWater: a.blackboard.inWater,
                 isDead: a.isDead,
+                ownershipState: a.ownershipState,
+                bodyRadius: a.traits.bodyRadius,
               };
               this.nearbyEntryPool[writeIdx] = entry;
             } else {
@@ -1863,6 +2141,8 @@ export class WildlifeManager {
               entry.airborne = a.blackboard.airborne;
               entry.inWater = a.blackboard.inWater;
               entry.isDead = a.isDead;
+              entry.ownershipState = a.ownershipState;
+              entry.bodyRadius = a.traits.bodyRadius;
             }
             out.push(entry);
           }
@@ -2047,6 +2327,16 @@ export class WildlifeManager {
     animal.hasHalter = snap.hasHalter;
     animal.hasHarness = snap.hasHarness;
     animal.customName = snap.customName;
+    if (snap.species === 'dog' && animal.isTamedOrOwned()) {
+      const cmd = snap.companionCommand && snap.companionCommand !== 'attack_target' && snap.companionCommand !== 'none'
+        ? snap.companionCommand
+        : snap.priorCompanionCommand ?? 'follow';
+      animal.priorCompanionCommand = snap.priorCompanionCommand ?? (cmd === 'follow' || cmd === 'stay' || cmd === 'sit' || cmd === 'guard_location' || cmd === 'guard_animals' ? cmd : 'follow');
+      animal.setCompanionCommand(cmd, {
+        guardAnchor: snap.guardAnchor ?? undefined,
+        guardTargetAnimalId: snap.guardTargetAnimalId ?? undefined,
+      });
+    }
 
     const def = getAnimalDefinition(snap.species);
     animal.scale =

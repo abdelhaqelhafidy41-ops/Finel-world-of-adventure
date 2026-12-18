@@ -11,6 +11,7 @@ export type AnimalSpecies =
   | 'reindeer'
   | 'rabbit'
   | 'wolf'
+  | 'dog'
   | 'bear'
   | 'polar_bear'
   | 'fox'
@@ -166,6 +167,7 @@ export type AnimalBehaviorState =
   | 'swim'
   | 'drink'
   | 'alert'
+  | 'sit'
   | 'mounted'
   | 'led'
   | 'pulling_cart'
@@ -177,6 +179,7 @@ export type AnimalAnimationState =
   | 'LOOK_AROUND'
   | 'REST'
   | 'SLEEP'
+  | 'SIT'
   | 'EAT'
   | 'GRAZE'
   | 'DRINK'
@@ -312,6 +315,7 @@ export const ANIMAL_SPECIES_INFO: Record<AnimalSpecies, AnimalSpeciesMetadata> =
   reindeer: { name: 'Reindeer', nameAr: 'رنة', habitat: 'terrestrial', temperament: 'passive' },
   rabbit: { name: 'Rabbit', nameAr: 'أرنب', habitat: 'terrestrial', temperament: 'passive' },
   wolf: { name: 'Wolf', nameAr: 'ذئب', habitat: 'terrestrial', temperament: 'predator' },
+  dog: { name: 'Dog', nameAr: 'كلب', habitat: 'terrestrial', temperament: 'neutral' },
   bear: { name: 'Brown Bear', nameAr: 'دب بني', habitat: 'terrestrial', temperament: 'neutral' },
   polar_bear: { name: 'Polar Bear', nameAr: 'دب قطبي', habitat: 'terrestrial', temperament: 'predator' },
   fox: { name: 'Fox', nameAr: 'ثعلب', habitat: 'terrestrial', temperament: 'passive' },
@@ -383,6 +387,10 @@ export const ANIMAL_DROP_TABLES: Record<AnimalSpecies, AnimalLootDrop[]> = {
   wolf: [
     { itemId: 'meat', quantity: 1 },
     { itemId: 'fur', quantity: 2 },
+  ],
+  dog: [
+    { itemId: 'meat', quantity: 1 },
+    { itemId: 'fur', quantity: 1 },
   ],
   bear: [
     { itemId: 'meat', quantity: 3 },
@@ -620,6 +628,8 @@ export interface NearbyAnimalEntry {
   airborne: boolean;
   inWater: boolean;
   isDead: boolean;
+  ownershipState?: AnimalOwnershipState;
+  bodyRadius?: number;
 }
 
 export interface RemoteWildlifePlayerTarget {
@@ -631,6 +641,49 @@ export interface RemoteWildlifePlayerTarget {
 export interface AnimalCollisionProfile extends BodyFootprintProfile {
   /** Longitudinal distance from animal origin to hindquarters/tail tip for cart hitch clearance */
   harnessClearanceZ: number;
+}
+
+export type CompanionCommandMode =
+  | 'none'
+  | 'follow'
+  | 'stay'
+  | 'sit'
+  | 'guard_location'
+  | 'guard_animals'
+  | 'attack_target';
+
+export type CompanionPriorCommand =
+  | 'follow'
+  | 'stay'
+  | 'sit'
+  | 'guard_location'
+  | 'guard_animals';
+
+export type CompanionTargetKind = 'enemy' | 'animal';
+
+export interface CompanionGuardAnchor {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+}
+
+export interface CompanionEnemyTargetInfo {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  hitRadius: number;
+  isDead: boolean;
+  archetypeId?: string;
+}
+
+export interface CompanionOwnerPosInfo {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  isAlive: boolean;
 }
 
 export interface WildlifeTickContext {
@@ -668,5 +721,37 @@ export interface WildlifeTickContext {
     y: number,
     z: number,
   ) => void;
+  resolveCompanionOwnerPos?: (ownerPlayerId: string) => CompanionOwnerPosInfo | null;
+  getOwnedFollowSlot?: (animalId: string, ownerPlayerId: string) => { index: number; total: number };
+  queryHostileEnemies?: (x: number, z: number, radius: number) => CompanionEnemyTargetInfo[];
+  getEnemyTargetById?: (enemyId: string) => CompanionEnemyTargetInfo | null;
+  getCompanionAnimalInfoById?: (animalId: string) => {
+    id: string;
+    species: AnimalSpecies;
+    x: number;
+    y: number;
+    z: number;
+    bodyRadius: number;
+    isDead: boolean;
+    airborne: boolean;
+    ownershipState: AnimalOwnershipState;
+    temperament: AnimalTemperament;
+  } | null;
+  getGuardedLivestockAnchor?: (
+    ownerPlayerId: string | null,
+    preferredAnimalId: string | null,
+  ) => CompanionGuardAnchor | null;
+  onCompanionAttackEnemy?: (
+    animalId: string,
+    ownerPlayerId: string | null,
+    enemyId: string,
+    damage: number,
+  ) => boolean;
+  onCompanionAttackAnimal?: (
+    attackerAnimalId: string,
+    ownerPlayerId: string | null,
+    targetAnimalId: string,
+    damage: number,
+  ) => boolean;
 }
 

@@ -676,6 +676,7 @@ export const SERVER_ANIMAL_MAX_HP: Record<string, number> = {
   deer: 55,
   rabbit: 22,
   wolf: 68,
+  dog: 72,
   bear: 135,
   bird: 14,
   cow: 80,
@@ -979,6 +980,10 @@ export interface SyncedEntityDelta {
   customName?: string | null;
   ownershipState?: string;
   ownerPlayerId?: string | null;
+  companionCommand?: string;
+  priorCompanionCommand?: string;
+  guardAnchor?: { x: number; y: number; z: number; radius: number } | null;
+  guardTargetAnimalId?: string | null;
   questTarget?: {
     questId: string;
     objectiveId: string;
@@ -1078,6 +1083,10 @@ export interface WorldEntitySnapshot {
   chunkId?: string;
   alive?: boolean;
   loaded?: boolean;
+  companionCommand?: string;
+  priorCompanionCommand?: string;
+  guardAnchor?: { x: number; y: number; z: number; radius: number } | null;
+  guardTargetAnimalId?: string | null;
   questTarget?: {
     questId: string;
     objectiveId: string;
@@ -1831,6 +1840,10 @@ export interface SyncedTamedAnimalState {
   exhausted?: boolean;
   packInventory?: Array<{ itemId: string; quantity: number } | null>;
   customName?: string;
+  companionCommand?: string;
+  priorCompanionCommand?: string;
+  guardAnchor?: { x: number; y: number; z: number; radius: number } | null;
+  guardTargetAnimalId?: string | null;
 }
 
 export interface SyncedCartState {
@@ -2389,6 +2402,9 @@ export const CLIENT_COORDINATE_EVENTS = new Set<string>([
   'CART_ENTER_REQUEST',
   'CART_EXIT_REQUEST',
   'TRANSPORT_VEHICLE_SYNC',
+  'DOG_COMMAND',
+  'COMPANION_COMBAT_HIT',
+  'COMPANION_DAMAGED',
 ]);
 
 export const SERVER_ONLY_GAME_EVENTS = new Set<string>([
@@ -2960,7 +2976,10 @@ export function validateEntitySyncBatchPayload(
     if (
       rec.ownershipState === 'wild' ||
       rec.ownershipState === 'tamed' ||
-      rec.ownershipState === 'owned'
+      rec.ownershipState === 'owned' ||
+      rec.ownershipState === 'being_led' ||
+      rec.ownershipState === 'mounted' ||
+      rec.ownershipState === 'pulling_cart'
     ) {
       delta.ownershipState = rec.ownershipState;
     }
@@ -2968,6 +2987,57 @@ export function validateEntitySyncBatchPayload(
       delta.ownerPlayerId = null;
     } else if (typeof rec.ownerPlayerId === 'string' && isValidPlayerId(rec.ownerPlayerId)) {
       delta.ownerPlayerId = rec.ownerPlayerId;
+    }
+    if (
+      rec.companionCommand === 'none' ||
+      rec.companionCommand === 'follow' ||
+      rec.companionCommand === 'stay' ||
+      rec.companionCommand === 'sit' ||
+      rec.companionCommand === 'guard_location' ||
+      rec.companionCommand === 'guard_animals' ||
+      rec.companionCommand === 'attack_target'
+    ) {
+      delta.companionCommand = rec.companionCommand;
+    }
+    if (
+      rec.priorCompanionCommand === 'follow' ||
+      rec.priorCompanionCommand === 'stay' ||
+      rec.priorCompanionCommand === 'sit' ||
+      rec.priorCompanionCommand === 'guard_location' ||
+      rec.priorCompanionCommand === 'guard_animals'
+    ) {
+      delta.priorCompanionCommand = rec.priorCompanionCommand;
+    }
+    if (rec.guardAnchor === null) {
+      delta.guardAnchor = null;
+    } else if (rec.guardAnchor && typeof rec.guardAnchor === 'object' && !Array.isArray(rec.guardAnchor)) {
+      const ga = rec.guardAnchor as Record<string, unknown>;
+      if (
+        typeof ga.x === 'number' &&
+        Number.isFinite(ga.x) &&
+        typeof ga.y === 'number' &&
+        Number.isFinite(ga.y) &&
+        typeof ga.z === 'number' &&
+        Number.isFinite(ga.z) &&
+        typeof ga.radius === 'number' &&
+        Number.isFinite(ga.radius)
+      ) {
+        delta.guardAnchor = {
+          x: round2(ga.x),
+          y: round2(ga.y),
+          z: round2(ga.z),
+          radius: Math.max(4, Math.min(40, round2(ga.radius))),
+        };
+      }
+    }
+    if (rec.guardTargetAnimalId === null) {
+      delta.guardTargetAnimalId = null;
+    } else if (
+      typeof rec.guardTargetAnimalId === 'string' &&
+      rec.guardTargetAnimalId.length > 0 &&
+      rec.guardTargetAnimalId.length <= 64
+    ) {
+      delta.guardTargetAnimalId = rec.guardTargetAnimalId;
     }
     if (rec.questTarget && typeof rec.questTarget === 'object' && !Array.isArray(rec.questTarget)) {
       const qt = rec.questTarget as Record<string, unknown>;

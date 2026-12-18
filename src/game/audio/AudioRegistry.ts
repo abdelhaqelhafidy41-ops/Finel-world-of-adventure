@@ -149,6 +149,7 @@ export type AudioCueId =
   | 'env_night'
   // 11. Spatial Wildlife Vocalizations
   | 'wildlife_wolf_howl'
+  | 'wildlife_dog_bark'
   | 'wildlife_bear_growl'
   | 'wildlife_bird_chirp'
   | 'wildlife_eagle_cry'
@@ -331,6 +332,7 @@ export const AUDIO_CUE_REGISTRY: Record<AudioCueId, AudioCueDefinition> = {
 
   // 11. Spatial Wildlife Vocalizations
   wildlife_wolf_howl: def('wildlife_wolf_howl', 'environment', 'MEDIUM', { variantCount: 4, baseGain: 0.13, bus: 'ambient', minIntervalMs: 5500, refDistance: 5, maxDistance: 72, rolloff: 0.08 }),
+  wildlife_dog_bark: def('wildlife_dog_bark', 'environment', 'MEDIUM', { variantCount: 4, baseGain: 0.14, bus: 'effects', minIntervalMs: 1200, refDistance: 4.5, maxDistance: 54, rolloff: 0.10 }),
   wildlife_bear_growl: def('wildlife_bear_growl', 'combat', 'MEDIUM', { variantCount: 4, baseGain: 0.16, bus: 'effects', minIntervalMs: 3800, refDistance: 4.5, maxDistance: 54, rolloff: 0.10 }),
   wildlife_bird_chirp: def('wildlife_bird_chirp', 'environment', 'LOW', { variantCount: 5, baseGain: 0.09, bus: 'ambient', minIntervalMs: 2400, refDistance: 3.5, maxDistance: 44, rolloff: 0.12 }),
   wildlife_eagle_cry: def('wildlife_eagle_cry', 'environment', 'MEDIUM', { variantCount: 3, baseGain: 0.13, bus: 'ambient', minIntervalMs: 5500, refDistance: 6, maxDistance: 78, rolloff: 0.07 }),

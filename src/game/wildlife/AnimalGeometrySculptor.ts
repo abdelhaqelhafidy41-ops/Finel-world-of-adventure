@@ -768,6 +768,166 @@ export function buildWolfGeometries(): WolfGeometries {
   return { torso, ruff, head, snout, nose, eyes, tail, frontLeg, hindLeg, paw };
 }
 
+export interface DogGeometries {
+  torso: THREE.BufferGeometry;
+  chestMark: THREE.BufferGeometry;
+  head: THREE.BufferGeometry;
+  ears: THREE.BufferGeometry;
+  snout: THREE.BufferGeometry;
+  nose: THREE.BufferGeometry;
+  eyes: THREE.BufferGeometry;
+  tail: THREE.BufferGeometry;
+  frontLeg: THREE.BufferGeometry;
+  hindLeg: THREE.BufferGeometry;
+  paw: THREE.BufferGeometry;
+  collarBand: THREE.BufferGeometry;
+  collarTag: THREE.BufferGeometry;
+}
+
+export function buildDogGeometries(): DogGeometries {
+  // Athletic domestic canine torso (deep ribcage, tucked waist, rounded hindquarters)
+  const torso = buildZLoftedGeometry(
+    [
+      { z: -0.37, rx: 0.105, ryTop: 0.11, ryBottom: 0.095, offsetY: 0.50 },
+      { z: -0.24, rx: 0.165, ryTop: 0.165, ryBottom: 0.14, offsetY: 0.50 },
+      { z: -0.06, rx: 0.15, ryTop: 0.165, ryBottom: 0.125, offsetY: 0.51 },
+      { z: 0.14, rx: 0.185, ryTop: 0.19, ryBottom: 0.195, offsetY: 0.51 },
+      { z: 0.30, rx: 0.165, ryTop: 0.185, ryBottom: 0.175, offsetY: 0.53 },
+      { z: 0.39, rx: 0.11, ryTop: 0.13, ryBottom: 0.11, offsetY: 0.56 },
+    ],
+    16,
+  );
+
+  const chestMark = buildZLoftedGeometry(
+    [
+      { z: 0.12, rx: 0.11, ryTop: 0.04, ryBottom: 0.115, offsetY: 0.43 },
+      { z: 0.28, rx: 0.125, ryTop: 0.06, ryBottom: 0.125, offsetY: 0.46 },
+      { z: 0.38, rx: 0.09, ryTop: 0.08, ryBottom: 0.095, offsetY: 0.51 },
+    ],
+    14,
+  );
+
+  // Head pivot at (0, 0.58, 0.31)
+  const skull = buildZLoftedGeometry(
+    [
+      { z: -0.02, rx: 0.115, ryTop: 0.115, ryBottom: 0.105, offsetY: 0.045 },
+      { z: 0.09, rx: 0.138, ryTop: 0.135, ryBottom: 0.115, offsetY: 0.07 },
+      { z: 0.17, rx: 0.105, ryTop: 0.105, ryBottom: 0.09, offsetY: 0.068 },
+      { z: 0.21, rx: 0.075, ryTop: 0.07, ryBottom: 0.065, offsetY: 0.055 },
+    ],
+    14,
+  );
+  // Expressive semi-perky shepherd/hound ears angled slightly outward & forward
+  const earL = buildSweptLockGeometry(
+    [
+      new THREE.Vector3(-0.075, 0.165, 0.055),
+      new THREE.Vector3(-0.105, 0.235, 0.07),
+      new THREE.Vector3(-0.115, 0.285, 0.095),
+    ],
+    [0.034, 0.028, 0.008],
+    [0.018, 0.014, 0.005],
+    5,
+    8,
+  );
+  const earR = buildSweptLockGeometry(
+    [
+      new THREE.Vector3(0.075, 0.165, 0.055),
+      new THREE.Vector3(0.105, 0.235, 0.07),
+      new THREE.Vector3(0.115, 0.285, 0.095),
+    ],
+    [0.034, 0.028, 0.008],
+    [0.018, 0.014, 0.005],
+    5,
+    8,
+  );
+  const ears = mergeSubGeometries([earL, earR]);
+  const head = skull;
+
+  const snout = buildZLoftedGeometry(
+    [
+      { z: 0.15, rx: 0.076, ryTop: 0.064, ryBottom: 0.06, offsetY: 0.048 },
+      { z: 0.24, rx: 0.056, ryTop: 0.05, ryBottom: 0.046, offsetY: 0.042 },
+      { z: 0.315, rx: 0.036, ryTop: 0.034, ryBottom: 0.03, offsetY: 0.04 },
+    ],
+    12,
+  );
+
+  const nose = new THREE.SphereGeometry(0.026, 8, 6);
+  nose.scale(1.15, 0.88, 0.92);
+  nose.translate(0, 0.05, 0.322);
+
+  const eyeL = new THREE.SphereGeometry(0.02, 7, 6);
+  eyeL.translate(-0.062, 0.108, 0.18);
+  const eyeR = new THREE.SphereGeometry(0.02, 7, 6);
+  eyeR.translate(0.062, 0.108, 0.18);
+  const eyes = mergeSubGeometries([eyeL, eyeR]);
+
+  // Upward-curving friendly wagging canine tail (pivot at (0, 0.54, -0.36))
+  const tail = buildSweptLockGeometry(
+    [
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, 0.065, -0.11),
+      new THREE.Vector3(0, 0.165, -0.19),
+      new THREE.Vector3(0, 0.26, -0.20),
+    ],
+    [0.044, 0.048, 0.036, 0.013],
+    [0.042, 0.044, 0.032, 0.012],
+    6,
+    9,
+  );
+
+  // Leg sockets at y = 0.42
+  const frontLeg = buildSculptedQuadrupedLeg({
+    height: 0.39,
+    upperRx: 0.058,
+    upperRz: 0.064,
+    midRx: 0.038,
+    midRz: 0.04,
+    ankleRx: 0.03,
+    ankleRz: 0.034,
+    hockOffsetZ: 0.008,
+    pawForwardZ: 0.022,
+  });
+  const hindLeg = buildSculptedQuadrupedLeg({
+    height: 0.39,
+    upperRx: 0.066,
+    upperRz: 0.084,
+    midRx: 0.042,
+    midRz: 0.048,
+    ankleRx: 0.03,
+    ankleRz: 0.034,
+    hockOffsetZ: -0.044,
+    pawForwardZ: 0.022,
+  });
+  const paw = buildSculptedHoofOrPaw(0.04, 0.04, 0.058, 0.032, -0.42);
+
+  // Fitted tamed collar + brass tag at base of neck
+  const collarBand = new THREE.TorusGeometry(0.125, 0.02, 8, 16);
+  collarBand.scale(0.95, 1.08, 1.0);
+  collarBand.rotateX(0.28);
+  collarBand.translate(0, 0.565, 0.345);
+
+  const collarTag = new THREE.CylinderGeometry(0.024, 0.024, 0.01, 10);
+  collarTag.rotateX(Math.PI * 0.5);
+  collarTag.translate(0, 0.445, 0.415);
+
+  return {
+    torso,
+    chestMark,
+    head,
+    ears,
+    snout,
+    nose,
+    eyes,
+    tail,
+    frontLeg,
+    hindLeg,
+    paw,
+    collarBand,
+    collarTag,
+  };
+}
+
 export interface BearGeometries {
   torso: THREE.BufferGeometry;
   head: THREE.BufferGeometry;
@@ -1632,38 +1792,39 @@ export function buildAnimalLodGeometry(species: AnimalSpecies): THREE.BufferGeom
     return mergeSubGeometries([body, head, earL, earR]);
   }
 
-  if (species === 'wolf') {
+  if (species === 'wolf' || species === 'dog') {
+    const sc = species === 'dog' ? 0.88 : 1.0;
     const body = buildZLoftedGeometry(
       [
-        { z: -0.44, rx: 0.13, ryTop: 0.14, ryBottom: 0.12, offsetY: 0.56 },
-        { z: 0.0, rx: 0.19, ryTop: 0.2, ryBottom: 0.17, offsetY: 0.57 },
-        { z: 0.36, rx: 0.18, ryTop: 0.21, ryBottom: 0.19, offsetY: 0.6 },
+        { z: -0.44 * sc, rx: 0.13 * sc, ryTop: 0.14 * sc, ryBottom: 0.12 * sc, offsetY: 0.56 * sc },
+        { z: 0.0, rx: 0.19 * sc, ryTop: 0.2 * sc, ryBottom: 0.17 * sc, offsetY: 0.57 * sc },
+        { z: 0.36 * sc, rx: 0.18 * sc, ryTop: 0.21 * sc, ryBottom: 0.19 * sc, offsetY: 0.6 * sc },
       ],
       8,
     );
     const head = buildZLoftedGeometry(
       [
-        { z: 0.34, rx: 0.13, ryTop: 0.13, ryBottom: 0.12, offsetY: 0.72 },
-        { z: 0.68, rx: 0.04, ryTop: 0.04, ryBottom: 0.04, offsetY: 0.69 },
+        { z: 0.34 * sc, rx: 0.13 * sc, ryTop: 0.13 * sc, ryBottom: 0.12 * sc, offsetY: 0.72 * sc },
+        { z: 0.68 * sc, rx: 0.04 * sc, ryTop: 0.04 * sc, ryBottom: 0.04 * sc, offsetY: 0.69 * sc },
       ],
       6,
     );
     const legGeo = buildSculptedQuadrupedLeg({
-      height: 0.48,
-      upperRx: 0.055,
-      upperRz: 0.06,
-      midRx: 0.04,
-      midRz: 0.04,
-      ankleRx: 0.03,
-      ankleRz: 0.03,
-      topExtension: 0.15,
+      height: 0.48 * sc,
+      upperRx: 0.055 * sc,
+      upperRz: 0.06 * sc,
+      midRx: 0.04 * sc,
+      midRz: 0.04 * sc,
+      ankleRx: 0.03 * sc,
+      ankleRz: 0.03 * sc,
+      topExtension: 0.15 * sc,
       radialSegments: 5,
     });
     const legs = [
-      legGeo.clone().translate(-0.115, 0.48, 0.25),
-      legGeo.clone().translate(0.115, 0.48, 0.25),
-      legGeo.clone().translate(-0.115, 0.48, -0.27),
-      legGeo.clone().translate(0.115, 0.48, -0.27),
+      legGeo.clone().translate(-0.115 * sc, 0.48 * sc, 0.25 * sc),
+      legGeo.clone().translate(0.115 * sc, 0.48 * sc, 0.25 * sc),
+      legGeo.clone().translate(-0.115 * sc, 0.48 * sc, -0.27 * sc),
+      legGeo.clone().translate(0.115 * sc, 0.48 * sc, -0.27 * sc),
     ];
     legGeo.dispose();
     return mergeSubGeometries([body, head, ...legs]);

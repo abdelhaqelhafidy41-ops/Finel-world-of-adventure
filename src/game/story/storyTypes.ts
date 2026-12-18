@@ -47,6 +47,7 @@ export interface StoryLocalSpawnDef {
   objectiveId: string;
   itemId?: string;
   count?: number;
+  persistCollected?: boolean;
   labelEn: string;
   labelAr: string;
   anchor: StoryAnchorRef;
@@ -69,6 +70,7 @@ export interface StoryObjectiveDef {
   markerRole: StoryMarkerRole;
   anchor?: StoryAnchorRef;
   localSpawn?: StoryLocalSpawnDef;
+  localSpawns?: StoryLocalSpawnDef[];
   consumeOnComplete?: boolean;
 }
 

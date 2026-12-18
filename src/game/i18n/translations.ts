@@ -1858,6 +1858,32 @@ export interface UiStrings {
   animalNameInvalidNotice: string;
   animalNameSavedNotice: (name: string) => string;
   animalNameRemovedNotice: string;
+  dogCompanionLabel: string;
+  dogPackCountLabel: (count: number) => string;
+  dogModeFollowLabel: string;
+  dogModeSitLabel: string;
+  dogModeStayLabel: string;
+  dogModeGuardAreaLabel: string;
+  dogModeGuardAnimalsLabel: string;
+  dogModeAttackLabel: string;
+  dogFollowBtn: string;
+  dogSitBtn: string;
+  dogStayBtn: string;
+  dogGuardAreaBtn: string;
+  dogGuardAnimalsBtn: string;
+  dogAttackBtn: string;
+  dogStopAttackBtn: string;
+  dogReturnBtn: string;
+  dogNextBtn: string;
+  dogsAllFollowBtn: string;
+  dogsAllSitBtn: string;
+  dogsAllStayBtn: string;
+  dogCommandUpdatedNotice: (name: string, state: string) => string;
+  dogBatchCommandNotice: (count: number, state: string) => string;
+  dogHealedNotice: (name: string, hp: number, maxHp: number) => string;
+  dogNoTargetNotice: string;
+  dogNoLivestockNotice: string;
+  dogNotOwnerNotice: string;
 }
 
 export const UI_TEXT: Record<Language, UiStrings> = {
@@ -3381,6 +3407,32 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     animalNameInvalidNotice: 'Invalid name',
     animalNameSavedNotice: (name) => `Animal named "${name}".`,
     animalNameRemovedNotice: 'Animal name removed.',
+    dogCompanionLabel: 'Companion Dog',
+    dogPackCountLabel: (count) => `${count} Dogs`,
+    dogModeFollowLabel: 'Following',
+    dogModeSitLabel: 'Sitting',
+    dogModeStayLabel: 'Staying',
+    dogModeGuardAreaLabel: 'Guarding Area',
+    dogModeGuardAnimalsLabel: 'Guarding Herd',
+    dogModeAttackLabel: 'Attacking',
+    dogFollowBtn: 'Follow',
+    dogSitBtn: 'Sit',
+    dogStayBtn: 'Stay',
+    dogGuardAreaBtn: 'Guard Area',
+    dogGuardAnimalsBtn: 'Guard Animals',
+    dogAttackBtn: 'Attack',
+    dogStopAttackBtn: 'Stop',
+    dogReturnBtn: 'Return',
+    dogNextBtn: 'Next Dog',
+    dogsAllFollowBtn: 'All Follow',
+    dogsAllSitBtn: 'All Sit',
+    dogsAllStayBtn: 'All Stay',
+    dogCommandUpdatedNotice: (name, state) => `${name}: ${state}.`,
+    dogBatchCommandNotice: (count, state) => `${count} dogs: ${state}.`,
+    dogHealedNotice: (name, hp, maxHp) => `${name} fed & healed (${hp}/${maxHp} HP).`,
+    dogNoTargetNotice: 'Aim at a hostile enemy or wild animal first.',
+    dogNoLivestockNotice: 'No tamed animals nearby to guard.',
+    dogNotOwnerNotice: 'Only the owner can command this dog.',
   },
   ar: {
     gameTitle: 'عالم المغامرة',
@@ -4900,5 +4952,31 @@ export const UI_TEXT: Record<Language, UiStrings> = {
     animalNameInvalidNotice: 'الاسم غير صالح',
     animalNameSavedNotice: (name) => `تمت تسمية الحيوان «${name}».`,
     animalNameRemovedNotice: 'تمت إزالة اسم الحيوان.',
+    dogCompanionLabel: 'الكلب المرافق',
+    dogPackCountLabel: (count) => `${count} كلاب`,
+    dogModeFollowLabel: 'يتبعك',
+    dogModeSitLabel: 'جالس',
+    dogModeStayLabel: 'باقي',
+    dogModeGuardAreaLabel: 'يحرس المكان',
+    dogModeGuardAnimalsLabel: 'يحرس الحيوانات',
+    dogModeAttackLabel: 'يهاجم',
+    dogFollowBtn: 'اتبعني',
+    dogSitBtn: 'اجلس',
+    dogStayBtn: 'ابقَ',
+    dogGuardAreaBtn: 'احرس المكان',
+    dogGuardAnimalsBtn: 'احرس الحيوانات',
+    dogAttackBtn: 'هاجم',
+    dogStopAttackBtn: 'توقف',
+    dogReturnBtn: 'ارجع',
+    dogNextBtn: 'الكلب التالي',
+    dogsAllFollowBtn: 'الكل يتبع',
+    dogsAllSitBtn: 'الكل يجلس',
+    dogsAllStayBtn: 'الكل يبقى',
+    dogCommandUpdatedNotice: (name, state) => `${name}: ${state}.`,
+    dogBatchCommandNotice: (count, state) => `${count} كلاب: ${state}.`,
+    dogHealedNotice: (name, hp, maxHp) => `تم إطعام وعلاج ${name} (${hp}/${maxHp}).`,
+    dogNoTargetNotice: 'صوّب نحو عدو أو حيوان بري أولاً.',
+    dogNoLivestockNotice: 'لا توجد حيوانات مروّضة قريبة لحراستها.',
+    dogNotOwnerNotice: 'المالك فقط يمكنه إعطاء أوامر لهذا الكلب.',
   },
 };

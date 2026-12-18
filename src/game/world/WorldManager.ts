@@ -3838,6 +3838,15 @@ export class WorldManager {
     return item;
   }
 
+  public isPickupCollected(id: string): boolean {
+    return this.persistedCollectedIds.has(id) || this.modifications.isCollected(id);
+  }
+
+  public markPickupCollected(id: string): void {
+    this.persistedCollectedIds.add(id);
+    this.modifications.markCollected(id);
+  }
+
   public clearPersistedCollectedId(id: string): void {
     this.persistedCollectedIds.delete(id);
     this.modifications.unmarkCollected(id);
@@ -4770,6 +4779,7 @@ export class WorldManager {
   }
 
   private getPickupPaletteKey(itemId: string): string {
+    if (itemId === 'rare-mineral') return 'crystal';
     if (itemId === 'trail-boots' || itemId === 'warden-cloak') return 'equip';
     if (itemId === 'sun-apple' || itemId === 'hearth-loaf') return 'food';
     if (itemId === 'apothecary-tonic' || itemId === 'meadow-herb') return 'potion';
@@ -5291,6 +5301,70 @@ function createPickupMesh(
   cache: WorldNodeAssetCache,
 ): THREE.Group {
   const group = new THREE.Group();
+
+  if (paletteKey === 'crystal') {
+    const rockMat = getCachedMat(
+      cache,
+      'pickup-crystal-rock',
+      () =>
+        new THREE.MeshStandardMaterial({
+          color: 0x5c6878,
+          roughness: 0.88,
+          flatShading: true,
+        }),
+    );
+    const crystalMat = getCachedMat(
+      cache,
+      'pickup-crystal-shard',
+      () =>
+        new THREE.MeshStandardMaterial({
+          color: 0x62d9f2,
+          emissive: 0x1888aa,
+          emissiveIntensity: 0.72,
+          roughness: 0.22,
+          metalness: 0.35,
+          flatShading: true,
+        }),
+    );
+    const baseGeo = getCachedGeo(
+      cache,
+      'pickup-crystal-base',
+      () => new THREE.DodecahedronGeometry(0.28, 0),
+    );
+    const mainShardGeo = getCachedGeo(
+      cache,
+      'pickup-crystal-main',
+      () => new THREE.OctahedronGeometry(0.24, 0),
+    );
+    const sideShardGeo = getCachedGeo(
+      cache,
+      'pickup-crystal-side',
+      () => new THREE.OctahedronGeometry(0.15, 0),
+    );
+
+    const base = new THREE.Mesh(baseGeo, rockMat);
+    base.scale.set(1.2, 0.52, 1.05);
+    base.position.y = -0.06;
+    base.castShadow = true;
+
+    const mainShard = new THREE.Mesh(mainShardGeo, crystalMat);
+    mainShard.scale.set(0.72, 1.65, 0.72);
+    mainShard.position.set(0, 0.18, 0);
+    mainShard.castShadow = true;
+
+    const shardL = new THREE.Mesh(sideShardGeo, crystalMat);
+    shardL.scale.set(0.68, 1.45, 0.68);
+    shardL.position.set(-0.15, 0.08, 0.06);
+    shardL.rotation.z = 0.42;
+
+    const shardR = new THREE.Mesh(sideShardGeo, crystalMat);
+    shardR.scale.set(0.68, 1.35, 0.68);
+    shardR.position.set(0.15, 0.07, -0.05);
+    shardR.rotation.z = -0.38;
+
+    group.add(base, mainShard, shardL, shardR);
+    return group;
+  }
 
   let primaryColor = 0xd99b38;
   let accentColor = 0xf4dc9c;

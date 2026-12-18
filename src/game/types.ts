@@ -87,7 +87,19 @@ export type TransportActionKind =
   | 'pack_cart'
   | 'attach_caravan'
   | 'detach_caravan'
-  | 'disband_caravan';
+  | 'disband_caravan'
+  | 'dog_follow'
+  | 'dog_sit'
+  | 'dog_stay'
+  | 'dog_guard_area'
+  | 'dog_guard_animals'
+  | 'dog_attack_target'
+  | 'dog_stop_attack'
+  | 'dog_return'
+  | 'dog_cycle_next'
+  | 'dogs_all_follow'
+  | 'dogs_all_sit'
+  | 'dogs_all_stay';
 
 export interface TransportHudActionButton {
   action: TransportActionKind;
@@ -189,6 +201,27 @@ export interface TransportHudSnapshot {
   }>;
   caravanCount?: number;
   maxCaravanLength?: number;
+  companionDog?: {
+    id: string;
+    label: string;
+    labelAr: string;
+    hp: number;
+    maxHp: number;
+    command: 'none' | 'follow' | 'stay' | 'sit' | 'guard_location' | 'guard_animals' | 'attack_target';
+    priorCommand: 'follow' | 'stay' | 'sit' | 'guard_location' | 'guard_animals';
+    behaviorState: string;
+    isInCombat: boolean;
+    targetLabel?: string | null;
+    targetLabelAr?: string | null;
+  } | null;
+  ownedDogsCount?: number;
+  ownedDogsActiveIndex?: number;
+  companionAimedTarget?: {
+    kind: 'enemy' | 'animal';
+    id: string;
+    label: string;
+    labelAr: string;
+  } | null;
   actions: TransportHudActionButton[];
 }
 

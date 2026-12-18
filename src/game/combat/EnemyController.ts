@@ -188,6 +188,16 @@ export interface EnemyUpdateContext {
     targetPlayerId: string,
     damage: number,
   ) => void;
+  queryCompanionTargets?: (
+    x: number,
+    z: number,
+    radius: number,
+  ) => Array<{ id: string; x: number; y: number; z: number; hitRadius: number }>;
+  onEnemyAttackCompanion?: (
+    enemy: EnemyController,
+    animalId: string,
+    damage: number,
+  ) => void;
   drawDistSq?: number;
   midDistSq?: number;
   shadowDistSq?: number;
@@ -279,9 +289,12 @@ export class EnemyController implements CombatTarget {
   private hasRemoteTarget = false;
   private steerDetourSign = 1;
   private steerStallTimer = 0;
+  private readonly companionPosScratch = new THREE.Vector3();
   private readonly targetResultScratch: {
     playerId: string;
     isLocal: boolean;
+    isCompanion: boolean;
+    companionId?: string;
     position: THREE.Vector3;
     dist: number;
     dx: number;
@@ -289,6 +302,7 @@ export class EnemyController implements CombatTarget {
   } = {
     playerId: 'local',
     isLocal: true,
+    isCompanion: false,
     position: this.position,
     dist: 0,
     dx: 0,
@@ -699,6 +713,8 @@ export class EnemyController implements CombatTarget {
   ): {
     playerId: string;
     isLocal: boolean;
+    isCompanion: boolean;
+    companionId?: string;
     position: THREE.Vector3;
     dist: number;
     dx: number;
@@ -708,6 +724,8 @@ export class EnemyController implements CombatTarget {
     let hasProximity = false;
     let bestProxId = '';
     let bestProxIsLocal = false;
+    let bestProxIsCompanion = false;
+    let bestProxCompanionId: string | undefined;
     let bestProxPos: THREE.Vector3 | null = null;
     let bestProxDist = Infinity;
     let bestProxDx = 0;
@@ -717,6 +735,8 @@ export class EnemyController implements CombatTarget {
     let bestScore = -Infinity;
     let bestScoredId = '';
     let bestScoredIsLocal = false;
+    let bestScoredIsCompanion = false;
+    let bestScoredCompanionId: string | undefined;
     let bestScoredPos: THREE.Vector3 | null = null;
     let bestScoredDist = 0;
     let bestScoredDx = 0;
@@ -758,6 +778,8 @@ export class EnemyController implements CombatTarget {
         hasProximity = true;
         bestProxId = playerId;
         bestProxIsLocal = isLocal;
+        bestProxIsCompanion = false;
+        bestProxCompanionId = undefined;
         bestProxPos = position;
         bestProxDist = dist;
         bestProxDx = dx;
@@ -777,6 +799,8 @@ export class EnemyController implements CombatTarget {
         hasScored = true;
         bestScoredId = playerId;
         bestScoredIsLocal = isLocal;
+        bestScoredIsCompanion = false;
+        bestScoredCompanionId = undefined;
         bestScoredPos = position;
         bestScoredDist = dist;
         bestScoredDx = dx;
@@ -784,10 +808,55 @@ export class EnemyController implements CombatTarget {
       }
     }
 
+    if (ctx.queryCompanionTargets) {
+      const comps = ctx.queryCompanionTargets(this.position.x, this.position.z, maxRange);
+      for (let i = 0; i < comps.length; i++) {
+        const comp = comps[i];
+        if (ctx.isVillageClearance(comp.x, comp.z)) continue;
+        const dx = comp.x - this.position.x;
+        const dz = comp.z - this.position.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > maxRange) continue;
+
+        const compThreatKey = `companion:${comp.id}`;
+        const directThreat = this.threatByPlayer.get(compThreatKey) ?? 0;
+        const score = directThreat * 0.55 - dist * 1.4 - 1.2;
+
+        if (!hasProximity || (directThreat > 0 && dist < bestProxDist)) {
+          hasProximity = true;
+          bestProxId = compThreatKey;
+          bestProxIsLocal = false;
+          bestProxIsCompanion = true;
+          bestProxCompanionId = comp.id;
+          this.companionPosScratch.set(comp.x, comp.y, comp.z);
+          bestProxPos = this.companionPosScratch;
+          bestProxDist = dist;
+          bestProxDx = dx;
+          bestProxDz = dz;
+        }
+
+        if (score > bestScore) {
+          bestScore = score;
+          hasScored = true;
+          bestScoredId = compThreatKey;
+          bestScoredIsLocal = false;
+          bestScoredIsCompanion = true;
+          bestScoredCompanionId = comp.id;
+          this.companionPosScratch.set(comp.x, comp.y, comp.z);
+          bestScoredPos = this.companionPosScratch;
+          bestScoredDist = dist;
+          bestScoredDx = dx;
+          bestScoredDz = dz;
+        }
+      }
+    }
+
     if (hasScored && bestScoredPos) {
       const res = this.targetResultScratch;
       res.playerId = bestScoredId;
       res.isLocal = bestScoredIsLocal;
+      res.isCompanion = bestScoredIsCompanion;
+      res.companionId = bestScoredCompanionId;
       res.position = bestScoredPos;
       res.dist = bestScoredDist;
       res.dx = bestScoredDx;
@@ -799,6 +868,8 @@ export class EnemyController implements CombatTarget {
       const res = this.targetResultScratch;
       res.playerId = bestProxId;
       res.isLocal = bestProxIsLocal;
+      res.isCompanion = bestProxIsCompanion;
+      res.companionId = bestProxCompanionId;
       res.position = bestProxPos;
       res.dist = bestProxDist;
       res.dx = bestProxDx;
@@ -1007,7 +1078,7 @@ export class EnemyController implements CombatTarget {
       this.archetype.detectionRange * 1.9,
     );
     if (activeTarget) {
-      this.targetPlayerId = activeTarget.playerId;
+      this.targetPlayerId = activeTarget.isCompanion ? null : activeTarget.playerId;
     } else if (!this.aggro) {
       this.targetPlayerId = null;
     }
@@ -1085,7 +1156,7 @@ export class EnemyController implements CombatTarget {
         this.archetype.detectionRange * (0.75 + 0.25 * this.archetype.aggression);
       if (activeTarget && activeTarget.dist <= effectiveDetect) {
         this.aggro = true;
-        this.targetPlayerId = activeTarget.playerId;
+        this.targetPlayerId = activeTarget.isCompanion ? null : activeTarget.playerId;
         this.state = 'chase';
       } else if (this.patrolPauseTimer > 0) {
         this.patrolPauseTimer -= stepDt;
@@ -1307,6 +1378,8 @@ export class EnemyController implements CombatTarget {
     activeTarget: {
       playerId: string;
       isLocal: boolean;
+      isCompanion?: boolean;
+      companionId?: string;
       position: THREE.Vector3;
       dist: number;
     } | null,
@@ -1316,6 +1389,15 @@ export class EnemyController implements CombatTarget {
     const hitDamage = isSlam
       ? Math.round(this.archetype.damage * 1.25)
       : this.archetype.damage;
+    if (activeTarget && activeTarget.isCompanion && activeTarget.companionId) {
+      const dx = activeTarget.position.x - this.position.x;
+      const dz = activeTarget.position.z - this.position.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= this.archetype.attackRange + (isSlam ? 1.05 : 0.72)) {
+        ctx.onEnemyAttackCompanion?.(this, activeTarget.companionId, hitDamage);
+      }
+      return;
+    }
     if (activeTarget && !activeTarget.isLocal) {
       const dx = activeTarget.position.x - this.position.x;
       const dz = activeTarget.position.z - this.position.z;

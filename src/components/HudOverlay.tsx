@@ -262,6 +262,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       (hud.transport.mountedAnimal ||
         hud.transport.drivenCart ||
         hud.transport.leashedAnimal ||
+        hud.transport.companionDog ||
+        (hud.transport.ownedDogsCount ?? 0) > 0 ||
         hud.transport.actions.length > 0),
   );
   const hasControllerToggle = Boolean(
@@ -2605,11 +2607,218 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   </div>
                 )}
 
+              {tr.companionDog && (() => {
+                const dog = tr.companionDog;
+                const hpPct = Math.round(
+                  Math.max(0, Math.min(100, (dog.hp / Math.max(1, dog.maxHp)) * 100)),
+                );
+                const modeLabel =
+                  dog.command === 'sit'
+                    ? t.dogModeSitLabel
+                    : dog.command === 'stay'
+                      ? t.dogModeStayLabel
+                      : dog.command === 'guard_location'
+                        ? t.dogModeGuardAreaLabel
+                        : dog.command === 'guard_animals'
+                          ? t.dogModeGuardAnimalsLabel
+                          : dog.command === 'attack_target'
+                            ? t.dogModeAttackLabel
+                            : t.dogModeFollowLabel;
+                const totalDogs = tr.ownedDogsCount ?? 1;
+                const dogIdx = (tr.ownedDogsActiveIndex ?? 0) + 1;
+                const cmdBtnClass = (active: boolean) =>
+                  `${
+                    isCompact
+                      ? isVeryCompact
+                        ? 'min-h-[22px] px-1.5 py-0.5 text-[9.5px]'
+                        : 'min-h-[24px] px-1.5 py-0.5 text-[10px]'
+                      : 'min-h-[26px] px-2 py-0.5 text-[10.5px]'
+                  } rounded-md border font-semibold cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-[#e5a93c] border-[#ffe394]/65 text-[#111914]'
+                      : 'bg-[#17281e] hover:bg-[#21392b] border-white/14 text-[#e8f0e7]'
+                  }`;
+                return (
+                  <div
+                    data-testid="transport-companion-dog-panel"
+                    className={`${isCompact ? 'mb-1' : 'mb-1.5'} rounded-lg bg-[#101c15]/85 border border-white/10 p-1.5`}
+                  >
+                    <div
+                      className={`flex items-center justify-between gap-1.5 font-semibold text-[#f5f8f2] ${
+                        isCompact ? 'text-[10.5px]' : 'text-[11.5px]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1 min-w-0">
+                        <span className="truncate">
+                          {isRtl ? dog.labelAr : dog.label}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.2 rounded text-[8.5px] font-semibold shrink-0 ${
+                            dog.command === 'attack_target' || dog.isInCombat
+                              ? 'bg-[#4b1f1b] text-[#fca5a5]'
+                              : dog.command === 'sit'
+                                ? 'bg-[#1f313d] text-[#93d9fa]'
+                                : 'bg-[#21382a] text-[#9be8b0]'
+                          }`}
+                        >
+                          {modeLabel}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {totalDogs > 1 && onTransportAction && (
+                          <button
+                            type="button"
+                            data-testid="transport-dog-cycle-next"
+                            onClick={() => onTransportAction('dog_cycle_next')}
+                            className="px-1.5 py-0.5 rounded bg-[#1a2b22] hover:bg-[#264032] border border-white/15 font-mono-num text-[9px] text-[#f5d388] cursor-pointer"
+                            title={t.dogNextBtn}
+                          >
+                            {dogIdx}/{totalDogs} ↻
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <div className="h-1.5 flex-1 rounded-full bg-[#1a2b22] overflow-hidden">
+                        <div
+                          className={`h-full transition-[width] duration-100 ${
+                            hpPct < 30 ? 'bg-[#e05a47]' : 'bg-[#48b874]'
+                          }`}
+                          style={{ width: `${hpPct}%` }}
+                        />
+                      </div>
+                      <span
+                        dir="ltr"
+                        className={`font-mono-num text-[#dce5d8] shrink-0 ${
+                          isCompact ? 'text-[9px]' : 'text-[9.5px]'
+                        }`}
+                      >
+                        {Math.round(dog.hp)}/{Math.round(dog.maxHp)}
+                      </span>
+                    </div>
+
+                    {onTransportAction && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          data-testid="transport-dog-follow"
+                          onClick={() => onTransportAction('dog_follow', dog.id)}
+                          className={cmdBtnClass(dog.command === 'follow' || dog.command === 'none')}
+                        >
+                          {t.dogFollowBtn}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="transport-dog-sit"
+                          onClick={() => onTransportAction('dog_sit', dog.id)}
+                          className={cmdBtnClass(dog.command === 'sit')}
+                        >
+                          {t.dogSitBtn}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="transport-dog-stay"
+                          onClick={() => onTransportAction('dog_stay', dog.id)}
+                          className={cmdBtnClass(dog.command === 'stay')}
+                        >
+                          {t.dogStayBtn}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="transport-dog-guard-area"
+                          onClick={() => onTransportAction('dog_guard_area', dog.id)}
+                          className={cmdBtnClass(dog.command === 'guard_location')}
+                        >
+                          {t.dogGuardAreaBtn}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="transport-dog-guard-animals"
+                          onClick={() => onTransportAction('dog_guard_animals', dog.id)}
+                          className={cmdBtnClass(dog.command === 'guard_animals')}
+                        >
+                          {t.dogGuardAnimalsBtn}
+                        </button>
+                        {tr.companionAimedTarget && (
+                          <button
+                            type="button"
+                            data-testid="transport-dog-attack"
+                            onClick={() => onTransportAction('dog_attack_target', dog.id)}
+                            className={`${
+                              isCompact
+                                ? isVeryCompact
+                                  ? 'min-h-[22px] px-1.5 py-0.5 text-[9.5px]'
+                                  : 'min-h-[24px] px-1.5 py-0.5 text-[10px]'
+                                : 'min-h-[26px] px-2 py-0.5 text-[10.5px]'
+                            } rounded-md border font-semibold cursor-pointer transition-colors bg-[#6b241d] hover:bg-[#822d24] border-[#fca5a5]/45 text-[#fee2e2]`}
+                          >
+                            {t.dogAttackBtn}: {isRtl ? tr.companionAimedTarget.labelAr : tr.companionAimedTarget.label}
+                          </button>
+                        )}
+                        {(dog.command === 'attack_target' || dog.isInCombat) && (
+                          <>
+                            <button
+                              type="button"
+                              data-testid="transport-dog-stop-attack"
+                              onClick={() => onTransportAction('dog_stop_attack', dog.id)}
+                              className={cmdBtnClass(false)}
+                            >
+                              {t.dogStopAttackBtn}
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="transport-dog-return"
+                              onClick={() => onTransportAction('dog_return', dog.id)}
+                              className={cmdBtnClass(false)}
+                            >
+                              {t.dogReturnBtn}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                    {totalDogs > 1 && onTransportAction && (
+                      <div className="mt-1 pt-1 border-t border-white/8 flex flex-wrap items-center gap-1">
+                        <span className="text-[9px] font-semibold text-[#9cb0a0] shrink-0">
+                          {t.dogPackCountLabel(totalDogs)}:
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="transport-dogs-all-follow"
+                          onClick={() => onTransportAction('dogs_all_follow')}
+                          className={cmdBtnClass(false)}
+                        >
+                          {t.dogsAllFollowBtn}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="transport-dogs-all-sit"
+                          onClick={() => onTransportAction('dogs_all_sit')}
+                          className={cmdBtnClass(false)}
+                        >
+                          {t.dogsAllSitBtn}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="transport-dogs-all-stay"
+                          onClick={() => onTransportAction('dogs_all_stay')}
+                          className={cmdBtnClass(false)}
+                        >
+                          {t.dogsAllStayBtn}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {((tr.actions.length > 0 && onTransportAction) ||
                 (onOpenAnimalNamingForId &&
                   !isPassengerRole &&
                   ((hud.animalNaming?.itemCount ?? 0) > 0 || hud.worldType === 'creative') &&
-                  Boolean(tr.mountedAnimal?.id))) && (
+                  Boolean(tr.mountedAnimal?.id || tr.companionDog?.id))) && (
                 <div className="flex flex-wrap items-center gap-1">
                   {onTransportAction &&
                     tr.actions.map((btn) => (
@@ -2636,11 +2845,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   {onOpenAnimalNamingForId &&
                     !isPassengerRole &&
                     ((hud.animalNaming?.itemCount ?? 0) > 0 || hud.worldType === 'creative') &&
-                    tr.mountedAnimal?.id && (
+                    (tr.mountedAnimal?.id || tr.companionDog?.id) && (
                       <button
                         type="button"
                         data-testid="transport-action-name-animal"
-                        onClick={() => onOpenAnimalNamingForId(tr.mountedAnimal!.id)}
+                        onClick={() =>
+                          onOpenAnimalNamingForId((tr.mountedAnimal?.id ?? tr.companionDog?.id)!)
+                        }
                         className={`${
                           isCompact
                             ? isVeryCompact

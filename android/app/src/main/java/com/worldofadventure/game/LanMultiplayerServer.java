@@ -591,6 +591,7 @@ public class LanMultiplayerServer {
         LAN_ANIMAL_MAX_HP.put("deer", 55);
         LAN_ANIMAL_MAX_HP.put("rabbit", 22);
         LAN_ANIMAL_MAX_HP.put("wolf", 68);
+        LAN_ANIMAL_MAX_HP.put("dog", 72);
         LAN_ANIMAL_MAX_HP.put("bear", 135);
         LAN_ANIMAL_MAX_HP.put("bird", 14);
         LAN_ANIMAL_MAX_HP.put("cow", 80);
@@ -2450,6 +2451,22 @@ public class LanMultiplayerServer {
                     }
                 }
             }
+            if (data.has("companionCommand") && !data.isNull("companionCommand")) {
+                String cc = data.optString("companionCommand", "");
+                if (!cc.isEmpty()) rec.put("companionCommand", cc.length() > 24 ? cc.substring(0, 24) : cc);
+            }
+            if (data.has("priorCompanionCommand") && !data.isNull("priorCompanionCommand")) {
+                String pcc = data.optString("priorCompanionCommand", "");
+                if (!pcc.isEmpty()) rec.put("priorCompanionCommand", pcc.length() > 24 ? pcc.substring(0, 24) : pcc);
+            }
+            if (data.has("guardTargetAnimalId")) {
+                if (data.isNull("guardTargetAnimalId")) {
+                    rec.put("guardTargetAnimalId", JSONObject.NULL);
+                } else {
+                    String gt = data.optString("guardTargetAnimalId", "");
+                    rec.put("guardTargetAnimalId", gt.length() > 64 ? gt.substring(0, 64) : gt);
+                }
+            }
             ensureLanAnimalSeats(rec);
             return rec;
         } catch (Exception ignored) {
@@ -3779,6 +3796,25 @@ public class LanMultiplayerServer {
                                 String mountDriver = optNullableString(tamedMount, "driverPlayerId");
                                 if (mountDriver != null && !playerId.equals(mountDriver)) {
                                     continue;
+                                }
+                                tamedMount.put("x", delta.optDouble("x", tamedMount.optDouble("x", 0.0)));
+                                tamedMount.put("y", delta.optDouble("y", tamedMount.optDouble("y", 0.0)));
+                                tamedMount.put("z", delta.optDouble("z", tamedMount.optDouble("z", 0.0)));
+                                tamedMount.put("yaw", delta.optDouble("yaw", tamedMount.optDouble("yaw", 0.0)));
+                                if (delta.has("hp")) {
+                                    tamedMount.put("hp", Math.max(0, (int) Math.round(delta.optDouble("hp", tamedMount.optDouble("hp", 60.0)))));
+                                }
+                                if (delta.has("companionCommand") && !delta.isNull("companionCommand")) {
+                                    tamedMount.put("companionCommand", delta.optString("companionCommand", "follow"));
+                                }
+                                if (delta.has("priorCompanionCommand") && !delta.isNull("priorCompanionCommand")) {
+                                    tamedMount.put("priorCompanionCommand", delta.optString("priorCompanionCommand", "follow"));
+                                }
+                                if (delta.has("guardAnchor")) {
+                                    tamedMount.put("guardAnchor", delta.isNull("guardAnchor") ? JSONObject.NULL : delta.opt("guardAnchor"));
+                                }
+                                if (delta.has("guardTargetAnimalId")) {
+                                    tamedMount.put("guardTargetAnimalId", delta.isNull("guardTargetAnimalId") ? JSONObject.NULL : delta.opt("guardTargetAnimalId"));
                                 }
                             }
                             String archetype = sanitizeText(delta.optString("archetype", "default"), 48, "default");
@@ -5172,6 +5208,184 @@ public class LanMultiplayerServer {
                             renameEnv.put("actorId", playerId);
                             renameEnv.put("serverTimestamp", now);
                             broadcast("GAME_EVENT", playerId, renameEnv, playerId);
+                            break;
+                        } else if ("DOG_COMMAND".equals(ev)) {
+                            if (player.isDead) return;
+                            String rawCmd = eventData.optString("command", "").trim();
+                            boolean applyToAll = eventData.optBoolean("applyToAll", false);
+                            boolean validBatch = "follow".equals(rawCmd) || "sit".equals(rawCmd) || "stay".equals(rawCmd);
+                            boolean validSingle = validBatch || "guard_location".equals(rawCmd) || "guard_animals".equals(rawCmd)
+                                    || "attack_target".equals(rawCmd) || "stop_attacking".equals(rawCmd) || "return_to_owner".equals(rawCmd);
+                            if (applyToAll) {
+                                if (!validBatch) return;
+                                for (JSONObject rec : room.tamedAnimals.values()) {
+                                    if ("dog".equals(rec.optString("species", "")) && playerId.equals(optNullableString(rec, "ownerPlayerId"))) {
+                                        rec.put("companionCommand", rawCmd);
+                                        rec.put("priorCompanionCommand", rawCmd);
+                                    }
+                                }
+                                JSONObject outData = new JSONObject();
+                                outData.put("dogId", "*");
+                                outData.put("command", rawCmd);
+                                outData.put("applyToAll", true);
+                                outData.put("ownerPlayerId", playerId);
+                                JSONObject env = new JSONObject();
+                                env.put("event", "DOG_COMMAND");
+                                env.put("data", outData);
+                                env.put("actorId", playerId);
+                                env.put("serverTimestamp", now);
+                                broadcast("GAME_EVENT", playerId, env, playerId);
+                                break;
+                            }
+                            if (!validSingle) return;
+                            String dogId = eventData.optString("dogId", "").trim();
+                            if (dogId.length() > 64) dogId = dogId.substring(0, 64);
+                            JSONObject rec = dogId.isEmpty() ? null : room.tamedAnimals.get(dogId);
+                            if (rec == null || !"dog".equals(rec.optString("species", ""))
+                                    || "wild".equals(rec.optString("ownershipState", "wild"))
+                                    || !playerId.equals(optNullableString(rec, "ownerPlayerId"))) {
+                                JSONObject err = new JSONObject();
+                                err.put("code", "FORBIDDEN_NOT_OWNER");
+                                err.put("message", "Only the owner can command this companion dog.");
+                                sendTo(playerId, "ERROR", err);
+                                return;
+                            }
+                            if (validBatch || "guard_location".equals(rawCmd) || "guard_animals".equals(rawCmd)) {
+                                rec.put("companionCommand", rawCmd);
+                                rec.put("priorCompanionCommand", rawCmd);
+                                if (eventData.has("guardX") && eventData.has("guardZ")) {
+                                    JSONObject ga = new JSONObject();
+                                    ga.put("x", eventData.optDouble("guardX", 0.0));
+                                    ga.put("y", eventData.optDouble("guardY", 0.0));
+                                    ga.put("z", eventData.optDouble("guardZ", 0.0));
+                                    ga.put("radius", eventData.optDouble("guardRadius", 12.0));
+                                    rec.put("guardAnchor", ga);
+                                }
+                                if ("guard_animals".equals(rawCmd) && eventData.has("guardTargetAnimalId") && !eventData.isNull("guardTargetAnimalId")) {
+                                    String gt = eventData.optString("guardTargetAnimalId", "");
+                                    rec.put("guardTargetAnimalId", gt.length() > 64 ? gt.substring(0, 64) : gt);
+                                } else {
+                                    rec.put("guardTargetAnimalId", JSONObject.NULL);
+                                }
+                            } else if ("attack_target".equals(rawCmd)) {
+                                String cur = rec.optString("companionCommand", "follow");
+                                if (!"attack_target".equals(cur) && !"none".equals(cur)) {
+                                    rec.put("priorCompanionCommand", cur);
+                                }
+                                rec.put("companionCommand", "attack_target");
+                            } else if ("stop_attacking".equals(rawCmd)) {
+                                rec.put("companionCommand", rec.optString("priorCompanionCommand", "follow"));
+                            } else if ("return_to_owner".equals(rawCmd)) {
+                                rec.put("companionCommand", "follow");
+                                rec.put("priorCompanionCommand", "follow");
+                                rec.put("guardAnchor", JSONObject.NULL);
+                                rec.put("guardTargetAnimalId", JSONObject.NULL);
+                            }
+                            JSONObject outData = new JSONObject(eventData.toString());
+                            outData.put("dogId", rec.optString("id", dogId));
+                            outData.put("command", rawCmd);
+                            outData.put("applyToAll", false);
+                            outData.put("ownerPlayerId", playerId);
+                            JSONObject env = new JSONObject();
+                            env.put("event", "DOG_COMMAND");
+                            env.put("data", outData);
+                            env.put("actorId", playerId);
+                            env.put("serverTimestamp", now);
+                            broadcast("GAME_EVENT", playerId, env, playerId);
+                            break;
+                        } else if ("COMPANION_COMBAT_HIT".equals(ev)) {
+                            if (!playerId.equals(room.hostId)) return;
+                            String dogId = eventData.optString("dogId", "").trim();
+                            if (dogId.length() > 64) dogId = dogId.substring(0, 64);
+                            String targetKind = eventData.optString("targetKind", "");
+                            String targetId = eventData.optString("targetId", "").trim();
+                            if (targetId.length() > 64) targetId = targetId.substring(0, 64);
+                            if (dogId.isEmpty() || targetId.isEmpty() || (!"enemy".equals(targetKind) && !"animal".equals(targetKind))) return;
+                            JSONObject dogRec = room.tamedAnimals.get(dogId);
+                            if (dogRec == null || !"dog".equals(dogRec.optString("species", "")) || "wild".equals(dogRec.optString("ownershipState", "wild"))) return;
+                            if ("animal".equals(targetKind) && room.tamedAnimals.containsKey(targetId)) return;
+                            double hitX = eventData.has("x") ? eventData.optDouble("x", dogRec.optDouble("x", 0.0)) : dogRec.optDouble("x", 0.0);
+                            double hitY = eventData.has("y") ? eventData.optDouble("y", dogRec.optDouble("y", 0.0)) : dogRec.optDouble("y", 0.0);
+                            double hitZ = eventData.has("z") ? eventData.optDouble("z", dogRec.optDouble("z", 0.0)) : dogRec.optDouble("z", 0.0);
+                            EntityRecord dogEnt = room.entities.get(dogId);
+                            double refX = dogEnt != null ? dogEnt.x : dogRec.optDouble("x", 0.0);
+                            double refZ = dogEnt != null ? dogEnt.z : dogRec.optDouble("z", 0.0);
+                            if (Math.hypot(hitX - refX, hitZ - refZ) > 9.5) return;
+                            String ownerPid = optNullableString(dogRec, "ownerPlayerId");
+                            String creditPlayerId = (ownerPid != null && room.players.containsKey(ownerPid)) ? ownerPid : playerId;
+                            applyAuthoritativeDamage(
+                                    creditPlayerId,
+                                    targetKind,
+                                    targetId,
+                                    eventData.optString("archetype", "default"),
+                                    14,
+                                    false,
+                                    hitX,
+                                    hitY,
+                                    hitZ,
+                                    now
+                            );
+                            break;
+                        } else if ("COMPANION_DAMAGED".equals(ev)) {
+                            if (!playerId.equals(room.hostId)) return;
+                            String dogId = eventData.optString("dogId", "").trim();
+                            if (dogId.length() > 64) dogId = dogId.substring(0, 64);
+                            if (dogId.isEmpty()) return;
+                            JSONObject dogRec = room.tamedAnimals.get(dogId);
+                            if (dogRec == null || !"dog".equals(dogRec.optString("species", ""))) return;
+                            int maxHp = Math.max(1, eventData.optInt("maxHp", 72));
+                            int hp = Math.max(0, Math.min(maxHp, eventData.optInt("hp", dogRec.optInt("hp", 72))));
+                            boolean killed = eventData.optBoolean("killed", false) || hp <= 0;
+                            int fallbackDelta = Math.max(1, dogRec.optInt("hp", maxHp) - hp);
+                            int rawDelta = eventData.has("hitDelta")
+                                    ? eventData.optInt("hitDelta", fallbackDelta)
+                                    : eventData.optInt("damage", fallbackDelta);
+                            int damage = Math.max(1, Math.min(maxHp, rawDelta));
+                            double hitX = eventData.has("x") ? eventData.optDouble("x", dogRec.optDouble("x", 0.0)) : dogRec.optDouble("x", 0.0);
+                            double hitY = eventData.has("y") ? eventData.optDouble("y", dogRec.optDouble("y", 0.0)) : dogRec.optDouble("y", 0.0);
+                            double hitZ = eventData.has("z") ? eventData.optDouble("z", dogRec.optDouble("z", 0.0)) : dogRec.optDouble("z", 0.0);
+                            dogRec.put("hp", hp);
+                            EntityRecord tracked = room.entities.get(dogId);
+                            if (tracked != null) {
+                                tracked.hp = hp;
+                                tracked.isDead = killed;
+                                if (killed) tracked.diedAtMs = now;
+                            }
+                            if (killed) {
+                                room.tamedAnimals.remove(dogId);
+                            }
+                            JSONObject dmgData = new JSONObject();
+                            dmgData.put("targetId", dogId);
+                            dmgData.put("archetype", "dog");
+                            dmgData.put("attackerId", "");
+                            dmgData.put("damage", damage);
+                            dmgData.put("hp", hp);
+                            dmgData.put("maxHp", maxHp);
+                            dmgData.put("isCrit", false);
+                            dmgData.put("x", hitX);
+                            dmgData.put("y", hitY);
+                            dmgData.put("z", hitZ);
+                            JSONObject dmgEnv = new JSONObject();
+                            dmgEnv.put("event", "ANIMAL_DAMAGED");
+                            dmgEnv.put("data", dmgData);
+                            dmgEnv.put("actorId", playerId);
+                            dmgEnv.put("serverTimestamp", now);
+                            broadcast("GAME_EVENT", playerId, dmgEnv, null);
+                            if (killed) {
+                                JSONObject deadData = new JSONObject();
+                                deadData.put("targetId", dogId);
+                                deadData.put("archetype", "dog");
+                                deadData.put("killerId", "");
+                                deadData.put("x", hitX);
+                                deadData.put("y", hitY);
+                                deadData.put("z", hitZ);
+                                JSONObject deadEnv = new JSONObject();
+                                deadEnv.put("event", "ANIMAL_DIED");
+                                deadEnv.put("data", deadData);
+                                deadEnv.put("actorId", playerId);
+                                deadEnv.put("serverTimestamp", now);
+                                broadcast("GAME_EVENT", playerId, deadEnv, null);
+                            }
                             break;
                         }
 

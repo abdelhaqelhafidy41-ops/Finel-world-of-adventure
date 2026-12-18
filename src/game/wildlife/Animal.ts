@@ -72,6 +72,10 @@ import type {
   AnimalOwnershipState,
   AnimalSpecies,
   AnimalTraits,
+  CompanionCommandMode,
+  CompanionGuardAnchor,
+  CompanionPriorCommand,
+  CompanionTargetKind,
   LeashSourceType,
   NearbyAnimalEntry,
   WildlifeTickContext,
@@ -199,6 +203,14 @@ export abstract class Animal {
   public packInventory: Array<AnimalPackSlot | null> = [];
   public customName?: string;
 
+  // Companion Dog Command & Guarding State
+  public companionCommand: CompanionCommandMode = 'none';
+  public priorCompanionCommand: CompanionPriorCommand = 'follow';
+  public guardAnchor: CompanionGuardAnchor | null = null;
+  public guardTargetAnimalId: string | null = null;
+  public combatTargetKind: CompanionTargetKind | null = null;
+  public combatTargetId: string | null = null;
+
   public rig: AnimalRig | null = null;
   public altitude = 0;
   public distSqToPlayer = 0;
@@ -210,6 +222,7 @@ export abstract class Animal {
   private chaseCooldown = 0;
   private aggroPlayerTimer = 0;
   private playerAttackCooldown = 0;
+  private companionAttackCooldown = 0;
   private hitFlashTimer = 0;
   private vocalCooldown = 4;
   private steerBiasX = 0;
@@ -809,6 +822,7 @@ export abstract class Animal {
         this.tetherAnchorId !== null ||
         this.ownershipState === 'being_led',
       hitched: this.hasHarness || this.cartId !== null || this.ownershipState === 'pulling_cart',
+      tamed: this.ownershipState !== 'wild',
     });
   }
 
@@ -858,6 +872,15 @@ export abstract class Animal {
         this.tameProgress = def.tameFeedsRequired;
         tamedNow = true;
         this.aggroPlayerTimer = 0;
+        if (this.species === 'dog') {
+          this.companionCommand = 'follow';
+          this.priorCompanionCommand = 'follow';
+          this.combatTargetKind = null;
+          this.combatTargetId = null;
+          this.guardAnchor = null;
+          this.guardTargetAnimalId = null;
+        }
+        this.syncEquipmentToRig();
       }
     }
 
@@ -870,11 +893,16 @@ export abstract class Animal {
       this.leaderPlayerId !== null ||
       this.caravanLeaderAnimalId !== null;
     if (!transportBusy && !this.blackboard.airborne && !this.blackboard.inWater) {
-      const locProfile = getAnimalLocomotionProfile(this.species);
-      this.velocity.set(0, 0, 0);
-      this.enterState('eat', Math.min(2.6, Math.max(1.6, locProfile.eatDuration * 0.45)));
-      this.locomotionCtrl.eatSubPhase = 1;
-      this.locomotionCtrl.eatSubTimer = 1.6;
+      if (this.species === 'dog' && this.companionCommand === 'sit') {
+        // Seated companion dogs accept treats gratefully without breaking their Sit posture
+        this.velocity.set(0, 0, 0);
+      } else {
+        const locProfile = getAnimalLocomotionProfile(this.species);
+        this.velocity.set(0, 0, 0);
+        this.enterState('eat', Math.min(2.6, Math.max(1.6, locProfile.eatDuration * 0.45)));
+        this.locomotionCtrl.eatSubPhase = 1;
+        this.locomotionCtrl.eatSubTimer = 1.6;
+      }
     } else if (tamedNow && !transportBusy && (this.behaviorState === 'flee' || this.behaviorState === 'chase')) {
       this.enterState('idle', 2.4);
     }
@@ -942,6 +970,8 @@ export abstract class Animal {
       this.hasCaravanFollowers = false;
       this.tetherAnchorId = null;
       this.tetherSourceType = null;
+      this.combatTargetKind = null;
+      this.combatTargetId = null;
       this.velocity.set(0, 0, 0);
       this.blackboard.hasTarget = false;
       this.blackboard.chaseTargetId = null;
@@ -950,6 +980,34 @@ export abstract class Animal {
       this.altitude = 0;
       this.aggroPlayerTimer = 0;
       return { damaged: true, killed: true, remainingHp: 0 };
+    }
+
+    if (this.species === 'dog' && this.isTamedOrOwned()) {
+      // Loyal tamed companion dogs NEVER retaliate against owner or friendly players
+      if (
+        attackerId &&
+        attackerId.startsWith('enemy:') &&
+        this.companionCommand !== 'sit' &&
+        this.companionCommand !== 'stay' &&
+        this.companionCommand !== 'attack_target'
+      ) {
+        this.setCompanionCommand('attack_target', {
+          targetKind: 'enemy',
+          targetId: attackerId.slice(6),
+        });
+      } else if (
+        attackerId &&
+        attackerId.startsWith('animal:') &&
+        this.companionCommand !== 'sit' &&
+        this.companionCommand !== 'stay' &&
+        this.companionCommand !== 'attack_target'
+      ) {
+        this.setCompanionCommand('attack_target', {
+          targetKind: 'animal',
+          targetId: attackerId.slice(7),
+        });
+      }
+      return { damaged: true, killed: false, remainingHp: this.hp };
     }
 
     if (this.traits.temperament === 'predator' || (this.traits.temperament === 'neutral' && this.traits.attackDamage > 0)) {
@@ -986,6 +1044,10 @@ export abstract class Animal {
     customName?: string | null;
     ownershipState?: string;
     ownerPlayerId?: string | null;
+    companionCommand?: string;
+    priorCompanionCommand?: string;
+    guardAnchor?: CompanionGuardAnchor | null;
+    guardTargetAnimalId?: string | null;
   }): void {
     if (delta.isDead && !this.isDead) {
       this.applyAuthoritativeHealth(0, delta.maxHp ?? this.maxHp, true);
@@ -1008,6 +1070,32 @@ export abstract class Animal {
         typeof delta.ownerPlayerId === 'string' && delta.ownerPlayerId.length > 0
           ? delta.ownerPlayerId
           : null;
+    }
+    if (
+      delta.companionCommand === 'none' ||
+      delta.companionCommand === 'follow' ||
+      delta.companionCommand === 'stay' ||
+      delta.companionCommand === 'sit' ||
+      delta.companionCommand === 'guard_location' ||
+      delta.companionCommand === 'guard_animals' ||
+      delta.companionCommand === 'attack_target'
+    ) {
+      this.companionCommand = delta.companionCommand;
+    }
+    if (
+      delta.priorCompanionCommand === 'follow' ||
+      delta.priorCompanionCommand === 'stay' ||
+      delta.priorCompanionCommand === 'sit' ||
+      delta.priorCompanionCommand === 'guard_location' ||
+      delta.priorCompanionCommand === 'guard_animals'
+    ) {
+      this.priorCompanionCommand = delta.priorCompanionCommand;
+    }
+    if (delta.guardAnchor !== undefined) {
+      this.guardAnchor = delta.guardAnchor ? { ...delta.guardAnchor } : null;
+    }
+    if (delta.guardTargetAnimalId !== undefined) {
+      this.guardTargetAnimalId = delta.guardTargetAnimalId ?? null;
     }
     if (delta.customName !== undefined) {
       if (delta.customName === null) {
@@ -1071,6 +1159,7 @@ export abstract class Animal {
         'chase',
         'eat',
         'sleep',
+        'sit',
         'swim',
         'drink',
         'alert',
@@ -1136,6 +1225,7 @@ export abstract class Animal {
       'chase',
       'eat',
       'sleep',
+      'sit',
       'swim',
       'drink',
       'alert',
@@ -1146,6 +1236,32 @@ export abstract class Animal {
     ];
     if (validStates.includes(snap.state as AnimalBehaviorState)) {
       this.behaviorState = snap.state as AnimalBehaviorState;
+    }
+    if (
+      snap.companionCommand === 'none' ||
+      snap.companionCommand === 'follow' ||
+      snap.companionCommand === 'stay' ||
+      snap.companionCommand === 'sit' ||
+      snap.companionCommand === 'guard_location' ||
+      snap.companionCommand === 'guard_animals' ||
+      snap.companionCommand === 'attack_target'
+    ) {
+      this.companionCommand = snap.companionCommand;
+    }
+    if (
+      snap.priorCompanionCommand === 'follow' ||
+      snap.priorCompanionCommand === 'stay' ||
+      snap.priorCompanionCommand === 'sit' ||
+      snap.priorCompanionCommand === 'guard_location' ||
+      snap.priorCompanionCommand === 'guard_animals'
+    ) {
+      this.priorCompanionCommand = snap.priorCompanionCommand;
+    }
+    if (snap.guardAnchor !== undefined) {
+      this.guardAnchor = snap.guardAnchor ? { ...snap.guardAnchor } : null;
+    }
+    if (snap.guardTargetAnimalId !== undefined) {
+      this.guardTargetAnimalId = snap.guardTargetAnimalId ?? null;
     }
 
     if (this.rig) {
@@ -1193,7 +1309,8 @@ export abstract class Animal {
     if (
       !this.networkRemoteControlled &&
       attackerX !== undefined &&
-      attackerZ !== undefined
+      attackerZ !== undefined &&
+      !(this.species === 'dog' && this.isTamedOrOwned())
     ) {
       if (this.traits.temperament === 'predator' || (this.traits.temperament === 'neutral' && this.traits.attackDamage > 0)) {
         this.aggroPlayerTimer = this.traits.temperament === 'predator' ? 14.0 : 11.0;
@@ -1211,6 +1328,9 @@ export abstract class Animal {
   }
 
   public getChasingPlayerId(): string | undefined {
+    if (this.species === 'dog' && this.isTamedOrOwned()) {
+      return undefined;
+    }
     if (
       (this.traits.temperament === 'predator' || this.traits.temperament === 'neutral') &&
       this.aggroPlayerTimer > 0 &&
@@ -1219,6 +1339,135 @@ export abstract class Animal {
       return this.blackboard.chaseTargetId;
     }
     return undefined;
+  }
+
+  public isCompanionDog(): boolean {
+    return this.species === 'dog' && this.isTamedOrOwned();
+  }
+
+  public setCompanionCommand(
+    mode: CompanionCommandMode,
+    opts?: {
+      guardAnchor?: CompanionGuardAnchor | null;
+      guardTargetAnimalId?: string | null;
+      targetKind?: CompanionTargetKind | null;
+      targetId?: string | null;
+    },
+  ): void {
+    if (this.isDead || this.species !== 'dog') return;
+
+    if (mode === 'attack_target') {
+      if (!opts?.targetKind || !opts?.targetId) return;
+      if (opts.targetKind === 'animal' && opts.targetId === this.id) return;
+      if (this.companionCommand !== 'attack_target') {
+        this.priorCompanionCommand =
+          this.companionCommand === 'stay' ||
+          this.companionCommand === 'sit' ||
+          this.companionCommand === 'guard_location' ||
+          this.companionCommand === 'guard_animals'
+            ? this.companionCommand
+            : 'follow';
+      }
+      this.companionCommand = 'attack_target';
+      this.combatTargetKind = opts.targetKind;
+      this.combatTargetId = opts.targetId;
+      this.aggroPlayerTimer = 0;
+      this.blackboard.chaseTargetId = null;
+      if (this.behaviorState === 'sit' || this.behaviorState === 'sleep') {
+        this.behaviorState = 'chase';
+      }
+      return;
+    }
+
+    this.combatTargetKind = null;
+    this.combatTargetId = null;
+    this.aggroPlayerTimer = 0;
+    this.blackboard.chaseTargetId = null;
+
+    if (mode === 'follow' || mode === 'none') {
+      const normalized: CompanionPriorCommand = 'follow';
+      this.companionCommand = 'follow';
+      this.priorCompanionCommand = normalized;
+      this.guardAnchor = null;
+      this.guardTargetAnimalId = null;
+      if (this.behaviorState === 'sit' || this.behaviorState === 'sleep') {
+        this.enterState('idle', 1.5);
+      }
+      return;
+    }
+
+    if (mode === 'stay') {
+      this.companionCommand = 'stay';
+      this.priorCompanionCommand = 'stay';
+      this.guardAnchor = opts?.guardAnchor
+        ? { ...opts.guardAnchor }
+        : { x: this.position.x, y: this.position.y, z: this.position.z, radius: 3 };
+      this.guardTargetAnimalId = null;
+      this.velocity.set(0, 0, 0);
+      this.enterState('idle', 4.0);
+      return;
+    }
+
+    if (mode === 'sit') {
+      this.companionCommand = 'sit';
+      this.priorCompanionCommand = 'sit';
+      this.guardAnchor = opts?.guardAnchor
+        ? { ...opts.guardAnchor }
+        : { x: this.position.x, y: this.position.y, z: this.position.z, radius: 2 };
+      this.guardTargetAnimalId = null;
+      this.velocity.set(0, 0, 0);
+      this.blackboard.hasTarget = false;
+      this.behaviorState = 'sit';
+      this.blackboard.stateTimer = 4.0;
+      return;
+    }
+
+    if (mode === 'guard_location') {
+      this.companionCommand = 'guard_location';
+      this.priorCompanionCommand = 'guard_location';
+      this.guardAnchor = opts?.guardAnchor
+        ? { ...opts.guardAnchor }
+        : { x: this.position.x, y: this.position.y, z: this.position.z, radius: 14 };
+      this.guardTargetAnimalId = null;
+      if (this.behaviorState === 'sit' || this.behaviorState === 'sleep') {
+        this.enterState('idle', 2.0);
+      }
+      return;
+    }
+
+    if (mode === 'guard_animals') {
+      this.companionCommand = 'guard_animals';
+      this.priorCompanionCommand = 'guard_animals';
+      this.guardTargetAnimalId = opts?.guardTargetAnimalId ?? null;
+      this.guardAnchor = opts?.guardAnchor
+        ? { ...opts.guardAnchor }
+        : { x: this.position.x, y: this.position.y, z: this.position.z, radius: 15 };
+      if (this.behaviorState === 'sit' || this.behaviorState === 'sleep') {
+        this.enterState('idle', 2.0);
+      }
+    }
+  }
+
+  public stopCompanionAttack(): void {
+    if (this.isDead || this.species !== 'dog') return;
+    this.combatTargetKind = null;
+    this.combatTargetId = null;
+    this.aggroPlayerTimer = 0;
+    this.blackboard.chaseTargetId = null;
+    this.blackboard.hasTarget = false;
+    this.velocity.set(0, 0, 0);
+    if (this.companionCommand === 'attack_target') {
+      this.companionCommand = this.priorCompanionCommand;
+    }
+    if (this.companionCommand === 'sit') {
+      this.behaviorState = 'sit';
+    } else {
+      this.enterState('idle', 1.8);
+    }
+  }
+
+  public returnCompanionToOwner(): void {
+    this.setCompanionCommand('follow');
   }
 
   /**
@@ -1322,6 +1571,7 @@ export abstract class Animal {
     if (
       next === 'idle' ||
       next === 'sleep' ||
+      next === 'sit' ||
       next === 'eat' ||
       next === 'drink' ||
       next === 'alert' ||
@@ -1696,11 +1946,45 @@ export abstract class Animal {
     bb.hunger = Math.min(1, bb.hunger + stepDt * 0.014);
     bb.fatigue = Math.min(1, bb.fatigue + stepDt * 0.008);
 
-    // 1. Provoked predator OR territorial neutral defense against player
+    // Companion dog autonomous command/guard/defense brain
+    if (this.species === 'dog' && this.isTamedOrOwned()) {
+      this.stepCompanionBehavior(stepDt, ctx);
+      return;
+    }
+
+    // 1. Provoked predator OR territorial neutral defense against player or attacking companion dog
     if (
       (this.traits.temperament === 'predator' || (this.traits.temperament === 'neutral' && this.traits.attackDamage > 0)) &&
       this.aggroPlayerTimer > 0
     ) {
+      if (bb.chaseTargetId && bb.chaseTargetId.startsWith('animal:') && ctx.getCompanionAnimalInfoById) {
+        const targetId = bb.chaseTargetId.slice(7);
+        const targetAnimal = ctx.getCompanionAnimalInfoById(targetId);
+        if (targetAnimal && !targetAnimal.isDead && !targetAnimal.airborne) {
+          const adx = targetAnimal.x - this.position.x;
+          const adz = targetAnimal.z - this.position.z;
+          const aDistSq = adx * adx + adz * adz;
+          if (aDistSq <= 32 * 32) {
+            bb.targetX = targetAnimal.x;
+            bb.targetZ = targetAnimal.z;
+            bb.hasTarget = true;
+            this.behaviorState = 'chase';
+            bb.stateTimer = Math.max(bb.stateTimer, 1.5);
+            const strikeRange = this.traits.bodyRadius + Math.max(0.25, targetAnimal.bodyRadius) + 1.35;
+            if (aDistSq <= strikeRange * strikeRange && this.playerAttackCooldown <= 0) {
+              this.playerAttackCooldown = 1.45;
+              this.locomotionCtrl.attackTimer = 0.44;
+              ctx.onCompanionAttackAnimal?.(this.id, null, targetAnimal.id, this.traits.attackDamage);
+            }
+            return;
+          }
+        }
+        bb.chaseTargetId = null;
+        this.aggroPlayerTimer = 0;
+        this.enterState('idle', 1.8);
+        return;
+      }
+
       const localId = ctx.localPlayerId ?? 'player';
       const maxRangeSq = 32 * 32;
 
@@ -2059,6 +2343,319 @@ export abstract class Animal {
     } else {
       this.enterState(bb.inWater && this.traits.canSwim ? 'swim' : 'wander', 4.5 + this.nextRand() * 6.5);
       this.pickWanderTarget(ctx.isVillageClearance);
+    }
+  }
+
+  private stepCompanionBehavior(stepDt: number, ctx: WildlifeTickContext): void {
+    if (this.companionAttackCooldown > 0) {
+      this.companionAttackCooldown = Math.max(0, this.companionAttackCooldown - stepDt);
+    }
+
+    const bb = this.blackboard;
+    if (this.companionCommand === 'none') {
+      this.companionCommand = 'follow';
+      this.priorCompanionCommand = 'follow';
+    }
+
+    const ownerInfo =
+      this.ownerPlayerId && ctx.resolveCompanionOwnerPos
+        ? ctx.resolveCompanionOwnerPos(this.ownerPlayerId)
+        : this.ownerPlayerId === ctx.localPlayerId || !ctx.localPlayerId
+          ? {
+              x: ctx.playerPos.x,
+              y: ctx.playerPos.y,
+              z: ctx.playerPos.z,
+              yaw: 0,
+              isAlive: true,
+            }
+          : null;
+
+    // 1. Sit / Stay commands hold posture cleanly without autonomous wandering or chasing
+    if (this.companionCommand === 'sit') {
+      bb.hasTarget = false;
+      this.velocity.set(0, 0, 0);
+      this.behaviorState = 'sit';
+      bb.stateTimer = 4.0;
+      return;
+    }
+
+    if (this.companionCommand === 'stay') {
+      bb.hasTarget = false;
+      this.velocity.set(0, 0, 0);
+      if (this.behaviorState !== 'idle' && this.behaviorState !== 'alert' && this.behaviorState !== 'eat') {
+        this.behaviorState = 'idle';
+      }
+      bb.stateTimer = 3.0;
+      return;
+    }
+
+    const engageThreat = (
+      targetX: number,
+      targetZ: number,
+      targetRadius: number,
+      kind: CompanionTargetKind,
+      targetId: string,
+    ): void => {
+      bb.targetX = targetX;
+      bb.targetZ = targetZ;
+      bb.hasTarget = true;
+      this.behaviorState = 'chase';
+      bb.stateTimer = 2.0;
+
+      const dx = targetX - this.position.x;
+      const dz = targetZ - this.position.z;
+      const distSq = dx * dx + dz * dz;
+      const strikeRange = this.traits.bodyRadius + Math.max(0.25, targetRadius) + 1.35;
+      if (distSq <= strikeRange * strikeRange) {
+        this.yaw = dampAngle(this.yaw, Math.atan2(dx, dz), 12, stepDt);
+        if (this.companionAttackCooldown <= 0) {
+          this.companionAttackCooldown = 1.05;
+          this.locomotionCtrl.attackTimer = 0.42;
+          if (kind === 'enemy') {
+            ctx.onCompanionAttackEnemy?.(
+              this.id,
+              this.ownerPlayerId,
+              targetId,
+              this.traits.attackDamage,
+            );
+          } else {
+            ctx.onCompanionAttackAnimal?.(
+              this.id,
+              this.ownerPlayerId,
+              targetId,
+              this.traits.attackDamage,
+            );
+          }
+        }
+      }
+    };
+
+    const findThreatAroundPoint = (
+      cx: number,
+      cz: number,
+      radius: number,
+    ): { kind: CompanionTargetKind; id: string; x: number; z: number; bodyRadius: number } | null => {
+      let bestDistSq = radius * radius;
+      let best: { kind: CompanionTargetKind; id: string; x: number; z: number; bodyRadius: number } | null = null;
+
+      if (ctx.queryHostileEnemies) {
+        const enemies = ctx.queryHostileEnemies(cx, cz, radius);
+        for (let i = 0; i < enemies.length; i++) {
+          const e = enemies[i];
+          if (e.isDead) continue;
+          const dx = e.x - cx;
+          const dz = e.z - cz;
+          const dSq = dx * dx + dz * dz;
+          if (dSq <= bestDistSq) {
+            bestDistSq = dSq;
+            best = {
+              kind: 'enemy',
+              id: e.id,
+              x: e.x,
+              z: e.z,
+              bodyRadius: e.hitRadius,
+            };
+          }
+        }
+      }
+
+      // Also intercept wild predators actively prowling close to defended target (never tamed/owned animals)
+      const nearby = ctx.queryNearbyAnimals(cx, cz, radius, _nearbyScratch);
+      for (let i = 0; i < nearby.length; i++) {
+        const other = nearby[i];
+        if (other.id === this.id || other.isDead || other.airborne) continue;
+        if (other.ownershipState && other.ownershipState !== 'wild') continue;
+        if (other.temperament !== 'predator') continue;
+        const dx = other.x - cx;
+        const dz = other.z - cz;
+        const dSq = dx * dx + dz * dz;
+        if (dSq <= bestDistSq) {
+          bestDistSq = dSq;
+          best = {
+            kind: 'animal',
+            id: other.id,
+            x: other.x,
+            z: other.z,
+            bodyRadius: other.bodyRadius ?? 0.55,
+          };
+        }
+      }
+
+      return best;
+    };
+
+    // 2. Explicit Attack Target command (enemy or huntable wild animal)
+    if (this.companionCommand === 'attack_target') {
+      if (this.combatTargetKind === 'enemy' && this.combatTargetId && ctx.getEnemyTargetById) {
+        const enemy = ctx.getEnemyTargetById(this.combatTargetId);
+        if (enemy && !enemy.isDead) {
+          engageThreat(enemy.x, enemy.z, enemy.hitRadius, 'enemy', enemy.id);
+          return;
+        }
+      } else if (
+        this.combatTargetKind === 'animal' &&
+        this.combatTargetId &&
+        ctx.getCompanionAnimalInfoById
+      ) {
+        const targetAnimal = ctx.getCompanionAnimalInfoById(this.combatTargetId);
+        if (
+          targetAnimal &&
+          targetAnimal.id !== this.id &&
+          !targetAnimal.isDead &&
+          !targetAnimal.airborne &&
+          targetAnimal.ownershipState === 'wild'
+        ) {
+          engageThreat(
+            targetAnimal.x,
+            targetAnimal.z,
+            targetAnimal.bodyRadius,
+            'animal',
+            targetAnimal.id,
+          );
+          return;
+        }
+      }
+
+      // Target eliminated, vanished, or became protected/tamed -> gracefully resume prior posture
+      this.stopCompanionAttack();
+      const resumedCmd = this.companionCommand as CompanionCommandMode;
+      if (resumedCmd === 'sit' || resumedCmd === 'stay') {
+        return;
+      }
+    }
+
+    // 3. Guard Area command
+    if (this.companionCommand === 'guard_location') {
+      const anchor = this.guardAnchor ?? {
+        x: this.homeX,
+        y: this.position.y,
+        z: this.homeZ,
+        radius: 14,
+      };
+      const threat = findThreatAroundPoint(anchor.x, anchor.z, Math.max(8, anchor.radius));
+      if (threat) {
+        engageThreat(threat.x, threat.z, threat.bodyRadius, threat.kind, threat.id);
+        return;
+      }
+
+      const dx = anchor.x - this.position.x;
+      const dz = anchor.z - this.position.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 2.2) {
+        bb.targetX = anchor.x;
+        bb.targetZ = anchor.z;
+        bb.hasTarget = true;
+        this.behaviorState = dist > 9.0 ? 'chase' : 'wander';
+        bb.stateTimer = 2.0;
+      } else {
+        bb.hasTarget = false;
+        this.velocity.set(0, 0, 0);
+        this.behaviorState = 'idle';
+        bb.stateTimer = 2.5;
+      }
+      return;
+    }
+
+    // 4. Guard Player Animals command
+    if (this.companionCommand === 'guard_animals') {
+      const herdAnchor =
+        ctx.getGuardedLivestockAnchor?.(this.ownerPlayerId, this.guardTargetAnimalId) ??
+        this.guardAnchor ??
+        (ownerInfo ? { x: ownerInfo.x, y: ownerInfo.y, z: ownerInfo.z, radius: 14 } : null);
+
+      if (herdAnchor) {
+        this.guardAnchor = herdAnchor;
+        const guardRadius = Math.max(12, herdAnchor.radius);
+        const threat = findThreatAroundPoint(herdAnchor.x, herdAnchor.z, guardRadius);
+        if (threat) {
+          engageThreat(threat.x, threat.z, threat.bodyRadius, threat.kind, threat.id);
+          return;
+        }
+
+        const dx = herdAnchor.x - this.position.x;
+        const dz = herdAnchor.z - this.position.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 4.2) {
+          bb.targetX = herdAnchor.x;
+          bb.targetZ = herdAnchor.z;
+          bb.hasTarget = true;
+          this.behaviorState = dist > 11.0 ? 'chase' : 'wander';
+          bb.stateTimer = 2.0;
+        } else {
+          bb.hasTarget = false;
+          this.velocity.set(0, 0, 0);
+          this.behaviorState = 'idle';
+          bb.stateTimer = 2.5;
+        }
+      } else {
+        bb.hasTarget = false;
+        this.behaviorState = 'idle';
+      }
+      return;
+    }
+
+    // 5. Default Follow Owner + Defend Owner & Multi-Dog Formation Spread
+    if (!ownerInfo || !ownerInfo.isAlive) {
+      bb.hasTarget = false;
+      this.velocity.set(0, 0, 0);
+      this.behaviorState = 'idle';
+      return;
+    }
+
+    const ownerDistSq =
+      (ownerInfo.x - this.position.x) ** 2 + (ownerInfo.z - this.position.z) ** 2;
+
+    if (ownerDistSq <= 32 * 32) {
+      const threat = findThreatAroundPoint(ownerInfo.x, ownerInfo.z, 15.0);
+      if (threat) {
+        engageThreat(threat.x, threat.z, threat.bodyRadius, threat.kind, threat.id);
+        return;
+      }
+    }
+
+    // Compute deterministic radial formation slot behind/beside owner so multiple dogs spread cleanly
+    const slotInfo =
+      this.ownerPlayerId && ctx.getOwnedFollowSlot
+        ? ctx.getOwnedFollowSlot(this.id, this.ownerPlayerId)
+        : { index: 0, total: 1 };
+    const slotTotal = Math.max(1, slotInfo.total);
+    const ringIndex = Math.floor(slotInfo.index / 6);
+    const posInRing = slotInfo.index % 6;
+    const countInRing = Math.min(6, slotTotal - ringIndex * 6);
+    const fanSpread = countInRing <= 1 ? 0 : Math.min(Math.PI * 1.45, countInRing * 0.62);
+    const slotAngleOffset =
+      countInRing <= 1
+        ? 0.55
+        : (posInRing / Math.max(1, countInRing - 1) - 0.5) * fanSpread + ringIndex * 0.25;
+    const behindAngle = ownerInfo.yaw + Math.PI + slotAngleOffset;
+    const slotDist = 2.35 + ringIndex * 1.55;
+    const targetX = ownerInfo.x + Math.sin(behindAngle) * slotDist;
+    const targetZ = ownerInfo.z + Math.cos(behindAngle) * slotDist;
+
+    const dx = targetX - this.position.x;
+    const dz = targetZ - this.position.z;
+    const distToSlot = Math.hypot(dx, dz);
+
+    if (distToSlot > 58) {
+      const safe = findNearestValidLand(targetX, targetZ, 2.2, 0.52, 16);
+      this.position.set(safe.x, safe.y, safe.z);
+      this.velocity.set(0, 0, 0);
+      bb.hasTarget = false;
+      this.behaviorState = 'idle';
+      return;
+    }
+
+    if (distToSlot > 1.35) {
+      bb.targetX = targetX;
+      bb.targetZ = targetZ;
+      bb.hasTarget = true;
+      this.behaviorState = distToSlot > 6.5 ? 'chase' : 'wander';
+      bb.stateTimer = 1.6;
+    } else {
+      bb.hasTarget = false;
+      this.velocity.set(0, 0, 0);
+      this.behaviorState = 'idle';
+      bb.stateTimer = 2.2;
     }
   }
 
@@ -2424,12 +3021,28 @@ export abstract class Animal {
     }
 
     let desiredSpeed = 0;
-    if (this.behaviorState === 'wander' || this.behaviorState === 'swim' || (this.behaviorState === 'drink' && bb.hasTarget)) {
-      desiredSpeed = this.traits.walkSpeed;
+    const isCompanionDog = this.species === 'dog' && this.isTamedOrOwned();
+    if (this.behaviorState === 'sit') {
+      desiredSpeed = 0;
+    } else if (this.behaviorState === 'wander' || this.behaviorState === 'swim' || (this.behaviorState === 'drink' && bb.hasTarget)) {
+      if (isCompanionDog && bb.hasTarget) {
+        const distRem = Math.hypot(bb.targetX - this.position.x, bb.targetZ - this.position.z);
+        desiredSpeed = distRem > 3.2 ? profile.fastWalkSpeed : this.traits.walkSpeed;
+      } else {
+        desiredSpeed = this.traits.walkSpeed;
+      }
     } else if (this.behaviorState === 'idle' && ctrl.idleSubBehavior === 'grazing_step' && bb.hasTarget) {
       desiredSpeed = this.traits.walkSpeed * 0.72;
     } else if (this.behaviorState === 'flee' || this.behaviorState === 'chase') {
-      desiredSpeed = this.traits.runSpeed;
+      if (isCompanionDog && bb.hasTarget) {
+        const distRem = Math.hypot(bb.targetX - this.position.x, bb.targetZ - this.position.z);
+        desiredSpeed =
+          distRem > 12.0 && !this.staminaState.exhausted
+            ? (this.traits.sprintSpeed ?? this.traits.runSpeed)
+            : this.traits.runSpeed;
+      } else {
+        desiredSpeed = this.traits.runSpeed;
+      }
     }
 
     const colProfile = this.getCollisionProfile(_animalProfileScratch);
@@ -2465,11 +3078,16 @@ export abstract class Animal {
       const chasingPlayer =
         bb.chaseTargetId !== null &&
         (bb.chaseTargetId === 'player' || this.aggroPlayerTimer > 0);
+      const companionAttacking = isCompanionDog && this.combatTargetId !== null;
       const stopRadius = chasingPlayer
         ? colProfile.bodyRadius + 1.25
-        : this.behaviorState === 'drink'
-          ? 1.25
-          : 0.95;
+        : companionAttacking
+          ? colProfile.bodyRadius + 0.8
+          : isCompanionDog
+            ? 0.55
+            : this.behaviorState === 'drink'
+              ? 1.25
+              : 0.95;
 
       if (dist < stopRadius) {
         bb.hasTarget = false;
@@ -2558,6 +3176,12 @@ export abstract class Animal {
           bb.stuckTimer += dt;
           if (this.behaviorState === 'drink') {
             bb.hasTarget = false;
+          } else if (isCompanionDog) {
+            if (bb.stuckTimer > 1.6) {
+              bb.stuckTimer = 0;
+              this.steerBiasX = (this.nextRand() - 0.5) * 1.4;
+              this.steerBiasZ = (this.nextRand() - 0.5) * 1.4;
+            }
           } else if (bb.stuckTimer > 1.6) {
             recordAnimalDiagnosticEvent(
               'STUCK_RECOVERY',
@@ -3036,6 +3660,16 @@ export class WolfAnimal extends Animal {
     canFly: false, nocturnal: true, territorialRadius: 11,
   };
   constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'wolf' }, WolfAnimal.TRAITS); }
+}
+
+export class DogAnimal extends Animal {
+  private static readonly TRAITS: AnimalTraits = {
+    species: 'dog', diet: 'neutral', temperament: 'neutral', habitat: 'terrestrial',
+    maxHp: 72, attackDamage: 14, walkSpeed: 3.2, runSpeed: 8.6, sprintSpeed: 10.4,
+    alertRadius: 11, predatorDetectRadius: 0, wanderRadius: 24, bodyRadius: 0.42,
+    canFly: false, canSwim: true, nocturnal: false, territorialRadius: 0,
+  };
+  constructor(config: Omit<AnimalConfig, 'species'>) { super({ ...config, species: 'dog' }, DogAnimal.TRAITS); }
 }
 
 export class BearAnimal extends Animal {

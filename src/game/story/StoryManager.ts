@@ -921,21 +921,28 @@ export class StoryManager {
       if (!rt || rt.state !== 'ACTIVE') continue;
 
       for (const obj of q.objectives) {
-        if (!obj.localSpawn) continue;
+        const spawnDefs: StoryLocalSpawnDef[] = [];
+        if (obj.localSpawn) spawnDefs.push(obj.localSpawn);
+        if (obj.localSpawns && obj.localSpawns.length > 0) {
+          spawnDefs.push(...obj.localSpawns);
+        }
+        if (spawnDefs.length === 0) continue;
         if (rt.completedObjectiveIds.includes(obj.id)) continue;
         if (!this.isObjectiveEnabled(q, rt, obj)) continue;
         if (obj.itemId && bridge.getItemCount(obj.itemId) >= obj.requiredCount) continue;
 
-        const coords = this.resolveAnchorCoords(obj.localSpawn.anchor, bridge);
-        if (!coords) continue;
-        const dSq = (coords.x - playerX) ** 2 + (coords.z - playerZ) ** 2;
-        if (dSq <= rSq) {
-          out.push({
-            def: obj.localSpawn,
-            x: coords.x,
-            z: coords.z,
-            questId: q.questId,
-          });
+        for (const spawnDef of spawnDefs) {
+          const coords = this.resolveAnchorCoords(spawnDef.anchor, bridge);
+          if (!coords) continue;
+          const dSq = (coords.x - playerX) ** 2 + (coords.z - playerZ) ** 2;
+          if (dSq <= rSq) {
+            out.push({
+              def: spawnDef,
+              x: coords.x,
+              z: coords.z,
+              questId: q.questId,
+            });
+          }
         }
       }
     }

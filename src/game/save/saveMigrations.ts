@@ -631,6 +631,52 @@ export function migrateSaveData(
               const cleanName = sanitizePersistedAnimalName(a.customName);
               return cleanName ? { customName: cleanName } : {};
             })(),
+            ...(() => {
+              const validPrior = new Set([
+                'follow',
+                'stay',
+                'sit',
+                'guard_location',
+                'guard_animals',
+              ]);
+              const rawCmd = typeof a.companionCommand === 'string' ? a.companionCommand : '';
+              const rawPrior =
+                typeof a.priorCompanionCommand === 'string' ? a.priorCompanionCommand : '';
+              const companionCommand =
+                rawCmd === 'none' || validPrior.has(rawCmd)
+                  ? (rawCmd as SavedTamedAnimal['companionCommand'])
+                  : rawCmd === 'attack_target'
+                    ? ((validPrior.has(rawPrior)
+                        ? rawPrior
+                        : 'follow') as SavedTamedAnimal['companionCommand'])
+                    : undefined;
+              const priorCompanionCommand = validPrior.has(rawPrior)
+                ? (rawPrior as SavedTamedAnimal['priorCompanionCommand'])
+                : undefined;
+              let guardAnchor: SavedTamedAnimal['guardAnchor'] | undefined;
+              if (a.guardAnchor === null) {
+                guardAnchor = null;
+              } else if (isRecord(a.guardAnchor)) {
+                guardAnchor = {
+                  x: asFiniteNumber(a.guardAnchor.x, 0),
+                  y: asFiniteNumber(a.guardAnchor.y, 0),
+                  z: asFiniteNumber(a.guardAnchor.z, 0),
+                  radius: Math.max(4, Math.min(40, asFiniteNumber(a.guardAnchor.radius, 12))),
+                };
+              }
+              const guardTargetAnimalId =
+                typeof a.guardTargetAnimalId === 'string' && a.guardTargetAnimalId.trim().length > 0
+                  ? a.guardTargetAnimalId.trim().slice(0, 64)
+                  : a.guardTargetAnimalId === null
+                    ? null
+                    : undefined;
+              return {
+                ...(companionCommand ? { companionCommand } : {}),
+                ...(priorCompanionCommand ? { priorCompanionCommand } : {}),
+                ...(guardAnchor !== undefined ? { guardAnchor } : {}),
+                ...(guardTargetAnimalId !== undefined ? { guardTargetAnimalId } : {}),
+              };
+            })(),
           };
         })
         .filter((a): a is SavedTamedAnimal => a !== null)

@@ -65,7 +65,7 @@ function runCapabilityAndDefinitionTests(): void {
   );
 
   const speciesList = getAllAnimalSpeciesList();
-  assert.equal(speciesList.length, 48, `Expected 48 species, got ${speciesList.length}`);
+  assert.equal(speciesList.length, 49, `Expected 49 species, got ${speciesList.length}`);
 
   const itemMgr = new ItemManager();
 

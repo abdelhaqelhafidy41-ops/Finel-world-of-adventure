@@ -266,6 +266,10 @@ export interface SavedTamedAnimal {
   exhausted?: boolean;
   packInventory?: Array<{ itemId: string; quantity: number } | null>;
   customName?: string;
+  companionCommand?: 'none' | 'follow' | 'stay' | 'sit' | 'guard_location' | 'guard_animals' | 'attack_target';
+  priorCompanionCommand?: 'follow' | 'stay' | 'sit' | 'guard_location' | 'guard_animals';
+  guardAnchor?: { x: number; y: number; z: number; radius: number } | null;
+  guardTargetAnimalId?: string | null;
 }
 
 export interface SavedCartState {

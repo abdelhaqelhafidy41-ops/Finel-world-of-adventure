@@ -2095,6 +2095,53 @@ export const ANIMAL_DEFINITIONS: Record<AnimalSpecies, AnimalDefinition> = {
     animationGait: 'quadruped',
   },
 
+  dog: {
+    species: 'dog',
+    capabilities: caps({ swimmable: true }),
+    variants: makeVariants(
+      ['Shepherd Tawny', 'كلب راعٍ أصهب', 0x9e6b3b],
+      ['Timber Hound', 'كلب صيد رمادي', 0x454b54],
+      ['Golden Hound', 'كلب ذهبي', 0xd8a85c],
+    ),
+    supportedGenders: ['male', 'female'],
+    defaultSize: 0.96,
+    youngName: 'Puppy',
+    youngNameAr: 'جرو',
+    youngScale: 0.54,
+    maturityHours: 28,
+    walkSpeed: 3.2,
+    runSpeed: 8.6,
+    sprintSpeed: 10.4,
+    acceleration: 16,
+    turnSpeed: 5.4,
+    swimSpeedMultiplier: 0.52,
+    canJump: true,
+    jumpStrength: 6.4,
+    maxSlope: 0.5,
+    maxStamina: 420,
+    staminaRegenIdle: 38,
+    staminaRegenWalk: 20,
+    sprintDrainPerSec: 6.8,
+    cartPullDrainPerSec: 6.5,
+    exhaustedRecoveryFraction: 0.18,
+    terrainPreferences: ['grass', 'forest', 'plains', 'village'],
+    biomePreferences: ['Plains', 'Forest'],
+    preferredFood: ['meat', 'cooked-meat', 'animal-feed'],
+    tameable: true,
+    tameFeedsRequired: 2,
+    temperament: 'neutral',
+    riderCapacity: 0,
+    cargoCapacityKg: 0,
+    cargoSlots: 0,
+    cartCompatibility: [],
+    maxLeashDistance: 7.0,
+    pullStrength: 0.35,
+    mountOffset: defaultMountOffset(0.7, 0, 0.25, 0.95),
+    ropeAttachPoint: { x: 0, y: 0.56, z: 0.38 },
+    harnessAttachPoint: { x: 0, y: 0.48, z: 0.28 },
+    animationGait: 'quadruped',
+  },
+
   bear: {
     species: 'bear',
     capabilities: caps({ swimmable: true }),
@@ -3349,6 +3396,14 @@ const SPECIES_LOCOMOTION_OVERRIDES: Partial<Record<AnimalSpecies, Partial<Animal
     jumpCooldown: 1.0,
     fearResponse: 'territorial',
   },
+  dog: {
+    fastWalkSpeed: 5.2,
+    strideLength: 1.48,
+    turnRadius: 0.95,
+    jumpDuration: 0.58,
+    jumpCooldown: 0.85,
+    fearResponse: 'bold',
+  },
   fox: {
     fastWalkSpeed: 4.3,
     strideLength: 1.25,
@@ -3561,6 +3616,7 @@ export function getAnimalLocomotionProfile(species: AnimalSpecies): AnimalLocomo
 
 const NON_GRAZING_SPECIES = new Set<AnimalSpecies>([
   'wolf',
+  'dog',
   'polar_bear',
   'eagle',
   'crocodile',
@@ -3571,6 +3627,7 @@ const NON_GRAZING_SPECIES = new Set<AnimalSpecies>([
 ]);
 
 const DEFENSIVE_OR_ATTACKING_SPECIES = new Set<AnimalSpecies>([
+  'dog',
   'bull',
   'boar',
   'bear',
@@ -3750,6 +3807,7 @@ export function canAnimalJoinCaravan(
   species: AnimalSpecies,
   ageStage: AnimalAgeStage = 'adult',
 ): boolean {
+  if (species === 'dog') return false;
   return canAnimalBeLed(species, ageStage);
 }
 
@@ -3911,6 +3969,7 @@ export const ANIMAL_NAMEPLATE_HEIGHT_OFFSETS: Partial<Record<AnimalSpecies, numb
   hare: 0.62,
   swan: 0.92,
   wolf: 1.08,
+  dog: 0.88,
   bear: 1.42,
   polar_bear: 1.48,
   fox: 0.78,
@@ -4168,6 +4227,14 @@ const SPECIES_COLLISION_PROFILES: Partial<Record<AnimalSpecies, AnimalCollisionP
     rearOffset: -0.32,
     bodyHeight: 0.98,
     harnessClearanceZ: 0.64,
+  },
+  dog: {
+    bodyRadius: 0.26,
+    halfLength: 0.48,
+    frontOffset: 0.24,
+    rearOffset: -0.24,
+    bodyHeight: 0.86,
+    harnessClearanceZ: 0.50,
   },
   crocodile: {
     bodyRadius: 0.38,

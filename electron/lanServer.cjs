@@ -230,6 +230,7 @@ const LAN_ANIMAL_MAX_HP = {
   deer: 55,
   rabbit: 22,
   wolf: 68,
+  dog: 72,
   bear: 135,
   bird: 14,
   cow: 80,
@@ -1959,6 +1960,16 @@ class OfflineLanServer {
         delete rec.customName;
       }
     }
+    if (typeof data.companionCommand === 'string' && data.companionCommand) {
+      rec.companionCommand = data.companionCommand.slice(0, 24);
+    }
+    if (typeof data.priorCompanionCommand === 'string' && data.priorCompanionCommand) {
+      rec.priorCompanionCommand = data.priorCompanionCommand.slice(0, 24);
+    }
+    if (data.guardTargetAnimalId === null || typeof data.guardTargetAnimalId === 'string') {
+      rec.guardTargetAnimalId =
+        data.guardTargetAnimalId === null ? null : data.guardTargetAnimalId.slice(0, 64);
+    }
     this.ensureLanAnimalSeats(rec);
     this.room.tamedAnimals.set(animalId, rec);
     return rec;
@@ -3288,6 +3299,17 @@ class OfflineLanServer {
             if (tamedMount.driverPlayerId && tamedMount.driverPlayerId !== playerId) {
               continue;
             }
+            tamedMount.x = Number(delta.x) || tamedMount.x;
+            tamedMount.y = Number(delta.y) || tamedMount.y;
+            tamedMount.z = Number(delta.z) || tamedMount.z;
+            tamedMount.yaw = Number(delta.yaw) || tamedMount.yaw;
+            if (typeof delta.hp === 'number' && Number.isFinite(delta.hp)) {
+              tamedMount.hp = Math.max(0, Math.round(delta.hp));
+            }
+            if (delta.companionCommand !== undefined) tamedMount.companionCommand = delta.companionCommand;
+            if (delta.priorCompanionCommand !== undefined) tamedMount.priorCompanionCommand = delta.priorCompanionCommand;
+            if (delta.guardAnchor !== undefined) tamedMount.guardAnchor = delta.guardAnchor;
+            if (delta.guardTargetAnimalId !== undefined) tamedMount.guardTargetAnimalId = delta.guardTargetAnimalId;
           }
           const archetype = sanitizeText(delta.archetype, 48, 'default');
           const capMaxHp = resolveEntityMaxHp(kind, archetype);
@@ -4646,6 +4668,191 @@ class OfflineLanServer {
             actorId: playerId,
             serverTimestamp: now,
           }, playerId);
+          break;
+        } else if (eventName === 'DOG_COMMAND') {
+          if (player.isDead) return;
+          const rawCmd = typeof eventData.command === 'string' ? eventData.command.trim() : '';
+          const applyToAll = eventData.applyToAll === true;
+          const validBatch = rawCmd === 'follow' || rawCmd === 'sit' || rawCmd === 'stay';
+          const validSingle =
+            validBatch ||
+            rawCmd === 'guard_location' ||
+            rawCmd === 'guard_animals' ||
+            rawCmd === 'attack_target' ||
+            rawCmd === 'stop_attacking' ||
+            rawCmd === 'return_to_owner';
+          if (applyToAll) {
+            if (!validBatch) return;
+            for (const rec of (this.room.tamedAnimals || new Map()).values()) {
+              if (rec.species === 'dog' && rec.ownerPlayerId === playerId) {
+                rec.companionCommand = rawCmd;
+                rec.priorCompanionCommand = rawCmd;
+              }
+            }
+            this.broadcast('GAME_EVENT', playerId, {
+              event: 'DOG_COMMAND',
+              data: {
+                dogId: '*',
+                command: rawCmd,
+                applyToAll: true,
+                ownerPlayerId: playerId,
+              },
+              actorId: playerId,
+              serverTimestamp: now,
+            }, playerId);
+            break;
+          }
+          if (!validSingle) return;
+          const dogId = typeof eventData.dogId === 'string' ? eventData.dogId.trim().slice(0, 64) : '';
+          const rec = dogId ? this.room.tamedAnimals?.get(dogId) : null;
+          if (!rec || rec.species !== 'dog' || rec.ownershipState === 'wild' || rec.ownerPlayerId !== playerId) {
+            this.sendTo(playerId, 'ERROR', {
+              code: 'FORBIDDEN_NOT_OWNER',
+              message: 'Only the owner can command this companion dog.',
+            });
+            return;
+          }
+          if (validBatch || rawCmd === 'guard_location' || rawCmd === 'guard_animals') {
+            rec.companionCommand = rawCmd;
+            rec.priorCompanionCommand = rawCmd;
+            if (typeof eventData.guardX === 'number' && typeof eventData.guardZ === 'number') {
+              rec.guardAnchor = {
+                x: eventData.guardX,
+                y: typeof eventData.guardY === 'number' ? eventData.guardY : 0,
+                z: eventData.guardZ,
+                radius: typeof eventData.guardRadius === 'number' ? eventData.guardRadius : 12,
+              };
+            }
+            rec.guardTargetAnimalId =
+              rawCmd === 'guard_animals' && typeof eventData.guardTargetAnimalId === 'string'
+                ? eventData.guardTargetAnimalId.slice(0, 64)
+                : null;
+          } else if (rawCmd === 'attack_target') {
+            if (rec.companionCommand && rec.companionCommand !== 'attack_target' && rec.companionCommand !== 'none') {
+              rec.priorCompanionCommand = rec.companionCommand;
+            }
+            rec.companionCommand = 'attack_target';
+          } else if (rawCmd === 'stop_attacking') {
+            rec.companionCommand = rec.priorCompanionCommand || 'follow';
+          } else if (rawCmd === 'return_to_owner') {
+            rec.companionCommand = 'follow';
+            rec.priorCompanionCommand = 'follow';
+            rec.guardAnchor = null;
+            rec.guardTargetAnimalId = null;
+          }
+          this.broadcast('GAME_EVENT', playerId, {
+            event: 'DOG_COMMAND',
+            data: {
+              ...eventData,
+              dogId: rec.id,
+              command: rawCmd,
+              applyToAll: false,
+              ownerPlayerId: playerId,
+            },
+            actorId: playerId,
+            serverTimestamp: now,
+          }, playerId);
+          break;
+        } else if (eventName === 'COMPANION_COMBAT_HIT') {
+          if (playerId !== this.room.hostId) return;
+          const dogId = typeof eventData.dogId === 'string' ? eventData.dogId.trim().slice(0, 64) : '';
+          const targetKind =
+            eventData.targetKind === 'enemy' || eventData.targetKind === 'animal'
+              ? eventData.targetKind
+              : '';
+          const targetId = typeof eventData.targetId === 'string' ? eventData.targetId.trim().slice(0, 64) : '';
+          if (!dogId || !targetKind || !targetId) return;
+          const dogRec = this.room.tamedAnimals?.get(dogId);
+          if (!dogRec || dogRec.species !== 'dog' || dogRec.ownershipState === 'wild') return;
+          if (targetKind === 'animal' && this.room.tamedAnimals?.has(targetId)) {
+            return;
+          }
+          const hitX = typeof eventData.x === 'number' ? eventData.x : dogRec.x;
+          const hitY = typeof eventData.y === 'number' ? eventData.y : dogRec.y;
+          const hitZ = typeof eventData.z === 'number' ? eventData.z : dogRec.z;
+          const dogEnt = this.room.entities.get(dogId);
+          const refX = dogEnt ? dogEnt.x : dogRec.x;
+          const refZ = dogEnt ? dogEnt.z : dogRec.z;
+          if (Math.hypot(hitX - refX, hitZ - refZ) > 9.5) return;
+          const creditPlayerId =
+            dogRec.ownerPlayerId && this.room.players.has(dogRec.ownerPlayerId)
+              ? dogRec.ownerPlayerId
+              : playerId;
+          this.applyAuthoritativeDamage(
+            creditPlayerId,
+            targetKind,
+            targetId,
+            typeof eventData.archetype === 'string' ? eventData.archetype : 'default',
+            14,
+            false,
+            hitX,
+            hitY,
+            hitZ,
+            now,
+          );
+          break;
+        } else if (eventName === 'COMPANION_DAMAGED') {
+          if (playerId !== this.room.hostId) return;
+          const dogId = typeof eventData.dogId === 'string' ? eventData.dogId.trim().slice(0, 64) : '';
+          if (!dogId) return;
+          const dogRec = this.room.tamedAnimals?.get(dogId);
+          if (!dogRec || dogRec.species !== 'dog') return;
+          const maxHp = typeof eventData.maxHp === 'number' ? Math.max(1, Math.round(eventData.maxHp)) : 72;
+          const hp = typeof eventData.hp === 'number' ? Math.max(0, Math.min(maxHp, Math.round(eventData.hp))) : dogRec.hp;
+          const killed = Boolean(eventData.killed) || hp <= 0;
+          const rawDelta =
+            typeof eventData.hitDelta === 'number'
+              ? eventData.hitDelta
+              : typeof eventData.damage === 'number'
+                ? eventData.damage
+                : Math.max(1, (dogRec.hp ?? maxHp) - hp);
+          const damage = Math.max(1, Math.min(maxHp, Math.round(rawDelta)));
+          const hitX = typeof eventData.x === 'number' ? eventData.x : dogRec.x;
+          const hitY = typeof eventData.y === 'number' ? eventData.y : dogRec.y;
+          const hitZ = typeof eventData.z === 'number' ? eventData.z : dogRec.z;
+          dogRec.hp = hp;
+          const tracked = this.room.entities.get(dogId);
+          if (tracked) {
+            tracked.hp = hp;
+            tracked.isDead = killed;
+            tracked.alive = !killed;
+            if (killed) tracked.diedAtMs = now;
+          }
+          if (killed) {
+            this.room.tamedAnimals?.delete(dogId);
+          }
+          this.broadcast('GAME_EVENT', playerId, {
+            event: 'ANIMAL_DAMAGED',
+            data: {
+              targetId: dogId,
+              archetype: 'dog',
+              attackerId: '',
+              damage,
+              hp,
+              maxHp,
+              isCrit: false,
+              x: hitX,
+              y: hitY,
+              z: hitZ,
+            },
+            actorId: playerId,
+            serverTimestamp: now,
+          });
+          if (killed) {
+            this.broadcast('GAME_EVENT', playerId, {
+              event: 'ANIMAL_DIED',
+              data: {
+                targetId: dogId,
+                archetype: 'dog',
+                killerId: '',
+                x: hitX,
+                y: hitY,
+                z: hitZ,
+              },
+              actorId: playerId,
+              serverTimestamp: now,
+            });
+          }
           break;
         }
 

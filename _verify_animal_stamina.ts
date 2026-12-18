@@ -31,7 +31,7 @@ function runDefinitionEnduranceChecks(): void {
   );
 
   const species = getAllAnimalSpeciesList();
-  assert.equal(species.length, 48, `Expected 48 species, got ${species.length}`);
+  assert.equal(species.length, 49, `Expected 49 species, got ${species.length}`);
 
   for (const sp of species) {
     const def = ANIMAL_DEFINITIONS[sp];

@@ -745,6 +745,7 @@ export function resolveAnimalAnimationState(
 
   if (inWater || behaviorState === 'swim') return 'SWIM';
   if (behaviorState === 'sleep') return 'SLEEP';
+  if (behaviorState === 'sit') return 'SIT';
   if (behaviorState === 'drink') return speed > 0.35 ? 'WALK' : 'DRINK';
 
   if (behaviorState === 'eat') {
