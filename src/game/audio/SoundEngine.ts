@@ -1317,7 +1317,7 @@ export class SoundEngine {
     if (cueId.startsWith('wildlife_')) return 480;
     if (cueId === 'animal_eat') return 520;
     if (cueId === 'animal_horse_snort' || cueId === 'animal_donkey_breath') return 650;
-    if (cueId === 'animal_horse_gallop') return 160;
+    if (cueId === 'animal_horse_gallop') return 280;
     if (cueId === 'animal_hoof_step') return 110;
     if (cueId === 'animal_walk' || cueId === 'animal_run' || cueId === 'animal_land') return 300;
     if (cueId === 'chest_open' || cueId === 'door_open' || cueId === 'door_close') return 320;
@@ -1815,10 +1815,10 @@ export class SoundEngine {
         water: 0.92,
       };
       const isRun = gait !== 'walk';
-      this.playCue('animal_horse_gallop', {
+      this.playCue('animal_hoof_step', {
         position: pos,
-        intensity: (isRun ? 0.9 : 0.72) * camelSurfaceGain[surface] * volScale,
-        pitchScale: (isRun ? 0.88 : 0.8) * camelSurfacePitch[surface],
+        intensity: (isRun ? 0.92 : 0.76) * camelSurfaceGain[surface] * volScale,
+        pitchScale: (isRun ? 0.9 : 0.8) * camelSurfacePitch[surface],
         cooldownKey: `animal_camel_step:${keySuffix}`,
       });
       return;

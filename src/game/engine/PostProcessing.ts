@@ -7,8 +7,14 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
 import type {
   AntiAliasingMode,
+  ConcreteQualityTier,
   PostProcessingTier,
 } from './GraphicsQualityManager';
+import {
+  MotionBlurController,
+  MotionBlurShader,
+  type MotionBlurUpdateInput,
+} from './MotionBlur';
 import {
   drainWebGLErrors,
   formatWebGLError,
@@ -47,8 +53,10 @@ export class PostProcessingPipeline {
   private renderTarget: THREE.WebGLRenderTarget | null = null;
   private renderPass: RenderPass | null = null;
   private bloomPass: UnrealBloomPass | null = null;
+  private motionBlurPass: ShaderPass | null = null;
   private outputPass: OutputPass | null = null;
   private fxaaPass: ShaderPass | null = null;
+  private readonly motionBlur = new MotionBlurController();
 
   private postTier: PostProcessingTier = 'high';
   private aaMode: AntiAliasingMode = 'fxaa';
@@ -197,6 +205,10 @@ export class PostProcessingPipeline {
       );
       this.composer.addPass(this.bloomPass);
 
+      this.motionBlurPass = new ShaderPass(MotionBlurShader);
+      this.motionBlurPass.enabled = false;
+      this.composer.addPass(this.motionBlurPass);
+
       this.outputPass = new OutputPass();
       this.composer.addPass(this.outputPass);
 
@@ -247,6 +259,11 @@ export class PostProcessingPipeline {
       // ignore
     }
     try {
+      this.motionBlurPass?.dispose();
+    } catch {
+      // ignore
+    }
+    try {
       this.outputPass?.dispose();
     } catch {
       // ignore
@@ -270,8 +287,10 @@ export class PostProcessingPipeline {
     this.renderTarget = null;
     this.renderPass = null;
     this.bloomPass = null;
+    this.motionBlurPass = null;
     this.outputPass = null;
     this.fxaaPass = null;
+    this.motionBlur.reset();
   }
 
   private createRenderTarget(
@@ -373,8 +392,25 @@ export class PostProcessingPipeline {
     this.updateFxaaResolution();
   }
 
+  public setMotionBlurTier(
+    effectiveTier: ConcreteQualityTier,
+    hardwareAllowsUltra: boolean,
+  ): void {
+    const cfg = this.motionBlur.setTier(effectiveTier, hardwareAllowsUltra);
+    if (this.motionBlurPass && !cfg.enabled) {
+      this.motionBlurPass.enabled = false;
+    }
+  }
+
+  public isMotionBlurActive(): boolean {
+    return Boolean(this.motionBlurPass?.enabled && this.motionBlur.isActiveOnLastFrame());
+  }
+
   private syncPassStates(): void {
     if (this.bloomPass) this.bloomPass.enabled = this.postTier !== 'off';
+    if (this.motionBlurPass && !this.motionBlur.getConfig().enabled) {
+      this.motionBlurPass.enabled = false;
+    }
     if (this.fxaaPass) this.fxaaPass.enabled = this.aaMode === 'fxaa';
     if (this.outputPass) this.outputPass.enabled = true;
   }
@@ -398,13 +434,30 @@ export class PostProcessingPipeline {
     }
   }
 
-  public update(nightFactor: number, lightningFlash: number): void {
-    if (this.runtimeBypassed || !this.bloomPass || !this.bloomPass.enabled) return;
-    const tierScale =
-      this.postTier === 'low' ? 0.72 : this.postTier === 'medium' ? 0.88 : 1.0;
-    this.bloomPass.strength =
-      (0.2 + nightFactor * 0.12 + lightningFlash * 0.24) * tierScale;
-    this.bloomPass.threshold = THREE.MathUtils.lerp(0.92, 0.82, nightFactor);
+  public update(
+    nightFactor: number,
+    lightningFlash: number,
+    motionInput?: MotionBlurUpdateInput,
+  ): void {
+    if (this.runtimeBypassed) return;
+    if (this.bloomPass && this.bloomPass.enabled) {
+      const tierScale =
+        this.postTier === 'low' ? 0.72 : this.postTier === 'medium' ? 0.88 : 1.0;
+      this.bloomPass.strength =
+        (0.2 + nightFactor * 0.12 + lightningFlash * 0.24) * tierScale;
+      this.bloomPass.threshold = THREE.MathUtils.lerp(0.92, 0.82, nightFactor);
+    }
+    if (this.motionBlurPass) {
+      if (motionInput) {
+        this.motionBlurPass.enabled = this.motionBlur.updatePassUniforms(
+          this.motionBlurPass.material.uniforms,
+          motionInput,
+        );
+      } else {
+        this.motionBlur.reset();
+        this.motionBlurPass.enabled = false;
+      }
+    }
   }
 
   public render(): void {

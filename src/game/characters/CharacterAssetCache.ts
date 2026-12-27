@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { applySubsurfaceScattering } from '../world/SubsurfaceScattering';
 import {
   createSharedSurfaceBumpTexture,
   createStylizedFaceTexture,
@@ -180,6 +181,9 @@ export function acquireCharacterMaterials(
       emissiveIntensity: 0.38,
     }),
   };
+
+  applySubsurfaceScattering(materials.skinMat, 'skin', 1.0);
+  applySubsurfaceScattering(materials.faceMat, 'skin', 0.9);
 
   paletteCache.set(spec.id, { materials, faceMap, refCount: 1 });
   return materials;

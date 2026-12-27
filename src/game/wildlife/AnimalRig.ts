@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { applySubsurfaceScattering } from '../world/SubsurfaceScattering';
 import {
   buildAnimalLodGeometry,
   buildBearGeometries,
@@ -406,8 +407,11 @@ export function createWildlifeSharedAssets(
     createFishScalePatternTexture(0x3a6e7c, 0xcfdadd, 0xe0b24e),
   ];
 
-  const furMat = (color: number, roughness = 0.86) =>
-    new THREE.MeshStandardMaterial({ color, bumpMap: furBumpTex, bumpScale: 0.015, roughness, metalness: 0.02 });
+  const furMat = (color: number, roughness = 0.86) => {
+    const mat = new THREE.MeshStandardMaterial({ color, bumpMap: furBumpTex, bumpScale: 0.015, roughness, metalness: 0.02 });
+    applySubsurfaceScattering(mat, 'fur', 0.9);
+    return mat;
+  };
   const scaleMat = (color: number, map?: THREE.DataTexture) =>
     new THREE.MeshStandardMaterial({
       color: map ? 0xffffff : color,
@@ -444,6 +448,7 @@ export function createWildlifeSharedAssets(
     new THREE.MeshStandardMaterial({ color: 0x8e6b4a, roughness: 0.88, metalness: 0.0 }),
     new THREE.MeshStandardMaterial({ color: 0xd9dce0, roughness: 0.9, metalness: 0.0 }),
   ];
+  rabbitEarMats.forEach((m) => applySubsurfaceScattering(m, 'ear', 1.0));
   const rabbitTailMat = new THREE.MeshStandardMaterial({ color: 0xf4f2eb, roughness: 0.94, metalness: 0.0 });
 
   const wolfCoatMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [

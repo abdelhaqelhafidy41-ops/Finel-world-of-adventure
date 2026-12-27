@@ -143,6 +143,8 @@ export class WeatherEffects {
           float alpha = uOpacity * vEdgeFade * tipFade;
           if (alpha < 0.01) discard;
           gl_FragColor = vec4(uColor, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
     });
@@ -226,6 +228,8 @@ export class WeatherEffects {
           float alpha = ring * fade * uOpacity * vDistFade;
           if (alpha < 0.01) discard;
           gl_FragColor = vec4(uColor, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
     });
@@ -308,6 +312,8 @@ export class WeatherEffects {
           float alpha = puff * puff * uOpacity * vFade;
           if (alpha < 0.005) discard;
           gl_FragColor = vec4(uColor, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
     });

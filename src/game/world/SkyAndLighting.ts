@@ -1,11 +1,19 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { WeatherSnapshot } from './WeatherManager';
 import type { ResolvedGraphicsProfile } from '../engine/GraphicsQualityManager';
 import {
   drainWebGLErrors,
   probeWebGLRenderCapabilities,
 } from '../engine/WebGLCapabilityProber';
+import {
+  applySubsurfaceGraphicsTier,
+  updateSubsurfaceLighting,
+} from './SubsurfaceScattering';
+import {
+  applyVolumetricFogTier,
+  updateVolumetricFog,
+  VolumetricFogLayers,
+} from './VolumetricFog';
 
 export interface SkyLightingRig {
   sunLight: THREE.DirectionalLight;
@@ -300,6 +308,12 @@ const _overcastTopTmp = new THREE.Color();
 const _overcastHorizonTmp = new THREE.Color();
 const _lightningTint = new THREE.Color(0xdbe8ff);
 const _cloudOffset = new THREE.Vector2();
+const _shadowFwd = new THREE.Vector3();
+const _shadowRight = new THREE.Vector3();
+const _shadowUp = new THREE.Vector3();
+const _shadowWorldUp = new THREE.Vector3(0, 1, 0);
+const _shadowAltUp = new THREE.Vector3(0, 0, 1);
+const _shadowTargetSnapped = new THREE.Vector3();
 
 function createMoonTexture(): THREE.CanvasTexture {
   const size = 128;
@@ -433,6 +447,8 @@ function createStarField(starCount = 1600): {
         float core = smoothstep(0.5, 0.06, d);
         float alpha = core * uOpacity * vTwinkle * vHorizonFade;
         gl_FragColor = vec4(vColor, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -453,7 +469,7 @@ export function createSkyAndLighting(
 
   const sunOffset = new THREE.Vector3(62, 86, 48);
 
-  // 1. Studio / Sky PMREM environment reflection for realistic PBR response
+  // 1. Prefiltered Outdoor Sky HDRI environment for realistic PBR ambient illumination & reflections
   // Only generate PMREM if the WebGL driver supports half-float FBOs and half-float mipmaps;
   // otherwise Android GPUs emit GL_INVALID_OPERATION on glGenerateMipmap and leave a black envMap.
   const caps = probeWebGLRenderCapabilities(renderer);
@@ -461,10 +477,64 @@ export function createSkyAndLighting(
     !isSoftwareGl && caps.halfFloatRenderable && caps.halfFloatMipmapSupported;
   let envTarget: THREE.WebGLRenderTarget | null = null;
   let reflectionsEnabled = false;
+  let envQualityScale = 0.9;
+  let lastBaseEnvIntensity = 0.56;
+  let lastDayLum = 0.94;
+  let lastLightAtten = 1.0;
+  let lastFlash = 0.0;
   if (canUsePmrem) {
     const gl = renderer.getContext?.();
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const envScene = new RoomEnvironment();
+    const envScene = new THREE.Scene();
+    const hdriGeo = new THREE.SphereGeometry(20, 24, 16);
+    const hdriMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      toneMapped: false,
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vDir;
+        void main() {
+          vec3 dir = normalize(vDir);
+          float up = clamp(dir.y, 0.0, 1.0);
+          float down = clamp(-dir.y, 0.0, 1.0);
+
+          // Linear-HDR outdoor sky gradient (crisp sky zenith -> soft atmospheric horizon)
+          vec3 horizonSky = vec3(0.76, 0.85, 0.94);
+          vec3 midSky = vec3(0.36, 0.58, 0.88);
+          vec3 zenithSky = vec3(0.16, 0.36, 0.72);
+          vec3 skyCol = mix(horizonSky, midSky, smoothstep(0.0, 0.38, up));
+          skyCol = mix(skyCol, zenithSky, smoothstep(0.32, 0.95, up));
+
+          // Muted outdoor earth/foliage ground bounce (replaces indoor studio floor panels)
+          vec3 horizonGround = vec3(0.28, 0.27, 0.21);
+          vec3 nadirGround = vec3(0.10, 0.11, 0.08);
+          vec3 groundCol = mix(horizonGround, nadirGround, smoothstep(0.0, 0.65, down));
+
+          vec3 col = mix(groundCol, skyCol, smoothstep(-0.08, 0.10, dir.y));
+
+          // Soft directional solar HDR lobe along +X (rotated at runtime to match sun/moon azimuth)
+          vec3 sunLobeDir = normalize(vec3(1.0, 0.52, 0.0));
+          float sDot = max(dot(dir, sunLobeDir), 0.0);
+          col += vec3(1.05, 0.92, 0.72) * pow(sDot, 5.0) * 0.42;
+          col += vec3(1.85, 1.65, 1.32) * pow(sDot, 48.0) * 0.85;
+
+          // Subtle opposite cool sky fill
+          vec3 coolLobeDir = normalize(vec3(-1.0, 0.28, 0.0));
+          float cDot = max(dot(dir, coolLobeDir), 0.0);
+          col += vec3(0.22, 0.36, 0.58) * pow(cDot, 3.0) * 0.18;
+
+          gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(3.2)), 1.0);
+        }
+      `,
+    });
+    envScene.add(new THREE.Mesh(hdriGeo, hdriMat));
     try {
       drainWebGLErrors(gl);
       const generated = pmremGenerator.fromScene(envScene, 0.04);
@@ -483,18 +553,33 @@ export function createSkyAndLighting(
       drainWebGLErrors(gl);
       console.warn('[SkyAndLighting] PMREMGenerator failed; disabling environment reflections cleanly:', pmremErr);
     } finally {
-      envScene.dispose();
+      hdriGeo.dispose();
+      hdriMat.dispose();
       pmremGenerator.dispose();
     }
   }
+  const updateEnvIntensity = () => {
+    if (!reflectionsEnabled || !envTarget) {
+      scene.environmentIntensity = 0;
+      return;
+    }
+    const nightEnvClamp = THREE.MathUtils.lerp(0.68, 1.0, lastDayLum);
+    scene.environmentIntensity =
+      lastBaseEnvIntensity *
+      envQualityScale *
+      (0.52 + lastLightAtten * 0.48) *
+      nightEnvClamp +
+      lastFlash * 0.28 * envQualityScale;
+  };
   scene.environment = reflectionsEnabled && envTarget ? envTarget.texture : null;
-  scene.environmentIntensity = reflectionsEnabled && envTarget ? 0.56 : 0;
+  updateEnvIntensity();
 
   // 2. Horizon-matched atmospheric fog
   const horizonColor = new THREE.Color(0xc5dce8);
   const fog = new THREE.FogExp2(0xc5dce8, 0.0022);
   scene.background = horizonColor;
   scene.fog = fog;
+  const volumetricFogLayers = new VolumetricFogLayers(scene);
 
   // 3. Procedural atmospheric scattering sky dome with Mie halo, volumetric cloud shading & night Milky Way
   const skyGeo = new THREE.SphereGeometry(680, 36, 24);
@@ -664,6 +749,8 @@ export function createSkyAndLighting(
         col += vec3(0.48, 0.62, 0.88) * uLightningFlash * 0.3;
 
         gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -729,6 +816,26 @@ export function createSkyAndLighting(
   let cloudTravelX = 0;
   let cloudTravelY = 0;
   let lastCloudElapsed = 0;
+  let activeShadowTexelWorld = (shadowBounds * 2) / 1536;
+  let shadowSoftMin = 1.85;
+  let shadowSoftMax = 3.05;
+  let shadowSoftActive = !isSoftwareGl;
+  let lastSunVis = 1.0;
+  let lastCloudCov = 0.22;
+
+  const updateShadowRadius = (sunVis: number, cloudCov: number) => {
+    if (!shadowSoftActive) {
+      sunLight.shadow.radius = 1.0;
+      return;
+    }
+    const baseR = THREE.MathUtils.lerp(shadowSoftMax - 0.55, shadowSoftMin, sunVis);
+    const cloudSoft = cloudCov * 0.75;
+    sunLight.shadow.radius = THREE.MathUtils.clamp(
+      baseR + cloudSoft,
+      shadowSoftMin,
+      shadowSoftMax,
+    );
+  };
 
   const updateTimeOfDay = (
     worldHours: number,
@@ -823,10 +930,11 @@ export function createSkyAndLighting(
     fillLight.color.copy(a.fillColor).lerp(b.fillColor, t);
     fillLight.intensity =
       THREE.MathUtils.lerp(a.fillIntensity, b.fillIntensity, t) * (0.6 + lightAtten * 0.4);
-    scene.environmentIntensity = reflectionsEnabled
-      ? THREE.MathUtils.lerp(a.envIntensity, b.envIntensity, t) * (0.55 + lightAtten * 0.45) +
-        flash * 0.35
-      : 0;
+    lastBaseEnvIntensity = THREE.MathUtils.lerp(a.envIntensity, b.envIntensity, t);
+    lastDayLum = dayLum;
+    lastLightAtten = lightAtten;
+    lastFlash = flash;
+    updateEnvIntensity();
 
     const orbitAngle = ((h - 6.0) / 24.0) * Math.PI * 2;
     const tiltZ = 0.34;
@@ -889,10 +997,30 @@ export function createSkyAndLighting(
       -_activeLightDir.z * 48,
     );
 
+    // Align prefiltered outdoor HDRI directional lobe with active sun/moon azimuth
+    if (reflectionsEnabled && scene.environmentRotation) {
+      scene.environmentRotation.y = -Math.atan2(_activeLightDir.z, _activeLightDir.x);
+    }
+
+    // Drive shared Subsurface Scattering uniforms (strictly attenuated at night)
+    updateSubsurfaceLighting(_activeLightDir, sunLight.color, dayLum, lightAtten);
+    // Drive shared Volumetric Fog uniforms from existing day/night & weather state
+    updateVolumetricFog(
+      elapsed,
+      horizonColor,
+      fog.density,
+      _activeLightDir,
+      sunLight.color,
+      dayLum,
+      weather,
+    );
+
     const shadowDark = THREE.MathUtils.lerp(a.shadowDarkness, b.shadowDarkness, t);
     const handoffFade = THREE.MathUtils.smoothstep(Math.abs(sunInt - moonInt), 0.0, 0.16);
     sunLight.shadow.intensity = shadowDark * handoffFade * (0.25 + lightAtten * 0.75);
-    sunLight.shadow.radius = THREE.MathUtils.lerp(3.4, 2.0, sunVis) + cloudCov * 1.4;
+    lastSunVis = sunVis;
+    lastCloudCov = cloudCov;
+    updateShadowRadius(sunVis, cloudCov);
 
     const lightDist = 112;
     sunOffset.set(
@@ -903,15 +1031,32 @@ export function createSkyAndLighting(
   };
 
   const updateSunFollow = (playerPos: THREE.Vector3) => {
-    const snapX = Math.round(playerPos.x * 2) * 0.5;
-    const snapZ = Math.round(playerPos.z * 2) * 0.5;
-    sunLight.target.position.set(snapX, playerPos.y, snapZ);
-    sunLight.position.set(
-      snapX + sunOffset.x,
-      playerPos.y + sunOffset.y,
-      snapZ + sunOffset.z,
-    );
+    // Snap shadow target in light-view orthonormal space to exact shadow-map texel steps
+    // to prevent sub-texel swimming/shimmering during camera & player movement.
+    const texel = Math.max(0.01, activeShadowTexelWorld);
+    _shadowFwd.copy(sunOffset);
+    if (_shadowFwd.lengthSq() > 0.0001) {
+      _shadowFwd.normalize();
+      const upRef = Math.abs(_shadowFwd.y) > 0.98 ? _shadowAltUp : _shadowWorldUp;
+      _shadowRight.crossVectors(upRef, _shadowFwd).normalize();
+      _shadowUp.crossVectors(_shadowFwd, _shadowRight).normalize();
+
+      const r = Math.round(playerPos.dot(_shadowRight) / texel) * texel;
+      const u = Math.round(playerPos.dot(_shadowUp) / texel) * texel;
+      const f = Math.round(playerPos.dot(_shadowFwd) / texel) * texel;
+      _shadowTargetSnapped
+        .set(0, 0, 0)
+        .addScaledVector(_shadowRight, r)
+        .addScaledVector(_shadowUp, u)
+        .addScaledVector(_shadowFwd, f);
+    } else {
+      _shadowTargetSnapped.copy(playerPos);
+    }
+
+    sunLight.target.position.copy(_shadowTargetSnapped);
+    sunLight.position.copy(_shadowTargetSnapped).add(sunOffset);
     skyGroup.position.set(playerPos.x, 0, playerPos.z);
+    volumetricFogLayers.followPlayer(playerPos);
   };
 
   const applyGraphicsProfile = (
@@ -923,10 +1068,19 @@ export function createSkyAndLighting(
     fillLight.visible = profile.fillLightEnabled;
 
     reflectionsEnabled = Boolean(profile.reflectionsEnabled && envTarget);
+    envQualityScale =
+      !reflectionsEnabled
+        ? 0.0
+        : profile.effectiveTier === 'medium'
+          ? 0.65
+          : profile.effectiveTier === 'ultra'
+            ? 1.0
+            : 0.9;
     scene.environment = reflectionsEnabled && envTarget ? envTarget.texture : null;
-    if (!reflectionsEnabled) {
-      scene.environmentIntensity = 0;
-    }
+    updateEnvIntensity();
+    applySubsurfaceGraphicsTier(profile.effectiveTier);
+    applyVolumetricFogTier(profile.effectiveTier);
+    volumetricFogLayers.syncVisibility();
 
     const shadowOn = profile.shadowEnabled;
     if (targetRenderer.shadowMap.enabled !== shadowOn) {
@@ -942,6 +1096,7 @@ export function createSkyAndLighting(
     }
 
     sunLight.castShadow = shadowOn;
+    shadowSoftActive = shadowOn && !profile.shadowBasicFilter;
     if (shadowOn && profile.shadowMapSize > 0) {
       if (
         sunLight.shadow.mapSize.width !== profile.shadowMapSize ||
@@ -961,7 +1116,28 @@ export function createSkyAndLighting(
         sunLight.shadow.camera.bottom = -b;
         sunLight.shadow.camera.updateProjectionMatrix();
       }
+
+      // Calibrate light-space texel size, bias, normalBias, and soft penumbra per tier
+      const texelWorld = (profile.shadowBounds * 2) / profile.shadowMapSize;
+      activeShadowTexelWorld = texelWorld;
+      sunLight.shadow.normalBias = THREE.MathUtils.clamp(texelWorld * 0.42, 0.018, 0.044);
+      sunLight.shadow.bias = -THREE.MathUtils.clamp(texelWorld * 0.0052, 0.00022, 0.00055);
+
+      if (profile.shadowBasicFilter) {
+        shadowSoftMin = 1.0;
+        shadowSoftMax = 1.0;
+      } else if (profile.effectiveTier === 'medium' || profile.shadowQuality === 'medium') {
+        shadowSoftMin = 1.45;
+        shadowSoftMax = 2.35;
+      } else if (profile.effectiveTier === 'ultra') {
+        shadowSoftMin = 2.15;
+        shadowSoftMax = 3.45;
+      } else {
+        shadowSoftMin = 1.85;
+        shadowSoftMax = 3.05;
+      }
     }
+    updateShadowRadius(lastSunVis, lastCloudCov);
   };
 
   updateTimeOfDay(8.5, 0);
@@ -989,6 +1165,7 @@ export function createSkyAndLighting(
       moonTex.dispose();
       stars.geometry.dispose();
       stars.material.dispose();
+      volumetricFogLayers.dispose();
       envTarget?.dispose();
     },
   };

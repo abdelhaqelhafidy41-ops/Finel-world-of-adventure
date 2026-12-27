@@ -171,7 +171,13 @@ import {
 } from '../world/WeatherManager';
 import { WeatherEffects } from '../world/WeatherEffects';
 import { AtmosphericParticles } from '../world/AtmosphericParticles';
+import {
+  ParticleSystem,
+  type ParticleKind,
+  type SmokeEmitterSource,
+} from '../world/ParticleSystem';
 import { PostProcessingPipeline } from './PostProcessing';
+import { applySandSimTier, triggerSandDisturbance } from '../world/SandSimulation';
 import { drainWebGLErrors, formatWebGLError } from './WebGLCapabilityProber';
 import {
   MapManager,
@@ -357,14 +363,6 @@ export interface EngineCallbacks {
   onFarmOrVillageStateChange?: () => void;
 }
 
-interface DustParticle {
-  pos: THREE.Vector3;
-  vel: THREE.Vector3;
-  scale: number;
-  life: number;
-  maxLife: number;
-}
-
 export class GameEngine {
   private readonly container: HTMLElement;
   private readonly callbacks: EngineCallbacks;
@@ -379,6 +377,7 @@ export class GameEngine {
   private weatherEffects!: WeatherEffects;
   private atmosphericParticles!: AtmosphericParticles;
   private postProcessing: PostProcessingPipeline | null = null;
+  private lastFrameDt = 0;
   private world!: WorldManager;
   private player!: PlayerCharacter;
   private cameraRig!: ThirdPersonCamera;
@@ -469,11 +468,9 @@ export class GameEngine {
   private sleepTimer = 0;
   private readonly SLEEP_DURATION_SEC = 5.0;
 
-  private dustPool: DustParticle[] = [];
-  private dustMesh!: THREE.InstancedMesh;
-  private readonly dustDummy = new THREE.Object3D();
-  private dustGeo!: THREE.SphereGeometry;
-  private dustMat!: THREE.MeshBasicMaterial;
+  private particleSystem!: ParticleSystem;
+  private readonly smokeSourcesScratch: SmokeEmitterSource[] = [];
+  private smokeRefreshTimer = 0;
   private readonly _mergedCollidersScratch: WorldCollider[] = [];
   private readonly queryCollidersCb = (x: number, z: number): WorldCollider[] => {
     const base = this.world.queryCollidersNear(x, z);
@@ -2523,6 +2520,21 @@ export class GameEngine {
           this.postProcessing.update(
             this.timeManager.getNightFactor(),
             weatherSnap.lightningFlash,
+            this.controller
+              ? {
+                  camera: this.camera,
+                  dt: this.lastFrameDt,
+                  active:
+                    this.phase === 'playing' &&
+                    !this.modalOpen &&
+                    !this.isSleeping &&
+                    this.lastFrameDt > 0,
+                  reducedMotion: this.reducedMotionEnabled,
+                  playerSpeed: this.controller.getHorizontalSpeed(),
+                  isSprinting: this.controller.isSprinting(),
+                  perspective: this.getCameraPerspective(),
+                }
+              : undefined,
           );
           this.postProcessing.render();
           if (this.postProcessing.isRuntimeBypassed()) {
@@ -2797,7 +2809,7 @@ export class GameEngine {
 
         this.renderer.outputColorSpace = THREE.SRGBColorSpace;
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        this.renderer.toneMappingExposure = 1.08;
+        this.renderer.toneMappingExposure = 1.0;
         this.renderer.setClearColor(0x88b4d6, 1);
 
         const initMetrics = measureContainerViewport(this.container);
@@ -2882,6 +2894,15 @@ export class GameEngine {
         this.skyRig = createSkyAndLighting(this.scene, this.renderer, this.isSoftwareGl);
         this.weatherEffects = new WeatherEffects(this.scene);
         this.atmosphericParticles = new AtmosphericParticles(this.scene);
+        this.atmosphericParticles.setQualityTier(
+          initialProfile.effectiveTier,
+          initialProfile.particleScale,
+        );
+        this.particleSystem = new ParticleSystem(this.scene);
+        this.particleSystem.setQualityTier(
+          initialProfile.effectiveTier,
+          initialProfile.particleScale,
+        );
         this.recordCheckpoint('Step 2: Creating 3D scene & lighting', 'SUCCESS');
         this.patchStartupDiagnostics({
           scene: 'READY',
@@ -2944,6 +2965,14 @@ export class GameEngine {
               activeProfile.pixelRatio,
               activeProfile.postProcessing,
               activeProfile.antiAliasing,
+            );
+            this.postProcessing.setMotionBlurTier(
+              activeProfile.effectiveTier,
+              this.hardwareAllowsUltraMotionBlur(),
+            );
+            applySandSimTier(
+              activeProfile.effectiveTier,
+              this.hardwareAllowsUltraMotionBlur(),
             );
             if (this.postProcessing.isRuntimeBypassed()) {
               this.postProcessingDisabled = true;
@@ -3025,18 +3054,40 @@ export class GameEngine {
             this.sound.playLand(strength, surface);
             if (!inWater) {
               this.spawnDustBurst(pos.x, pos.y, pos.z, 6);
+              if (surface === 'sand') {
+                triggerSandDisturbance(pos.x, pos.y, pos.z, Math.min(1, 0.55 + strength * 0.45));
+              }
             }
           },
           onFootstep: (mode, inWater) => {
+            const px = this.controller.position.x;
+            const py = this.controller.position.y;
+            const pz = this.controller.position.z;
             const surface = this.world
-              ? this.world.detectFootstepSurfaceAt(
-                  this.controller.position.x,
-                  this.controller.position.y,
-                  this.controller.position.z,
-                  Boolean(inWater),
-                )
+              ? this.world.detectFootstepSurfaceAt(px, py, pz, Boolean(inWater))
               : 'grass';
             this.sound.playFootstepSurface(mode, surface);
+            if (!inWater) {
+              const stepIntensity =
+                mode === 'sprinting'
+                  ? 0.92
+                  : mode === 'running'
+                    ? 0.68
+                    : mode === 'walking'
+                      ? 0.42
+                      : 0.25;
+              this.particleSystem?.spawnFootstepPuff(
+                px,
+                py,
+                pz,
+                surface,
+                stepIntensity,
+                false,
+              );
+              if (surface === 'sand') {
+                triggerSandDisturbance(px, py, pz, stepIntensity);
+              }
+            }
           },
           onAttack: (pos, yaw) => {
             if (this.isSleeping) return;
@@ -3082,7 +3133,6 @@ export class GameEngine {
           },
         });
 
-        this.initDustPool();
         this.controller.reset(safeSpawn.x, safeSpawn.z);
         this.ensureFinitePlayerAndCamera();
         this.recordCheckpoint('Step 4: Creating player character', 'SUCCESS');
@@ -3552,9 +3602,7 @@ export class GameEngine {
     this.weatherEffects?.dispose();
     this.skyRig?.dispose();
     this.textures?.dispose();
-    this.dustGeo?.dispose();
-    this.dustMat?.dispose();
-    this.dustMesh?.removeFromParent();
+    this.particleSystem?.dispose();
     this.postProcessing?.dispose();
     this.postProcessing = null;
     this.renderer?.dispose();
@@ -3574,10 +3622,9 @@ export class GameEngine {
     this.weatherEffects = undefined as unknown as WeatherEffects;
     this.skyRig = undefined as unknown as SkyLightingRig;
     this.textures = undefined as unknown as ProceduralTextureSet;
-    this.dustGeo = undefined as unknown as THREE.SphereGeometry;
-    this.dustMat = undefined as unknown as THREE.MeshBasicMaterial;
-    this.dustMesh = undefined as unknown as THREE.InstancedMesh;
-    this.dustPool = [];
+    this.particleSystem = undefined as unknown as ParticleSystem;
+    this.smokeSourcesScratch.length = 0;
+    this.smokeRefreshTimer = 0;
     this.renderer = undefined as unknown as THREE.WebGLRenderer;
     this.scene = undefined as unknown as THREE.Scene;
     this.camera = undefined as unknown as THREE.PerspectiveCamera;
@@ -3606,92 +3653,76 @@ export class GameEngine {
     return new Promise((resolve) => window.setTimeout(resolve, 25));
   }
 
-  private initDustPool(): void {
-    this.dustGeo = new THREE.SphereGeometry(0.14, 6, 5);
-    this.dustMat = new THREE.MeshBasicMaterial({
-      color: 0xd9d2be,
-      transparent: true,
-      opacity: 0.45,
-      depthWrite: false,
+  private spawnDustBurst(
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    kindOverride?: ParticleKind,
+  ): void {
+    if (!this.particleSystem) return;
+
+    let kind: ParticleKind = kindOverride ?? 'dust';
+    let colorHex: number | undefined;
+    let addImpactChips = count >= 6;
+    let addLeaves = false;
+
+    if (!kindOverride && this.world) {
+      const surface = this.world.detectFootstepSurfaceAt(x, y, z, false);
+      if (surface === 'sand') {
+        kind = 'sand';
+      } else if (surface === 'snow') {
+        kind = 'snow';
+        addImpactChips = false;
+      } else if (surface === 'dirt') {
+        kind = 'dust';
+        colorHex = 0xa68964;
+      } else if (surface === 'stone') {
+        kind = 'dust';
+        colorHex = 0xc1bfb8;
+        addImpactChips = count >= 4;
+      } else if (surface === 'grass') {
+        kind = 'dust';
+        colorHex = 0xb4b18f;
+        const biome = getBiomeAt(x, z);
+        addLeaves = (biome === 'Forest' || biome === 'Plains') && count >= 5;
+      } else if (surface === 'water') {
+        return;
+      }
+    }
+
+    this.particleSystem.spawnBurst(x, y, z, count, kind, {
+      colorHex,
+      addImpactChips,
+      addLeaves,
     });
-    const maxDust = 18;
-    this.dustMesh = new THREE.InstancedMesh(this.dustGeo, this.dustMat, maxDust);
-    this.dustMesh.count = 0;
-    this.dustMesh.visible = false;
-    this.dustMesh.frustumCulled = false;
-    this.dustMesh.matrixAutoUpdate = false;
-    this.dustMesh.updateMatrix();
-    this.scene.add(this.dustMesh);
-    for (let i = 0; i < maxDust; i++) {
-      this.dustPool.push({
-        pos: new THREE.Vector3(),
-        vel: new THREE.Vector3(),
-        scale: 1,
-        life: 0,
-        maxLife: 0.45,
-      });
-    }
-  }
-
-  private syncDustInstances(): void {
-    if (!this.dustMesh) return;
-    let active = 0;
-    const dummy = this.dustDummy;
-    for (let i = 0; i < this.dustPool.length; i++) {
-      const p = this.dustPool[i];
-      if (p.life > 0) {
-        dummy.position.copy(p.pos);
-        dummy.scale.setScalar(p.scale);
-        dummy.updateMatrix();
-        this.dustMesh.setMatrixAt(active++, dummy.matrix);
-      }
-    }
-    this.dustMesh.count = active;
-    this.dustMesh.visible = active > 0;
-    if (active > 0) {
-      this.dustMesh.instanceMatrix.needsUpdate = true;
-    }
-  }
-
-  private spawnDustBurst(x: number, y: number, z: number, count: number): void {
-    const scaledCount =
-      this.particleScale <= 0.25 ? 1 : Math.max(1, Math.round(count * this.particleScale));
-    let spawned = 0;
-    for (const p of this.dustPool) {
-      if (p.life <= 0) {
-        const angle = Math.random() * Math.PI * 2;
-        const spd = 1.2 + Math.random() * 2.2;
-        p.pos.set(x, y + 0.1, z);
-        p.scale = 0.7 + Math.random() * 0.7;
-        p.vel.set(Math.cos(angle) * spd, 0.8 + Math.random() * 1.1, Math.sin(angle) * spd);
-        p.maxLife = 0.35 + Math.random() * 0.25;
-        p.life = p.maxLife;
-        spawned++;
-        if (spawned >= scaledCount) break;
-      }
-    }
-    if (spawned > 0) {
-      this.syncDustInstances();
-    }
   }
 
   private updateDust(dt: number): void {
-    let anyActive = false;
-    for (let i = 0; i < this.dustPool.length; i++) {
-      const p = this.dustPool[i];
-      if (p.life > 0) {
-        p.life -= dt;
-        if (p.life <= 0) continue;
-        anyActive = true;
-        p.pos.addScaledVector(p.vel, dt);
-        p.vel.multiplyScalar(0.92);
-        const t = p.life / p.maxLife;
-        p.scale = 0.5 + (1 - t) * 1.2;
-      }
+    if (!this.particleSystem || !this.controller) return;
+    const pos = this.controller.position;
+
+    // Refresh nearby smoke emitter list periodically (keeps per-frame loop allocation-free)
+    this.smokeRefreshTimer -= dt;
+    if (this.smokeRefreshTimer <= 0 && this.world) {
+      this.smokeRefreshTimer = 0.75;
+      this.world.getSmokeSourcesNear(
+        pos.x,
+        pos.z,
+        this.particleSystem.getBudget().maxEmitDist,
+        this.smokeSourcesScratch,
+      );
     }
-    if (anyActive || this.dustMesh.visible) {
-      this.syncDustInstances();
-    }
+
+    this.particleSystem.update(
+      dt,
+      this.elapsed,
+      pos,
+      this.weatherManager.getSnapshot(),
+      this.timeManager.getNightFactor(),
+      this.scene.fog as THREE.Fog | THREE.FogExp2 | null,
+      this.smokeSourcesScratch,
+    );
   }
 
   public startAdventure(): void {
@@ -3823,6 +3854,7 @@ export class GameEngine {
     const activeParticles =
       (this.weatherEffects?.getActiveParticleCount() ?? 0) +
       (this.atmosphericParticles?.getActiveParticleCount() ?? 0) +
+      (this.particleSystem?.getActiveParticleCount() ?? 0) +
       (this.combat?.getActiveParticleCount() ?? 0);
     const mpRoom = this.multiplayerService?.getCurrentRoom() ?? null;
     const measuredNetHz = this.multiplayerService?.getNetworkPacketsPerSec?.();
@@ -3893,6 +3925,10 @@ export class GameEngine {
 
     if (this.postProcessing && !this.isSoftwareGl && !this.postProcessingDisabled) {
       this.postProcessing.setMode(profile.postProcessing, profile.antiAliasing);
+      this.postProcessing.setMotionBlurTier(
+        profile.effectiveTier,
+        this.hardwareAllowsUltraMotionBlur(),
+      );
       if (this.postProcessing.isRuntimeBypassed()) {
         this.postProcessingDisabled = true;
         this.patchStartupDiagnostics({
@@ -3903,6 +3939,7 @@ export class GameEngine {
         });
       }
     }
+    applySandSimTier(profile.effectiveTier, this.hardwareAllowsUltraMotionBlur());
     this.syncRenderViewport('apply-graphics-profile', true);
 
     if (this.textures && opts.texturesChanged) {
@@ -3926,7 +3963,14 @@ export class GameEngine {
     this.skyRig?.applyGraphicsProfile(this.renderer, profile);
     this.weatherManager.setQuality(profile.weatherQuality);
     this.weatherEffects?.setParticleScale(profile.particleScale);
-    this.atmosphericParticles?.setParticleScale(profile.particleScale);
+    this.atmosphericParticles?.setQualityTier(
+      profile.effectiveTier,
+      profile.particleScale,
+    );
+    this.particleSystem?.setQualityTier(
+      profile.effectiveTier,
+      profile.particleScale,
+    );
     this.world?.applyGraphicsProfile(
       profile,
       this.controller?.position,
@@ -6529,6 +6573,11 @@ export class GameEngine {
             ? 'water'
             : 'grass';
         this.sound.playAnimalStep({ x, y, z }, species, gait, surface, inWater, animalId);
+        if (!inWater) {
+          const intensity =
+            gait === 'gallop' ? 0.92 : gait === 'run' ? 0.72 : 0.35;
+          this.particleSystem?.spawnFootstepPuff(x, y, z, surface, intensity, true);
+        }
       },
       onAnimalJump: (animalId, _species, x, y, z) => {
         this.sound.playAnimalJump({ x, y, z }, animalId);
@@ -6540,6 +6589,9 @@ export class GameEngine {
             ? 'water'
             : 'grass';
         this.sound.playAnimalLand({ x, y, z }, impactStrength, surface, animalId);
+        if (!inWater && impactStrength > 0.35) {
+          this.spawnDustBurst(x, y, z, impactStrength > 0.75 ? 4 : 2);
+        }
       },
       onAnimalEat: (animalId, _species, x, y, z) => {
         this.sound.playAnimalEat({ x, y, z }, animalId);
@@ -10361,6 +10413,8 @@ export class GameEngine {
         this.controller.position,
         weatherSnap,
         this.timeManager.getNightFactor(),
+        getBiomeAt(this.controller.position.x, this.controller.position.z),
+        this.scene.fog as THREE.Fog | THREE.FogExp2 | null,
       );
     }
   }
@@ -10589,6 +10643,13 @@ export class GameEngine {
     }
     this.syncWorldTimeImmediate();
     this.emitHud();
+  }
+
+  private hardwareAllowsUltraMotionBlur(): boolean {
+    if (this.isSoftwareGl) return false;
+    const hw = this.graphicsManager?.getHardware();
+    if (!hw) return false;
+    return !hw.isSoftwareGl && !hw.isMobileOrTablet && hw.hardwareTier >= 2;
   }
 
   public getCameraPerspective(): CameraPerspective {
@@ -11260,6 +11321,7 @@ export class GameEngine {
 
       const rawDt = this.clock.getDelta();
       const dt = Number.isFinite(rawDt) ? Math.max(0, Math.min(rawDt, 0.05)) : 0.016;
+      this.lastFrameDt = dt;
 
       if (this.phase !== 'paused') {
         this.elapsed += dt;
@@ -11287,6 +11349,8 @@ export class GameEngine {
           this.controller.position,
           weatherSnap,
           this.timeManager.getNightFactor(),
+          getBiomeAt(this.controller.position.x, this.controller.position.z),
+          this.scene.fog as THREE.Fog | THREE.FogExp2 | null,
         );
         this.sound.stopWorldAmbienceSmooth(0.16);
         const groundY = groundHeightAt(
@@ -11362,6 +11426,7 @@ export class GameEngine {
       this.colliderDebugContacts.length = 0;
       this.ensureFinitePlayerAndCamera();
       this.renderSingleFrame(true);
+      this.lastFrameDt = 0;
       if (this.startupDiagnostics.webglContextValid) {
         this.startupDiagnostics.gameLoop = 'RUNNING';
         this.startupDiagnostics.rafRunning = true;
@@ -11806,6 +11871,8 @@ export class GameEngine {
       this.controller.position,
       weatherSnap,
       this.timeManager.getNightFactor(),
+      getBiomeAt(px, pz),
+      this.scene.fog as THREE.Fog | THREE.FogExp2 | null,
     );
 
     // Evaluate rolling FPS & dynamically adapt quality with hysteresis + cooldown
@@ -13752,6 +13819,10 @@ export class GameEngine {
           profile.postProcessing,
           profile.antiAliasing,
         );
+        this.postProcessing.setMotionBlurTier(
+          profile.effectiveTier,
+          this.hardwareAllowsUltraMotionBlur(),
+        );
         if (this.postProcessing.isRuntimeBypassed()) {
           this.postProcessingDisabled = true;
         }
@@ -14412,6 +14483,24 @@ export class GameEngine {
             inWater,
             animal.id,
           );
+          if (!inWater) {
+            this.particleSystem?.spawnFootstepPuff(
+              animal.position.x,
+              animal.position.y,
+              animal.position.z,
+              surface,
+              sprinting ? 0.96 : 0.45,
+              true,
+            );
+            if (surface === 'sand') {
+              triggerSandDisturbance(
+                animal.position.x,
+                animal.position.y,
+                animal.position.z,
+                sprinting ? 0.94 : 0.48,
+              );
+            }
+          }
           return;
         }
         if (animal.species === 'camel' || animal.species === 'dromedary') {
@@ -14433,15 +14522,71 @@ export class GameEngine {
             inWater,
             animal.id,
           );
+          if (!inWater) {
+            this.particleSystem?.spawnFootstepPuff(
+              animal.position.x,
+              animal.position.y,
+              animal.position.z,
+              surface,
+              sprinting ? 0.94 : 0.48,
+              true,
+            );
+            if (surface === 'sand') {
+              triggerSandDisturbance(
+                animal.position.x,
+                animal.position.y,
+                animal.position.z,
+                sprinting ? 0.92 : 0.5,
+              );
+            }
+          }
           return;
         }
         this.sound.playAnimalHoofStep(animal.position, sprinting, inWater);
+        if (!inWater && this.world) {
+          const surface = this.world.detectFootstepSurfaceAt(
+            animal.position.x,
+            animal.position.y,
+            animal.position.z,
+            false,
+          );
+          if (surface === 'sand') {
+            this.particleSystem?.spawnFootstepPuff(
+              animal.position.x,
+              animal.position.y,
+              animal.position.z,
+              'sand',
+              sprinting ? 0.86 : 0.42,
+              true,
+            );
+            triggerSandDisturbance(
+              animal.position.x,
+              animal.position.y,
+              animal.position.z,
+              sprinting ? 0.86 : 0.42,
+            );
+          }
+        }
       },
       onMountJump: (animal) => {
         this.sound.playAnimalJump(animal.position);
       },
       onMountLand: (animal, inWater) => {
         this.sound.playLand(0.65, inWater ? 'water' : 'grass');
+        if (!inWater) {
+          this.spawnDustBurst(animal.position.x, animal.position.y, animal.position.z, 4);
+          const surface = this.world
+            ? this.world.detectFootstepSurfaceAt(
+                animal.position.x,
+                animal.position.y,
+                animal.position.z,
+                false,
+              )
+            : 'grass';
+          if (surface === 'sand') {
+            triggerSandDisturbance(animal.position.x, animal.position.y, animal.position.z, 0.88);
+          }
+        }
       },
       onAnimalExhausted: (animal) => {
         this.sound.playAnimalVocalize(animal.species, 'exhausted', animal.position);
@@ -14459,6 +14604,30 @@ export class GameEngine {
       getCategory,
       onCartRollStep: (cart, sprinting) => {
         this.sound.playCartRoll(cart.position, sprinting);
+        if (this.world) {
+          const surface = this.world.detectFootstepSurfaceAt(
+            cart.position.x,
+            cart.position.y,
+            cart.position.z,
+            false,
+          );
+          if (surface === 'sand') {
+            this.particleSystem?.spawnFootstepPuff(
+              cart.position.x,
+              cart.position.y,
+              cart.position.z,
+              'sand',
+              sprinting ? 0.82 : 0.42,
+              true,
+            );
+            triggerSandDisturbance(
+              cart.position.x,
+              cart.position.y,
+              cart.position.z,
+              sprinting ? 0.78 : 0.42,
+            );
+          }
+        }
       },
     });
     this.syncWildlifeNameplateOptions();

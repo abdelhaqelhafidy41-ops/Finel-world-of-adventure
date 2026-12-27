@@ -22,6 +22,20 @@ import {
 } from '../math/noise';
 import { BridgeSystem } from './BridgeSystem';
 import type { ProceduralTextureSet } from './textures';
+import { applySubsurfaceScattering } from './SubsurfaceScattering';
+import {
+  applyVolumetricFog,
+  bindVolumetricFogUniforms,
+  VOL_FOG_CALC_GLSL,
+  VOL_FOG_UNIFORMS_GLSL,
+} from './VolumetricFog';
+import {
+  bindSandSimUniforms,
+  SAND_SIM_CALC_GLSL,
+  SAND_SIM_UNIFORMS_GLSL,
+  updateSandSimulation,
+} from './SandSimulation';
+import type { SmokeEmitterSource } from './ParticleSystem';
 import type { SkyLightingRig } from './SkyAndLighting';
 import type { ResolvedGraphicsProfile } from '../engine/GraphicsQualityManager';
 import {
@@ -271,6 +285,10 @@ export class WorldManager {
   private waterWaveAmpUniform = { value: 1.0 };
   private waterQualityUniform = { value: 2.0 };
   private terrainQualityUniform = { value: 2.0 };
+  private terrainProcNoiseUniform = { value: 1.0 };
+  private terrainDispUniform = { value: 1.0 };
+  private terrainNormalUniform = { value: 1.0 };
+  private terrainRoughUniform = { value: 1.0 };
   private waterSunDirUniform = { value: new THREE.Vector3(0.55, 0.72, 0.42).normalize() };
   private waterSunColorUniform = { value: new THREE.Color(0xfff1d6) };
   private waterHorizonColorUniform = { value: new THREE.Color(0xc5dce8) };
@@ -281,6 +299,7 @@ export class WorldManager {
   private terrainSandRoughnessUniform!: { value: THREE.Texture };
   private terrainRockMapUniform!: { value: THREE.Texture };
   private terrainRockNormalUniform!: { value: THREE.Texture };
+  private terrainRockRoughnessUniform!: { value: THREE.Texture };
   private terrainBiomeDebugUniform = { value: 0.0 };
   private biomeDebugEnabled = false;
   private grassWindUniform = { value: 0 };
@@ -338,6 +357,7 @@ export class WorldManager {
     this.terrainSandRoughnessUniform = { value: textures.sandRoughnessMap };
     this.terrainRockMapUniform = { value: textures.rockMap };
     this.terrainRockNormalUniform = { value: textures.rockNormalMap };
+    this.terrainRockRoughnessUniform = { value: textures.rockRoughnessMap };
 
     onStep?.(36, 'Generating nearby terrain...');
     this.sharedAssets = this.createSharedWorldAssets(textures);
@@ -982,8 +1002,13 @@ export class WorldManager {
     const sandRoughnessUniform = this.terrainSandRoughnessUniform;
     const rockMapUniform = this.terrainRockMapUniform;
     const rockNormalUniform = this.terrainRockNormalUniform;
+    const rockRoughnessUniform = this.terrainRockRoughnessUniform;
     const biomeDebugUniform = this.terrainBiomeDebugUniform;
     const terrainQualityUniform = this.terrainQualityUniform;
+    const procNoiseUniform = this.terrainProcNoiseUniform;
+    const dispUniform = this.terrainDispUniform;
+    const normalUniform = this.terrainNormalUniform;
+    const roughUniform = this.terrainRoughUniform;
 
     terrainMat.onBeforeCompile = (shader) => {
       shader.uniforms.uWaterLevel = { value: WATER_LEVEL };
@@ -995,8 +1020,15 @@ export class WorldManager {
       shader.uniforms.uSandRoughnessMap = sandRoughnessUniform;
       shader.uniforms.uRockMap = rockMapUniform;
       shader.uniforms.uRockNormalMap = rockNormalUniform;
+      shader.uniforms.uRockRoughnessMap = rockRoughnessUniform;
       shader.uniforms.uShowBiomeDebug = biomeDebugUniform;
       shader.uniforms.uTerrainQuality = terrainQualityUniform;
+      shader.uniforms.uProcNoiseQuality = procNoiseUniform;
+      shader.uniforms.uDispQuality = dispUniform;
+      shader.uniforms.uNormalQuality = normalUniform;
+      shader.uniforms.uRoughQuality = roughUniform;
+      bindVolumetricFogUniforms(shader);
+      bindSandSimUniforms(shader);
 
       shader.vertexShader =
         `attribute vec4 aBiomeSplat;\nattribute vec3 aBiomeDebugColor;\nvarying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;\nvarying vec4 vBiomeSplat;\nvarying vec3 vBiomeDebugColor;\n` +
@@ -1013,11 +1045,12 @@ export class WorldManager {
         );
 
       shader.fragmentShader =
-        `uniform float uWaterLevel;\nuniform vec3 uHorizonColor;\nuniform float uTerrainFogDensity;\nuniform vec3 uSunDir;\nuniform sampler2D uSandMap;\nuniform sampler2D uSandNormalMap;\nuniform sampler2D uSandRoughnessMap;\nuniform sampler2D uRockMap;\nuniform sampler2D uRockNormalMap;\nuniform float uShowBiomeDebug;\nuniform float uTerrainQuality;\nvarying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;\nvarying vec4 vBiomeSplat;\nvarying vec3 vBiomeDebugColor;\n
+        `${VOL_FOG_UNIFORMS_GLSL}\n${SAND_SIM_UNIFORMS_GLSL}\nuniform float uWaterLevel;\nuniform vec3 uHorizonColor;\nuniform float uTerrainFogDensity;\nuniform vec3 uSunDir;\nuniform sampler2D uSandMap;\nuniform sampler2D uSandNormalMap;\nuniform sampler2D uSandRoughnessMap;\nuniform sampler2D uRockMap;\nuniform sampler2D uRockNormalMap;\nuniform sampler2D uRockRoughnessMap;\nuniform float uShowBiomeDebug;\nuniform float uTerrainQuality;\nuniform float uProcNoiseQuality;\nuniform float uDispQuality;\nuniform float uNormalQuality;\nuniform float uRoughQuality;\nvarying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;\nvarying vec4 vBiomeSplat;\nvarying vec3 vBiomeDebugColor;\n${VOL_FOG_CALC_GLSL}\n
         float tHash(vec2 p) {
-          p = fract(p * vec2(127.1, 311.7));
-          p += dot(p, p + 34.12);
-          return fract(p.x * p.y);
+          p = mod(p, 289.0);
+          vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.x + p3.y) * p3.z);
         }
         float tNoise(vec2 p) {
           vec2 i = floor(p);
@@ -1028,18 +1061,76 @@ export class WorldManager {
             mix(tHash(i + vec2(0.0, 1.0)), tHash(i + vec2(1.0, 1.0)), f.x),
             f.y
           );
-        }\n` +
+        }\n${SAND_SIM_CALC_GLSL}\n` +
         shader.fragmentShader
           .replace(
             '#include <map_fragment>',
             `
             #ifdef USE_MAP
-              vec4 grassSample = texture2D( map, vMapUv );
-              vec4 sandSample = texture2D( uSandMap, vMapUv );
-              vec4 rockSample = texture2D( uRockMap, vMapUv * 0.45 );
+              vec2 dispUv = vMapUv;
+              float dispRelief = 1.0;
+              if (uDispQuality > 0.01) {
+                float dispDist = length(cameraPosition - vTerrainWorldPos);
+                float dispFade = 1.0 - smoothstep(22.0, 58.0, dispDist);
+                float dispNonSnow = 1.0 - smoothstep(0.12, 0.65, clamp(vBiomeSplat.z, 0.0, 1.0));
+                float dispWeight = uDispQuality * dispFade * dispNonSnow;
+                if (dispWeight > 0.01) {
+                  vec3 dispN = normalize(vTerrainWorldNormal);
+                  float dispSteep = 1.0 - clamp(dispN.y, 0.0, 1.0);
+                  float dispRockW = max(clamp(vBiomeSplat.y, 0.0, 1.0), smoothstep(0.14, 0.38, dispSteep));
+                  float dispSandRaw = clamp(vBiomeSplat.x, 0.0, 1.0);
+                  float dispSandW = dispSandRaw * (1.0 - dispRockW * 0.65);
+                  float dispBase = max(0.0, 1.0 - max(dispSandW, dispRockW));
+
+                  vec3 dispRef = diffuseColor.rgb;
+                  #ifdef USE_COLOR
+                    dispRef = vColor.rgb;
+                  #endif
+                  float dispGrassBlend = smoothstep(-0.02, 0.14, dispRef.g - dispRef.r);
+                  float dispGrassW = dispBase * dispGrassBlend;
+                  float dispDryDesert = dispSandRaw * smoothstep(0.14, 0.28, dispRef.r - dispRef.g) * 0.45;
+                  float dispDirtW = clamp(dispBase * (1.0 - dispGrassBlend) + dispDryDesert, 0.0, 1.0);
+                  float dispSum = max(1.0, dispGrassW + dispDirtW + dispSandW + dispRockW);
+                  dispGrassW /= dispSum;
+                  dispDirtW /= dispSum;
+                  dispSandW /= dispSum;
+                  dispRockW /= dispSum;
+
+                  vec2 dispWp = vTerrainWorldPos.xz;
+                  float dispCoarse = tNoise(dispWp * 0.72 + vec2(0.0, vTerrainWorldPos.y * 0.35 * dispRockW));
+                  float dispH = dispCoarse;
+                  if (uDispQuality >= 0.75) {
+                    float dispFine = tNoise(dispWp * 1.95 + vec2(13.7, -9.3));
+                    dispH = dispCoarse * 0.68 + dispFine * 0.32;
+                  }
+                  if (dispSandW > 0.05) {
+                    float dispRipple = sin(dispWp.x * 1.45 + dispWp.y * 0.65 + dispCoarse * 2.4) * 0.5 + 0.5;
+                    dispH = mix(dispH, dispH * 0.62 + dispRipple * 0.38, dispSandW * 0.7);
+                  }
+
+                  float dispAmp = (0.0075 * dispGrassW + 0.024 * dispDirtW + 0.015 * dispSandW + 0.040 * dispRockW) * dispWeight;
+                  vec3 dispView = normalize(cameraPosition - vTerrainWorldPos);
+                  float dispNdv = max(dot(dispN, dispView), 0.38);
+                  vec2 dispOffset = (vec2(dispView.x, -dispView.z) / dispNdv) * ((dispH - 0.5) * dispAmp);
+                  dispUv = vMapUv + clamp(dispOffset, vec2(-0.036), vec2(0.036));
+
+                  float dispDepthStrength = (0.05 * dispGrassW + 0.18 * dispDirtW + 0.13 * dispSandW + 0.25 * dispRockW) * dispWeight;
+                  float dispSlopeShade = 0.0;
+                  if (uDispQuality >= 0.95) {
+                    vec2 dispSunStep = normalize(uSunDir.xz + vec2(0.0001)) * 0.22;
+                    float dispSunH = tNoise((dispWp + dispSunStep) * 0.72 + vec2(0.0, vTerrainWorldPos.y * 0.35 * dispRockW));
+                    dispSlopeShade = clamp((dispH - dispSunH) * 0.38, -0.05, 0.05) * (dispSandW + dispDirtW + dispRockW);
+                  }
+                  dispRelief = clamp(1.0 + (dispH - 0.5) * dispDepthStrength + dispSlopeShade, 0.84, 1.12);
+                }
+              }
+              vec4 grassSample = texture2D( map, dispUv );
+              vec4 sandSample = texture2D( uSandMap, dispUv );
+              vec4 rockSample = texture2D( uRockMap, dispUv * 0.45 );
               vec4 blendedTex = mix(grassSample, sandSample, clamp(vBiomeSplat.x, 0.0, 1.0));
               blendedTex = mix(blendedTex, rockSample, clamp(vBiomeSplat.y, 0.0, 1.0));
               blendedTex = mix(blendedTex, vec4(0.95, 0.97, 0.99, 1.0), clamp(vBiomeSplat.z, 0.0, 1.0));
+              blendedTex.rgb *= dispRelief;
               diffuseColor *= blendedTex;
             #endif
             `,
@@ -1048,15 +1139,76 @@ export class WorldManager {
             '#include <normal_fragment_maps>',
             `
             #ifdef USE_NORMALMAP_TANGENTSPACE
-              if (uTerrainQuality >= 1.5) {
-                vec3 grassN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
-                vec3 sandN = texture2D( uSandNormalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
-                vec3 rockN = texture2D( uRockNormalMap, vNormalMapUv * 0.45 ).xyz * 2.0 - 1.0;
-                vec3 mapN = mix(grassN, sandN, clamp(vBiomeSplat.x, 0.0, 1.0));
-                mapN = mix(mapN, rockN, clamp(vBiomeSplat.y, 0.0, 1.0));
-                mapN = normalize(mix(mapN, vec3(0.0, 0.0, 1.0), clamp(vBiomeSplat.z, 0.0, 1.0) * 0.65));
-                mapN.xy *= normalScale;
-                normal = normalize( tbn * mapN );
+              if (uNormalQuality > 0.01) {
+                vec2 nBaseUv = vNormalMapUv;
+                #ifdef USE_MAP
+                  nBaseUv = vNormalMapUv + (dispUv - vMapUv);
+                #endif
+
+                float nDist = length(cameraPosition - vTerrainWorldPos);
+                float nDistFade = mix(1.0, 0.38, smoothstep(45.0, 110.0, nDist));
+                float nSnow = clamp(vBiomeSplat.z, 0.0, 1.0);
+                float nSteep = 1.0 - clamp(vTerrainWorldNormal.y, 0.0, 1.0);
+                float nRockW = max(clamp(vBiomeSplat.y, 0.0, 1.0), smoothstep(0.14, 0.38, nSteep));
+                float nSandRaw = clamp(vBiomeSplat.x, 0.0, 1.0);
+                float nSandW = nSandRaw * (1.0 - nRockW * 0.65);
+                float nBase = max(0.0, 1.0 - max(nSandW, nRockW));
+
+                vec3 nRef = diffuseColor.rgb;
+                #ifdef USE_COLOR
+                  nRef = vColor.rgb;
+                #endif
+                float nGrassBlend = smoothstep(-0.02, 0.14, nRef.g - nRef.r);
+                float nGrassW = nBase * nGrassBlend;
+                float nDryDesert = nSandRaw * smoothstep(0.14, 0.28, nRef.r - nRef.g) * 0.45;
+                float nDirtW = clamp(nBase * (1.0 - nGrassBlend) + nDryDesert, 0.0, 1.0);
+                float nSum = max(1.0, nGrassW + nDirtW + nSandW + nRockW);
+                nGrassW /= nSum;
+                nDirtW /= nSum;
+                nSandW /= nSum;
+                nRockW /= nSum;
+
+                vec3 grassN = texture2D( normalMap, nBaseUv ).xyz * 2.0 - 1.0;
+                vec3 sandN = texture2D( uSandNormalMap, nBaseUv ).xyz * 2.0 - 1.0;
+                vec3 rockN = texture2D( uRockNormalMap, nBaseUv * 0.45 ).xyz * 2.0 - 1.0;
+                // Dirt combines subtle organic grass-root roughness with stone/soil relief
+                vec3 nDirtN = normalize(mix(grassN, rockN, 0.75));
+                vec3 nFinal = grassN * nGrassW + nDirtN * nDirtW + sandN * nSandW + rockN * nRockW;
+
+                // Close-range world-locked rotated micro-normal breakup (High/Ultra only, anti-repeat)
+                if (uNormalQuality >= 0.80) {
+                  float nMicroFade = 1.0 - smoothstep(16.0, 48.0, nDist);
+                  if (nMicroFade > 0.01) {
+                    vec2 nWorldUv = vec2(vTerrainWorldPos.x, -vTerrainWorldPos.z) * 0.14;
+                    vec2 nRotUv = vec2(nWorldUv.x * 0.8 - nWorldUv.y * 0.6, nWorldUv.x * 0.6 + nWorldUv.y * 0.8);
+                    vec2 nMicroAdd = vec2(0.0);
+                    if (nSandW > 0.05) {
+                      vec2 sM = (texture2D( uSandNormalMap, nRotUv * 1.85 ).xy * 2.0 - 1.0);
+                      vec2 sRot = vec2(sM.x * 0.8 + sM.y * 0.6, -sM.x * 0.6 + sM.y * 0.8);
+                      nMicroAdd += sRot * (0.28 * nSandW);
+                    }
+                    float nMineralW = nDirtW * 0.6 + nRockW;
+                    if (nMineralW > 0.05) {
+                      vec2 rM = (texture2D( uRockNormalMap, nRotUv * 1.25 ).xy * 2.0 - 1.0);
+                      vec2 rRot = vec2(rM.x * 0.8 + rM.y * 0.6, -rM.x * 0.6 + rM.y * 0.8);
+                      nMicroAdd += rRot * (0.34 * nMineralW);
+                    }
+                    nFinal.xy += nMicroAdd * nMicroFade;
+                  }
+                }
+
+                float nSurfaceStrength = 0.64 * nGrassW + 0.96 * nDirtW + 0.84 * nSandW + 1.28 * nRockW;
+                float nSnowAtten = mix(1.0, 0.12, nSnow);
+                nFinal.z = clamp(nFinal.z, 0.25, 1.0);
+                nFinal.xy *= normalScale * nSurfaceStrength * uNormalQuality * nDistFade * nSnowAtten;
+                if (uSandSimQuality >= 0.50) {
+                  float nSandSimMask = computeDrySandMask(vBiomeSplat, vTerrainWorldPos, vTerrainWorldNormal, uWaterLevel);
+                  if (nSandSimMask > 0.04) {
+                    vec2 sandDelta = applySandSimNormalDelta(vTerrainWorldPos, cameraPosition, nSandSimMask);
+                    nFinal.xy += vec2(sandDelta.x, -sandDelta.y) * nSnowAtten;
+                  }
+                }
+                normal = normalize( tbn * normalize(nFinal) );
               }
             #endif
             `,
@@ -1078,12 +1230,90 @@ export class WorldManager {
                 float sandRipple = sin(vTerrainWorldPos.x * 1.45 + vTerrainWorldPos.z * 0.65 + macroVar * 4.2) * 0.5 + 0.5;
                 diffuseColor.rgb *= mix(1.0, 0.95 + sandRipple * 0.08, desertMask);
               }
+              if (uSandSimQuality > 0.01) {
+                float sandSimMask = computeDrySandMask(vBiomeSplat, vTerrainWorldPos, vTerrainWorldNormal, uWaterLevel);
+                if (sandSimMask > 0.02) {
+                  diffuseColor.rgb = applySandSimAlbedo(diffuseColor.rgb, vTerrainWorldPos, cameraPosition, uSunDir, sandSimMask, macroVar);
+                }
+              }
 
               // Subtle cliff stratification on steep rock faces
               float steepness = 1.0 - clamp(vTerrainWorldNormal.y, 0.0, 1.0);
               if (steepness > 0.14) {
                 float strata = 0.9 + 0.16 * sin(vTerrainWorldPos.y * 2.1 + macroVar * 3.2);
                 diffuseColor.rgb *= mix(1.0, strata, smoothstep(0.14, 0.42, steepness));
+              }
+
+              // Subtle deterministic world-space tonal procedural noise (Grass, Dirt, Sand, Stone/Rock)
+              if (uProcNoiseQuality > 0.01) {
+                float snowMaskP = clamp(vBiomeSplat.z, 0.0, 1.0);
+                float nonSnowMask = 1.0 - smoothstep(0.12, 0.65, snowMaskP);
+                if (nonSnowMask > 0.01) {
+                  float nMacro = macroVar - 0.5;
+                  float nMid = 0.0;
+                  float nFine = 0.0;
+                  float procScale = 0.55;
+                  if (uProcNoiseQuality >= 0.65) {
+                    nMid = tNoise(vTerrainWorldPos.xz * 0.095 + vec2(41.7, 23.3)) - 0.5;
+                    procScale = 0.85;
+                  }
+                  if (uProcNoiseQuality >= 0.95) {
+                    float procDist = length(cameraPosition - vTerrainWorldPos);
+                    float fineFade = 1.0 - smoothstep(28.0, 75.0, procDist);
+                    if (fineFade > 0.01) {
+                      nFine = (tNoise(vTerrainWorldPos.xz * 0.52 + vec2(17.3, 67.9)) - 0.5) * fineFade;
+                    }
+                    procScale = 1.0;
+                  }
+
+                  float rockW = max(clamp(vBiomeSplat.y, 0.0, 1.0), smoothstep(0.14, 0.38, steepness));
+                  float sandRaw = clamp(vBiomeSplat.x, 0.0, 1.0);
+                  float sandW = sandRaw * (1.0 - rockW * 0.65);
+                  float baseOpen = max(0.0, 1.0 - max(sandW, rockW));
+
+                  vec3 surfRef = diffuseColor.rgb;
+                  #ifdef USE_COLOR
+                    surfRef = vColor.rgb;
+                  #endif
+                  float greenExcess = surfRef.g - surfRef.r;
+                  float grassBlend = smoothstep(-0.02, 0.14, greenExcess);
+                  float grassW = baseOpen * grassBlend;
+                  float drySoilDesert = sandRaw * smoothstep(0.14, 0.28, surfRef.r - surfRef.g) * 0.45;
+                  float dirtW = clamp(baseOpen * (1.0 - grassBlend) + drySoilDesert, 0.0, 1.0);
+
+                  float wSum = max(1.0, grassW + dirtW + sandW + rockW);
+                  grassW /= wSum;
+                  dirtW /= wSum;
+                  sandW /= wSum;
+                  rockW /= wSum;
+
+                  vec3 grassTone = vec3(
+                    nMacro * 0.045 - nMid * 0.025,
+                    nMacro * 0.065 + nMid * 0.030,
+                    -nMacro * 0.025 + nMid * 0.015
+                  ) + (nFine * 0.032) * vec3(0.45, 0.68, 0.28);
+
+                  vec3 dirtTone = vec3(
+                    nMacro * 0.055 + nMid * 0.032,
+                    nMacro * 0.036 + nMid * 0.020,
+                    nMacro * 0.018 + nMid * 0.012
+                  ) + (nFine * 0.036) * vec3(0.62, 0.45, 0.28);
+
+                  vec3 sandTone = vec3(
+                    nMacro * 0.042 + nMid * 0.024,
+                    nMacro * 0.036 + nMid * 0.018,
+                    nMacro * 0.022 + nMid * 0.008
+                  ) + (nFine * 0.028) * vec3(0.75, 0.64, 0.44);
+
+                  vec3 rockTone = vec3(
+                    nMacro * 0.040 - nMid * 0.020,
+                    nMacro * 0.038 + nMid * 0.015,
+                    nMacro * 0.035 + nMid * 0.028
+                  ) + (nFine * 0.038) * vec3(0.55, 0.56, 0.54);
+
+                  vec3 procTone = (grassTone * grassW + dirtTone * dirtW + sandTone * sandW + rockTone * rockW) * procScale * nonSnowMask;
+                  diffuseColor.rgb *= clamp(vec3(1.0) + procTone, vec3(0.85), vec3(1.15));
+                }
               }
             }
 
@@ -1105,14 +1335,58 @@ export class WorldManager {
             '#include <roughnessmap_fragment>',
             `
             float roughnessFactor = roughness;
-            if (uTerrainQuality >= 1.5) {
+            if (uRoughQuality > 0.01) {
               #ifdef USE_ROUGHNESSMAP
-                float grassRough = texture2D( roughnessMap, vRoughnessMapUv ).g;
-                float sandRough = texture2D( uSandRoughnessMap, vRoughnessMapUv ).g;
-                roughnessFactor *= mix(grassRough, sandRough, clamp(vBiomeSplat.x, 0.0, 1.0));
+                vec2 rmUv = vRoughnessMapUv;
+                #ifdef USE_MAP
+                  rmUv = vRoughnessMapUv + (dispUv - vMapUv);
+                #endif
+
+                float rmSnow = clamp(vBiomeSplat.z, 0.0, 1.0);
+                float rmSteep = 1.0 - clamp(vTerrainWorldNormal.y, 0.0, 1.0);
+                float rmRockW = max(clamp(vBiomeSplat.y, 0.0, 1.0), smoothstep(0.14, 0.38, rmSteep));
+                float rmSandRaw = clamp(vBiomeSplat.x, 0.0, 1.0);
+                float rmSandW = rmSandRaw * (1.0 - rmRockW * 0.65);
+                float rmBase = max(0.0, 1.0 - max(rmSandW, rmRockW));
+
+                vec3 rmRef = diffuseColor.rgb;
+                #ifdef USE_COLOR
+                  rmRef = vColor.rgb;
+                #endif
+                float rmGrassBlend = smoothstep(-0.02, 0.14, rmRef.g - rmRef.r);
+                float rmGrassW = rmBase * rmGrassBlend;
+                float rmDryDesert = rmSandRaw * smoothstep(0.14, 0.28, rmRef.r - rmRef.g) * 0.45;
+                float rmDirtW = clamp(rmBase * (1.0 - rmGrassBlend) + rmDryDesert, 0.0, 1.0);
+                float rmSum = max(1.0, rmGrassW + rmDirtW + rmSandW + rmRockW);
+                rmGrassW /= rmSum;
+                rmDirtW /= rmSum;
+                rmSandW /= rmSum;
+                rmRockW /= rmSum;
+
+                float grassRough = texture2D( roughnessMap, rmUv ).g;
+                float sandRough = texture2D( uSandRoughnessMap, rmUv ).g;
+                float rockRough = texture2D( uRockRoughnessMap, rmUv * 0.45 ).g;
+
+                float rmGrassVal = mix(0.84, 0.97, clamp((grassRough - 0.78) / 0.18, 0.0, 1.0));
+                float rmSandVal = mix(0.90, 0.98, clamp((sandRough - 0.90) / 0.08, 0.0, 1.0));
+                float rmRockVal = mix(0.64, 0.94, clamp((rockRough - 0.62) / 0.32, 0.0, 1.0));
+                float rmDirtVal = mix(0.80, 0.95, clamp((mix(grassRough, rockRough, 0.55) - 0.69) / 0.26, 0.0, 1.0));
+
+                float rmTarget = rmGrassVal * rmGrassW + rmDirtVal * rmDirtW + rmSandVal * rmSandW + rmRockVal * rmRockW;
+                rmTarget = mix(rmTarget, 0.86, rmSnow);
+
+                if (uRoughQuality >= 0.80) {
+                  float rmBreak = tNoise(vTerrainWorldPos.xz * 0.11 + vec2(29.3, -17.1)) - 0.5;
+                  float rmBreakAmp = (0.04 * rmGrassW + 0.07 * rmDirtW + 0.03 * rmSandW + 0.10 * rmRockW) * (1.0 - rmSnow);
+                  rmTarget += rmBreak * rmBreakAmp * uRoughQuality;
+                }
+
+                float rmBlend = mix(0.65, 1.0, smoothstep(0.55, 1.0, uRoughQuality));
+                roughnessFactor = mix(roughness, rmTarget, rmBlend);
               #endif
             }
             roughnessFactor = mix(roughnessFactor, 0.96, clamp(vBiomeSplat.w, 0.0, 1.0) * 0.85);
+            roughnessFactor = clamp(roughnessFactor, 0.62, 0.99);
             float rShore = vTerrainWorldPos.y - uWaterLevel;
             float rWet = 1.0 - smoothstep(-0.25, 0.85, rShore);
             roughnessFactor = mix(roughnessFactor, 0.22, rWet * 0.82);
@@ -1132,19 +1406,128 @@ export class WorldManager {
             '#include <opaque_fragment>',
             `
             if (uTerrainQuality >= 0.5) {
-              // Subtle height-attenuated valley morning/evening mist in linear HDR space
-              float valleyDepth = clamp(1.0 - (vTerrainWorldPos.y - uWaterLevel) * 0.095, 0.0, 1.0);
-              float distCam = length(cameraPosition - vTerrainWorldPos);
-              float mistAmt = valleyDepth * (1.0 - exp(-distCam * uTerrainFogDensity * 1.35)) * 0.34;
-              float sunScatter = pow(max(dot(normalize(vTerrainWorldPos - cameraPosition), normalize(uSunDir)), 0.0), 3.0);
-              vec3 valleyMistCol = mix(uHorizonColor, uHorizonColor * 1.12 + vec3(0.08, 0.05, 0.01), sunScatter * 0.45);
-              outgoingLight = mix(outgoingLight, valleyMistCol, mistAmt);
+              outgoingLight = applyVolumetricAerialFog(outgoingLight, vTerrainWorldPos, cameraPosition, 1.0);
             }
             #include <opaque_fragment>
             `,
           );
     };
+    terrainMat.customProgramCacheKey = () => 'woa-terrain-proc-disp-norm-rough-volfog-sandsim-v6';
     return terrainMat;
+  }
+
+  private applyRockProceduralNoise(mat: THREE.MeshStandardMaterial): void {
+    const procNoiseUniform = this.terrainProcNoiseUniform;
+    const dispUniform = this.terrainDispUniform;
+    const normalUniform = this.terrainNormalUniform;
+    const roughUniform = this.terrainRoughUniform;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uProcNoiseQuality = procNoiseUniform;
+      shader.uniforms.uDispQuality = dispUniform;
+      shader.uniforms.uNormalQuality = normalUniform;
+      shader.uniforms.uRoughQuality = roughUniform;
+
+      shader.vertexShader =
+        `varying vec3 vRockWorldPos;\n` +
+        shader.vertexShader.replace(
+          '#include <worldpos_vertex>',
+          `
+          #include <worldpos_vertex>
+          vec4 rLocalPos = vec4(transformed, 1.0);
+          #ifdef USE_INSTANCING
+            rLocalPos = instanceMatrix * rLocalPos;
+          #endif
+          vRockWorldPos = (modelMatrix * rLocalPos).xyz;
+          `,
+        );
+
+      shader.fragmentShader =
+        `uniform float uProcNoiseQuality;\nuniform float uDispQuality;\nuniform float uNormalQuality;\nuniform float uRoughQuality;\nvarying vec3 vRockWorldPos;\n
+        float rHash(vec2 p) {
+          p = mod(p, 289.0);
+          vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.x + p3.y) * p3.z);
+        }
+        float rNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(rHash(i), rHash(i + vec2(1.0, 0.0)), f.x),
+            mix(rHash(i + vec2(0.0, 1.0)), rHash(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }\n` +
+        shader.fragmentShader
+          .replace(
+            '#include <color_fragment>',
+            `
+            #include <color_fragment>
+            if (uProcNoiseQuality > 0.01) {
+              float rMacro = rNoise(vRockWorldPos.xz * 0.45 + vec2(vRockWorldPos.y * 0.31, -vRockWorldPos.y * 0.19)) - 0.5;
+              float rMid = 0.0;
+              float rScale = 0.6;
+              if (uProcNoiseQuality >= 0.65) {
+                rMid = rNoise(vRockWorldPos.xz * 1.45 + vec2(-vRockWorldPos.y * 0.85, 19.7)) - 0.5;
+                rScale = 1.0;
+              }
+              vec3 rTone = vec3(
+                rMacro * 0.058 - rMid * 0.024,
+                rMacro * 0.054 + rMid * 0.016,
+                rMacro * 0.048 + rMid * 0.032
+              ) * rScale;
+              diffuseColor.rgb *= clamp(vec3(1.0) + rTone, vec3(0.88), vec3(1.12));
+            }
+            if (uDispQuality > 0.01) {
+              float rDispDist = length(cameraPosition - vRockWorldPos);
+              float rDispFade = 1.0 - smoothstep(20.0, 52.0, rDispDist);
+              if (rDispFade > 0.01) {
+                float rDispH = rNoise(vRockWorldPos.xz * 2.15 + vec2(vRockWorldPos.y * 1.45, -vRockWorldPos.y * 0.95));
+                float rDispRelief = clamp(1.0 + (rDispH - 0.5) * 0.24 * uDispQuality * rDispFade, 0.87, 1.12);
+                diffuseColor.rgb *= rDispRelief;
+              }
+            }
+            `,
+          )
+          .replace(
+            '#include <roughnessmap_fragment>',
+            `
+            float roughnessFactor = roughness;
+            if (uRoughQuality > 0.01) {
+              #ifdef USE_ROUGHNESSMAP
+                float rmRockTex = texture2D( roughnessMap, vRoughnessMapUv ).g;
+                float rmRockVal = mix(0.64, 0.94, clamp((rmRockTex - 0.62) / 0.32, 0.0, 1.0));
+                if (uRoughQuality >= 0.80) {
+                  float rmRockVar = rNoise(vRockWorldPos.xz * 0.85 + vec2(-vRockWorldPos.y * 0.55, 11.3)) - 0.5;
+                  rmRockVal += rmRockVar * 0.11 * uRoughQuality;
+                }
+                float rmRockBlend = mix(0.65, 1.0, smoothstep(0.55, 1.0, uRoughQuality));
+                roughnessFactor = clamp(mix(0.84, rmRockVal, rmRockBlend), 0.60, 0.96);
+              #endif
+            } else {
+              roughnessFactor = 0.84;
+            }
+            `,
+          )
+          .replace(
+            '#include <normal_fragment_maps>',
+            `
+            #ifdef USE_NORMALMAP_TANGENTSPACE
+              if (uNormalQuality > 0.01) {
+                float rNormDist = length(cameraPosition - vRockWorldPos);
+                float rNormFade = mix(1.0, 0.40, smoothstep(40.0, 105.0, rNormDist));
+                vec3 rMapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
+                rMapN.z = clamp(rMapN.z, 0.25, 1.0);
+                rMapN.xy *= normalScale * (1.08 * uNormalQuality * rNormFade);
+                normal = normalize( tbn * normalize(rMapN) );
+              }
+            #endif
+            `,
+          );
+    };
+    mat.customProgramCacheKey = () => 'woa-rock-proc-disp-norm-rough-v4';
+    applyVolumetricFog(mat, 0.88, 'woa-rock-proc-disp-norm-rough-v4');
   }
 
   private createTerrainChunkGeometry(
@@ -1392,6 +1775,7 @@ export class WorldManager {
       metalness: 0.04,
       flatShading: true,
     });
+    this.applyRockProceduralNoise(rockMat);
     const mossMat = new THREE.MeshStandardMaterial({
       color: 0x547843,
       roughness: 0.94,
@@ -1434,6 +1818,14 @@ export class WorldManager {
     applyCanopyWindSway(pineMat, 0.75);
     applyCanopyWindSway(oakMat, 0.85);
     applyCanopyWindSway(palmMat, 1.15);
+    applySubsurfaceScattering(pineMat, 'foliage', 0.85, 'canopy-pine');
+    applySubsurfaceScattering(oakMat, 'foliage', 1.0, 'canopy-oak');
+    applySubsurfaceScattering(palmMat, 'foliage', 1.05, 'canopy-palm');
+    applyVolumetricFog(barkMat, 0.72, 'bark');
+    applyVolumetricFog(cactusMat, 0.72, 'cactus');
+    applyVolumetricFog(pineMat, 0.82, 'canopy-pine');
+    applyVolumetricFog(oakMat, 0.82, 'canopy-oak');
+    applyVolumetricFog(palmMat, 0.82, 'canopy-palm');
 
     // Simplified LOD materials (faster, unshadowed silhouettes for distant chunks)
     const lodTreeMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
@@ -1481,6 +1873,8 @@ export class WorldManager {
           `,
         );
     };
+    applySubsurfaceScattering(grassMat, 'foliage', 0.95, 'grass-wind');
+    applyVolumetricFog(grassMat, 0.65, 'grass-wind');
 
     // Wildflower & Woodland Fern material with gentle wind sway
     const flowerMat = new THREE.MeshStandardMaterial({
@@ -1510,6 +1904,8 @@ export class WorldManager {
           `,
         );
     };
+    applySubsurfaceScattering(flowerMat, 'foliage', 1.0, 'flower-wind');
+    applyVolumetricFog(flowerMat, 0.65, 'flower-wind');
 
     // Geometries (High Detail vs Simplified LOD)
     const pineTrunkGeo = createPineTrunkGeometry();
@@ -3151,6 +3547,7 @@ export class WorldManager {
       metalness: 0.04,
       flatShading: true,
     });
+    this.applyRockProceduralNoise(rockMat);
     const barkMat = new THREE.MeshStandardMaterial({
       map: textures.barkMap,
       normalMap: textures.barkNormalMap,
@@ -3630,6 +4027,69 @@ export class WorldManager {
       return 'dirt';
     }
     return 'grass';
+  }
+
+  /**
+   * Collects chimney tip positions for existing smoke-emitting stations/structures
+   * (placed furnaces and player-built furnaces, forges, and stone fireplaces).
+   */
+  public getSmokeSourcesNear(
+    x: number,
+    z: number,
+    maxDist: number,
+    out: SmokeEmitterSource[],
+  ): number {
+    out.length = 0;
+    const maxDistSq = maxDist * maxDist;
+
+    // Placed crafting furnaces
+    for (let i = 0; i < this.placedStations.length; i++) {
+      const st = this.placedStations[i];
+      if (st.stationType !== 'furnace') continue;
+      const dx = st.x - x;
+      const dz = st.z - z;
+      if (dx * dx + dz * dz <= maxDistSq) {
+        out.push({
+          x: st.x,
+          y: groundHeightAt(st.x, st.z) + 2.13,
+          z: st.z,
+          intensity: 0.72,
+        });
+      }
+    }
+
+    // Player-built furnaces, forges, and stone fireplaces
+    const nearStructs = this.buildings.queryStructuresNear(x, z, maxDist);
+    for (let i = 0; i < nearStructs.length; i++) {
+      const st = nearStructs[i];
+      const dx = st.x - x;
+      const dz = st.z - z;
+      if (dx * dx + dz * dz > maxDistSq) continue;
+
+      if (st.blueprintId === 'build-furnace') {
+        out.push({ x: st.x, y: st.y + 2.38, z: st.z, intensity: 0.9 });
+      } else if (st.blueprintId === 'build-forge') {
+        const cos = Math.cos(st.yaw);
+        const sin = Math.sin(st.yaw);
+        out.push({
+          x: st.x + (-0.55 * cos + -0.25 * sin),
+          y: st.y + 1.98,
+          z: st.z + (0.55 * sin + -0.25 * cos),
+          intensity: 0.85,
+        });
+      } else if (st.blueprintId === 'stone-fireplace') {
+        const cos = Math.cos(st.yaw);
+        const sin = Math.sin(st.yaw);
+        out.push({
+          x: st.x + -0.14 * sin,
+          y: st.y + 2.9,
+          z: st.z + -0.14 * cos,
+          intensity: 0.65,
+        });
+      }
+    }
+
+    return out.length;
   }
 
   public sampleEnvironmentAudioContext(
@@ -4404,6 +4864,38 @@ export class WorldManager {
         : profile.effectiveTier === 'low'
           ? 1.0
           : 2.0;
+    this.terrainProcNoiseUniform.value =
+      profile.effectiveTier === 'very-low'
+        ? 0.0
+        : profile.effectiveTier === 'low'
+          ? 0.35
+          : profile.effectiveTier === 'medium'
+            ? 0.70
+            : 1.0;
+    this.terrainDispUniform.value =
+      profile.effectiveTier === 'very-low' || profile.effectiveTier === 'low'
+        ? 0.0
+        : profile.effectiveTier === 'medium'
+          ? 0.55
+          : profile.effectiveTier === 'high'
+            ? 0.85
+            : 1.0;
+    this.terrainNormalUniform.value =
+      profile.effectiveTier === 'very-low' || profile.effectiveTier === 'low'
+        ? 0.0
+        : profile.effectiveTier === 'medium'
+          ? 0.62
+          : profile.effectiveTier === 'high'
+            ? 0.85
+            : 1.0;
+    this.terrainRoughUniform.value =
+      profile.effectiveTier === 'very-low' || profile.effectiveTier === 'low'
+        ? 0.0
+        : profile.effectiveTier === 'medium'
+          ? 0.55
+          : profile.effectiveTier === 'high'
+            ? 0.82
+            : 1.0;
     this.currentGrassWindDisabled = profile.effectiveTier === 'very-low';
 
     this.waterQualityUniform.value =
@@ -4499,6 +4991,7 @@ export class WorldManager {
     this.terrainSandRoughnessUniform.value = textures.sandRoughnessMap;
     this.terrainRockMapUniform.value = textures.rockMap;
     this.terrainRockNormalUniform.value = textures.rockNormalMap;
+    this.terrainRockRoughnessUniform.value = textures.rockRoughnessMap;
     this.sharedAssets.barkMat.map = textures.barkMap;
     this.sharedAssets.barkMat.normalMap = textures.barkNormalMap;
     this.sharedAssets.rockMat.map = textures.rockMap;
@@ -4564,6 +5057,7 @@ export class WorldManager {
       : 0.09 + windStrength * 0.34;
     this.grassWindDirUniform.value.set(Math.cos(windAngleRad), Math.sin(windAngleRad));
     this.waterWindDirUniform.value.copy(this.grassWindDirUniform.value);
+    updateSandSimulation(safeDt, elapsed, windStrength, windAngleRad, worldHours, isRaining);
 
     if (skyRig) {
       skyRig.getActiveLightDirection(this.waterSunDirUniform.value);

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { applySubsurfaceScattering } from '../world/SubsurfaceScattering';
 import type { NpcBehaviorState, NpcRole } from '../types';
 import {
   createSharedSurfaceBumpTexture,
@@ -411,6 +412,9 @@ export function createNpcSharedAssets(
         emissiveIntensity: 0.35,
       }),
     };
+
+    applySubsurfaceScattering(materials.skinMat, 'skin', 1.0);
+    applySubsurfaceScattering(materials.faceMat, 'skin', 0.9);
 
     const strawMat = new THREE.MeshStandardMaterial({
       color: 0xd9bc6c,
